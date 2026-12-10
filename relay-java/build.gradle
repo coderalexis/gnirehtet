@@ -5,14 +5,14 @@ application {
 }
 
 java {
-    // the relay must keep running on a Java 8 runtime
-    sourceCompatibility = JavaVersion.VERSION_1_8
-    targetCompatibility = JavaVersion.VERSION_1_8
+    // the relay requires a Java 21 runtime
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
 }
 
 tasks.withType(JavaCompile).configureEach {
-    // source/target 8, and also reject any API which does not exist in Java 8
-    options.release = 8
+    // source/target 21, and also reject any API which does not exist in Java 21
+    options.release = 21
 }
 
 dependencies {

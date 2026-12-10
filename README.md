@@ -30,7 +30,7 @@ Use the **Rust** implementation. The native binary consumes less CPU and memory,
 and does not require a _Java_ runtime environment.
 
 The relay server of _Gnirehtet_ was initially only implemented in Java. As a
-benefit, the same "binary" runs on every platform having _Java 8_ runtime
+benefit, the same "binary" runs on every platform having _Java 21_ runtime
 installed. It is still maintained to provide a working alternative in case of
 problems with the Rust version.
 
@@ -39,10 +39,10 @@ problems with the Rust version.
 
 The Android application requires at least API 21 (Android 5.0).
 
-For the _Java_ version only, _Java 8_ or later (JRE) is required on your
-computer. On Debian-based distros, install a package like `openjdk-17-jre`.
+For the _Java_ version only, _Java 21_ or later (JRE) is required on your
+computer. On Debian-based distros, install a package like `openjdk-21-jre`.
 
-To build the project from sources, a JDK 17 or later is required (see
+To build the project from sources, a JDK 21 or later is required (see
 [DEVELOP.md](DEVELOP.md)).
 
 ### adb

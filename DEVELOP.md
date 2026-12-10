@@ -5,12 +5,11 @@
 
 ### Requirements
 
-You need the [Android SDK] (_Android Studio_) and a JDK 17 or later
-(`openjdk-17-jdk`; the build is tested with JDK 17 and 21). The build uses
-Gradle 9 and the Android Gradle Plugin 9, which do not run on older JDKs.
+You need the [Android SDK] (_Android Studio_) and a JDK 21 or later
+(`openjdk-21-jdk`; the build is tested with JDK 21 and 25).
 
-The Java relay server is still compiled for Java 8 (`--release 8`), so the
-generated `gnirehtet.jar` runs on any Java 8+ runtime.
+The Java relay server and the Android application are compiled for Java 21
+(`--release 21`), so the generated `gnirehtet.jar` requires a Java 21+ runtime.
 
 You also need the [Rust] environment to build the Rust version:
 
@@ -173,7 +172,7 @@ of [`IPPacketOutputStream`].
 ## Relay server
 
 The relay server comes in two flavors:
- - the **Java** version is a _Java 8_ project located in
+ - the **Java** version is a _Java 21_ project located in
    [`relay-java/`](relay-java/);
  - the **Rust** version is a _Rust_ project located in
    [`relay-rust/`](relay-rust/).
