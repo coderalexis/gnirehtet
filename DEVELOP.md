@@ -5,7 +5,12 @@
 
 ### Requirements
 
-You need the [Android SDK] (_Android Studio_) and the JDK 8 (`openjdk-8-jdk`).
+You need the [Android SDK] (_Android Studio_) and a JDK 17 or later
+(`openjdk-17-jdk`; the build is tested with JDK 17 and 21). The build uses
+Gradle 9 and the Android Gradle Plugin 9, which do not run on older JDKs.
+
+The Java relay server is still compiled for Java 8 (`--release 8`), so the
+generated `gnirehtet.jar` runs on any Java 8+ runtime.
 
 You also need the [Rust] environment to build the Rust version:
 

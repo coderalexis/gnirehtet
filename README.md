@@ -39,8 +39,11 @@ problems with the Rust version.
 
 The Android application requires at least API 21 (Android 5.0).
 
-For the _Java_ version only, _Java 8_ (JRE) is required on your computer. On
-Debian-based distros, install the package `openjdk-8-jre`.
+For the _Java_ version only, _Java 8_ or later (JRE) is required on your
+computer. On Debian-based distros, install a package like `openjdk-17-jre`.
+
+To build the project from sources, a JDK 17 or later is required (see
+[DEVELOP.md](DEVELOP.md)).
 
 ### adb
 
