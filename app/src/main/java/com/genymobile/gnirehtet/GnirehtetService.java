@@ -25,6 +25,7 @@ import android.net.Network;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
@@ -94,7 +95,7 @@ public class GnirehtetService extends VpnService {
             if (isRunning()) {
                 Log.d(TAG, "VPN already running, ignore START request");
             } else {
-                VpnConfiguration config = intent.getParcelableExtra(EXTRA_VPN_CONFIGURATION);
+                VpnConfiguration config = getVpnConfiguration(intent);
                 if (config == null) {
                     config = new VpnConfiguration();
                 }
@@ -104,6 +105,15 @@ public class GnirehtetService extends VpnService {
             close();
         }
         return START_NOT_STICKY;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static VpnConfiguration getVpnConfiguration(Intent intent) {
+        // the type-safe method exists since API 33, but it is buggy on that version
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return intent.getParcelableExtra(EXTRA_VPN_CONFIGURATION, VpnConfiguration.class);
+        }
+        return intent.getParcelableExtra(EXTRA_VPN_CONFIGURATION);
     }
 
     private boolean isRunning() {
@@ -245,6 +255,7 @@ public class GnirehtetService extends VpnService {
         private final GnirehtetService vpnService;
 
         private RelayTunnelConnectionStateHandler(GnirehtetService vpnService) {
+            super(Looper.getMainLooper());
             this.vpnService = vpnService;
         }
 

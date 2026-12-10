@@ -32,6 +32,8 @@ android {
 
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
+    // annotations only (@RequiresApi), nothing is packaged in the APK
+    compileOnly 'androidx.annotation:annotation:1.11.0'
     testImplementation 'junit:junit:4.13.2'
 }
 

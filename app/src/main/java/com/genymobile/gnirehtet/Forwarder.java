@@ -97,6 +97,7 @@ public class Forwarder {
         Log.d(TAG, "Device to tunnel forwarding started");
         try (FileInputStream vpnInput = new FileInputStream(vpnFileDescriptor)) {
             byte[] buffer = new byte[BUFSIZE];
+            boolean unexpectedVersionLogged = false;
             while (true) {
                 // blocking read
                 int r = vpnInput.read(buffer);
@@ -109,9 +110,11 @@ public class Forwarder {
                     if (version == 4) {
                         // blocking send
                         tunnel.send(buffer, r);
-                    } else {
+                    } else if (!unexpectedVersionLogged) {
                         // see <https://github.com/Genymobile/gnirehtet/issues/69>
-                        Log.w(TAG, "Unexpected packet IP version: " + version);
+                        // The system keeps sending IPv6 packets (several per second): log only the first one.
+                        Log.w(TAG, "Dropping packets with unexpected IP version: " + version + " (logged only once)");
+                        unexpectedVersionLogged = true;
                     }
                 } else {
                     Log.d(TAG, "Empty read");

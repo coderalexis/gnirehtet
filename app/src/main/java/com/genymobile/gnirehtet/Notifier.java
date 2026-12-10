@@ -1,6 +1,5 @@
 package com.genymobile.gnirehtet;
 
-import android.annotation.TargetApi;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -10,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import androidx.annotation.RequiresApi;
 
 /**
  * Manage the notification necessary for the foreground service (mandatory since Android O).
@@ -48,14 +48,14 @@ public class Notifier {
         return new Notification.Builder(context);
     }
 
-    @TargetApi(26)
+    @RequiresApi(Build.VERSION_CODES.O)
     private void createNotificationChannel() {
         NotificationChannel channel = new NotificationChannel(CHANNEL_ID, context.getString(R.string.app_name), NotificationManager
                 .IMPORTANCE_DEFAULT);
         getNotificationManager().createNotificationChannel(channel);
     }
 
-    @TargetApi(26)
+    @RequiresApi(Build.VERSION_CODES.O)
     private void deleteNotificationChannel() {
         getNotificationManager().deleteNotificationChannel(CHANNEL_ID);
     }
@@ -75,9 +75,18 @@ public class Notifier {
     }
 
     public void stop() {
-        context.stopForeground(true);
+        removeForegroundNotification();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             deleteNotificationChannel();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void removeForegroundNotification() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            context.stopForeground(Service.STOP_FOREGROUND_REMOVE);
+        } else {
+            context.stopForeground(true);
         }
     }
 
