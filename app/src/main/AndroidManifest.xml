@@ -4,7 +4,11 @@
 
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Android 14+: the VPN service runs as a "systemExempted" foreground service (allowed for VPN apps) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 13+: required to show the foreground service notification (requested at runtime) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="false"
@@ -24,11 +28,18 @@
             </intent-filter>
         </activity>
 
+        <!--
+            "systemExempted" requires FOREGROUND_SERVICE_SYSTEM_EXEMPTED and one of: SCHEDULE_EXACT_ALARM,
+            USE_EXACT_ALARM, or the ACTIVATE_VPN app-op. Gnirehtet relies on the latter (granted by the system when the
+            user authorizes the VPN), which is not a manifest permission, so lint cannot see it.
+        -->
         <service
             android:name="com.genymobile.gnirehtet.GnirehtetService"
             android:enabled="true"
             android:exported="true"
-            android:permission="android.permission.BIND_VPN_SERVICE">
+            android:foregroundServiceType="systemExempted"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            tools:ignore="ForegroundServicePermission">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>

@@ -14,7 +14,7 @@ buildscript {
 }
 
 ext {
-    compileSdkVersion = 28
+    compileSdkVersion = 34
 }
 
 allprojects {

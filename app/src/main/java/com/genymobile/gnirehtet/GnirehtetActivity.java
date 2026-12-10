@@ -1,8 +1,11 @@
 package com.genymobile.gnirehtet;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.VpnService;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 
@@ -25,6 +28,7 @@ public class GnirehtetActivity extends Activity {
     public static final String EXTRA_ROUTES = "routes";
 
     private static final int VPN_REQUEST_CODE = 0;
+    private static final int NOTIFICATIONS_REQUEST_CODE = 1;
 
     private VpnConfiguration requestedConfig;
 
@@ -40,7 +44,13 @@ public class GnirehtetActivity extends Activity {
         boolean finish = true;
         if (ACTION_GNIREHTET_START.equals(action)) {
             VpnConfiguration config = createConfig(intent);
-            finish = startGnirehtet(config);
+            if (mustRequestNotificationsPermission()) {
+                // the result is handled in onRequestPermissionsResult(), which starts gnirehtet in all cases
+                requestNotificationsPermission(config);
+                finish = false;
+            } else {
+                finish = startGnirehtet(config);
+            }
         } else if (ACTION_GNIREHTET_STOP.equals(action)) {
             stopGnirehtet();
         }
@@ -60,6 +70,44 @@ public class GnirehtetActivity extends Activity {
             routes = new String[0];
         }
         return new VpnConfiguration(Net.toInetAddresses(dnsServers), Net.toCIDRs(routes));
+    }
+
+    private boolean mustRequestNotificationsPermission() {
+        // POST_NOTIFICATIONS is a runtime permission since Android 13
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestNotificationsPermission(VpnConfiguration config) {
+        Log.d(TAG, "Requesting the permission to post notifications...");
+        this.requestedConfig = config;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // if the user has already denied the permission, the system reports the denial immediately without any dialog
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS_REQUEST_CODE);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != NOTIFICATIONS_REQUEST_CODE) {
+            return;
+        }
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (!granted) {
+            // The notification is not mandatory: the foreground service works without it (it is just not visible in
+            // the notification drawer), so the VPN must start anyway.
+            Log.w(TAG, "Notifications are not authorized, the VPN notification will not be visible");
+        }
+        VpnConfiguration config = requestedConfig;
+        requestedConfig = null;
+        if (config == null) {
+            // the activity has been recreated in the meantime
+            config = createConfig(getIntent());
+        }
+        if (startGnirehtet(config)) {
+            finish();
+        }
     }
 
     private boolean startGnirehtet(VpnConfiguration config) {

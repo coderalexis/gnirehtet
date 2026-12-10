@@ -50,6 +50,9 @@ public class GnirehtetService extends VpnService {
     private final Notifier notifier = new Notifier(this);
     private final Handler handler = new RelayTunnelConnectionStateHandler(this);
 
+    // Whether a VPN is currently established by this service (the activity runs in the same process)
+    private static volatile boolean running;
+
     private ParcelFileDescriptor vpnInterface = null;
     private Forwarder forwarder;
 
@@ -65,6 +68,12 @@ public class GnirehtetService extends VpnService {
     }
 
     public static void stop(Context context) {
+        if (!running) {
+            // Do not start the service only to stop it: a foreground service must call startForeground(), which is
+            // rejected on Android 14+ for the "systemExempted" type if the application is not an authorized VPN.
+            Log.d(TAG, "VPN not running, ignore STOP request");
+            return;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.startForegroundService(createStopIntent(context));
         } else {
@@ -169,6 +178,7 @@ public class GnirehtetService extends VpnService {
             return false;
         }
 
+        running = true;
         setAsUndernlyingNetwork();
         return true;
     }
@@ -225,6 +235,7 @@ public class GnirehtetService extends VpnService {
             } finally {
                 // whatever happens, the VPN must not be considered running anymore
                 vpnInterface = null;
+                running = false;
             }
         }
     }

@@ -11,7 +11,7 @@ android {
     defaultConfig {
         applicationId = "com.genymobile.gnirehtet"
         minSdk = 21
-        targetSdk = 29
+        targetSdk = 34
         versionCode = 9
         versionName = "2.5.1"
     }
