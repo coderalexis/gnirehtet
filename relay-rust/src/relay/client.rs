@@ -15,8 +15,9 @@
  */
 
 use log::*;
+use mio::event::Event;
 use mio::net::TcpStream;
-use mio::{Event, PollOpt, Ready, Token};
+use mio::{Interest, Token};
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::mem;
@@ -37,7 +38,7 @@ const TAG: &str = "Client";
 pub struct Client {
     id: u32,
     stream: TcpStream,
-    interests: Ready,
+    interests: Interest,
     token: Token,
     client_to_network: Ipv4PacketBuffer,
     network_to_client: StreamBuffer,
@@ -52,17 +53,17 @@ pub struct Client {
 /// Channel for connections to send back data immediately to the client
 pub struct ClientChannel<'a> {
     network_to_client: &'a mut StreamBuffer,
-    stream: &'a TcpStream,
+    stream: &'a mut TcpStream,
     token: Token,
-    interests: &'a mut Ready,
+    interests: &'a mut Interest,
 }
 
 impl<'a> ClientChannel<'a> {
     fn new(
         network_to_client: &'a mut StreamBuffer,
-        stream: &'a TcpStream,
+        stream: &'a mut TcpStream,
         token: Token,
-        interests: &'a mut Ready,
+        interests: &'a mut Interest,
     ) -> Self {
         Self {
             network_to_client,
@@ -92,19 +93,28 @@ impl<'a> ClientChannel<'a> {
         }
     }
 
-    fn update_interests(&mut self, selector: &mut Selector) {
-        let ready = if self.network_to_client.is_empty() {
-            Ready::readable()
+    fn expected_interests(&self) -> Interest {
+        if self.network_to_client.is_empty() {
+            Interest::READABLE
         } else {
-            Ready::readable() | Ready::writable()
-        };
-        if *self.interests != ready {
-            // interests must be changed
-            *self.interests = ready;
-            selector
-                .reregister(self.stream, self.token, ready, PollOpt::level())
-                .expect("Cannot register on poll");
+            Interest::READABLE | Interest::WRITABLE
         }
+    }
+
+    fn update_interests(&mut self, selector: &mut Selector) {
+        if *self.interests != self.expected_interests() {
+            // interests must be changed
+            self.rearm(selector);
+        }
+    }
+
+    // Register the expected interests, even if they did not change, so that an event is reported
+    // if the stream is still ready (see Selector)
+    fn rearm(&mut self, selector: &mut Selector) {
+        *self.interests = self.expected_interests();
+        selector
+            .reregister(self.stream, self.token, Some(*self.interests))
+            .expect("Cannot register on poll");
     }
 }
 
@@ -116,7 +126,7 @@ impl Client {
         close_listener: Box<dyn CloseListener<Client>>,
     ) -> io::Result<Rc<RefCell<Self>>> {
         // on start, we are interested only in writing (we must first send the client id)
-        let interests = Ready::writable();
+        let interests = Interest::WRITABLE;
         let rc = Rc::new(RefCell::new(Self {
             id,
             stream,
@@ -133,15 +143,16 @@ impl Client {
 
         {
             let mut self_ref = rc.borrow_mut();
+            let self_ref = &mut *self_ref;
             // set client as router owner
             self_ref.router.set_client(Rc::downgrade(&rc));
 
             let rc2 = rc.clone();
             // must anotate selector type: https://stackoverflow.com/a/44004103/1987178
-            let handler =
-                move |selector: &mut Selector, event| rc2.borrow_mut().on_ready(selector, event);
-            let token =
-                selector.register(&self_ref.stream, handler, interests, PollOpt::level())?;
+            let handler = move |selector: &mut Selector, event: &Event| {
+                rc2.borrow_mut().on_ready(selector, event)
+            };
+            let token = selector.register(&mut self_ref.stream, handler, Some(interests))?;
             self_ref.token = token;
         }
         Ok(rc)
@@ -158,7 +169,7 @@ impl Client {
     pub fn channel(&mut self) -> ClientChannel {
         ClientChannel::new(
             &mut self.network_to_client,
-            &self.stream,
+            &mut self.stream,
             self.token,
             &mut self.interests,
         )
@@ -166,7 +177,7 @@ impl Client {
 
     fn close(&mut self, selector: &mut Selector) {
         self.closed = true;
-        selector.deregister(&self.stream, self.token).unwrap();
+        selector.deregister(&mut self.stream, self.token).unwrap();
         // shutdown only (there is no close), the socket will be closed on drop
         if self.stream.shutdown(Shutdown::Both).is_err() {
             warn!(target: TAG, "Cannot shutdown client socket");
@@ -175,7 +186,7 @@ impl Client {
         self.close_listener.on_closed(self);
     }
 
-    fn on_ready(&mut self, selector: &mut Selector, event: Event) {
+    fn on_ready(&mut self, selector: &mut Selector, event: &Event) {
         #[allow(clippy::match_wild_err_arm)]
         match self.process(selector, event) {
             Ok(_) => (),
@@ -184,20 +195,20 @@ impl Client {
             }
             Err(_) => panic!("Unexpected unhandled error"),
         }
+        if !self.closed {
+            // events are edge-triggered: rearm to be notified again if the stream is still ready
+            self.channel().rearm(selector);
+        }
     }
 
     // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
-    fn process(&mut self, selector: &mut Selector, event: Event) -> io::Result<()> {
+    fn process(&mut self, selector: &mut Selector, event: &Event) -> io::Result<()> {
         if !self.closed {
-            let ready = event.readiness();
-            if ready.is_writable() {
+            if event.is_writable() {
                 self.process_send(selector)?;
             }
-            if !self.closed && ready.is_readable() {
+            if !self.closed && event.is_readable() {
                 self.process_receive(selector)?;
-            }
-            if !self.closed {
-                self.update_interests(selector);
             }
         }
         Ok(())
@@ -307,7 +318,7 @@ impl Client {
             Some(ref packet) => {
                 let mut client_channel = ClientChannel::new(
                     &mut self.network_to_client,
-                    &self.stream,
+                    &mut self.stream,
                     self.token,
                     &mut self.interests,
                 );

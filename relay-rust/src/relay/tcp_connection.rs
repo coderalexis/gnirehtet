@@ -15,8 +15,9 @@
  */
 
 use log::*;
+use mio::event::Event;
 use mio::net::TcpStream;
-use mio::{Event, PollOpt, Ready, Token};
+use mio::{Interest, Token};
 use rand::random;
 use std::cell::RefCell;
 use std::cmp;
@@ -48,7 +49,8 @@ pub struct TcpConnection {
     id: ConnectionId,
     client: Weak<RefCell<Client>>,
     stream: TcpStream,
-    interests: Ready,
+    // None if the connection is not interested in any event
+    interests: Option<Interest>,
     token: Token,
     client_to_network: StreamBuffer,
     network_to_client: Packetizer,
@@ -163,7 +165,7 @@ impl TcpConnection {
 
         // interests will be set on the first packet received
         // set the initial value now so that they won't need to be updated
-        let interests = Ready::writable();
+        let interests = Some(Interest::WRITABLE);
         let rc = Rc::new(RefCell::new(Self {
             self_weak: Weak::new(),
             id,
@@ -180,23 +182,24 @@ impl TcpConnection {
 
         {
             let mut self_ref = rc.borrow_mut();
+            let self_ref = &mut *self_ref;
 
             // keep a shared reference to this
             self_ref.self_weak = Rc::downgrade(&rc);
 
             let rc2 = rc.clone();
             // must annotate selector type: https://stackoverflow.com/a/44004103/1987178
-            let handler =
-                move |selector: &mut Selector, event| rc2.borrow_mut().on_ready(selector, event);
-            let token =
-                selector.register(&self_ref.stream, handler, interests, PollOpt::level())?;
+            let handler = move |selector: &mut Selector, event: &Event| {
+                rc2.borrow_mut().on_ready(selector, event)
+            };
+            let token = selector.register(&mut self_ref.stream, handler, interests)?;
             self_ref.token = token;
         }
         Ok(rc)
     }
 
     fn create_stream(id: &ConnectionId) -> io::Result<TcpStream> {
-        TcpStream::connect(&id.rewritten_destination().into())
+        TcpStream::connect(id.rewritten_destination().into())
     }
 
     fn remove_from_router(&self) {
@@ -206,7 +209,7 @@ impl TcpConnection {
         client.router().remove(self);
     }
 
-    fn on_ready(&mut self, selector: &mut Selector, event: Event) {
+    fn on_ready(&mut self, selector: &mut Selector, event: &Event) {
         #[allow(clippy::match_wild_err_arm)]
         match self.process(selector, event) {
             Ok(_) => (),
@@ -215,28 +218,28 @@ impl TcpConnection {
             }
             Err(_) => panic!("Unexpected unhandled error"),
         }
+        if !self.closed {
+            // events are edge-triggered: rearm to be notified again if the stream is still ready
+            self.rearm(selector);
+        }
     }
     // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
-    fn process(&mut self, selector: &mut Selector, event: Event) -> io::Result<()> {
+    fn process(&mut self, selector: &mut Selector, event: &Event) -> io::Result<()> {
         if !self.closed {
-            let ready = event.readiness();
-            if ready.is_readable() || ready.is_writable() {
-                if ready.is_writable() {
+            if event.is_readable() || event.is_writable() {
+                if event.is_writable() {
                     if self.tcb.state == TcpState::SynSent {
                         // writable is first triggered when the stream is connected
-                        self.process_connect(selector);
-                    } else {
+                        self.process_connect(selector)?;
+                    } else if self.may_write() {
                         self.process_send(selector)?;
                     }
                 }
-                if !self.closed && ready.is_readable() {
+                if !self.closed && event.is_readable() && self.may_read() {
                     self.process_receive(selector)?;
                 }
-                if !self.closed {
-                    self.update_interests(selector);
-                }
             } else {
-                cx_debug!(target: TAG, self.id, "received ready = {:?}", ready);
+                cx_debug!(target: TAG, self.id, "received event = {:?}", event);
                 // error or hup
                 self.close(selector);
             }
@@ -363,12 +366,41 @@ impl TcpConnection {
         Ok(())
     }
 
-    fn process_connect(&mut self, selector: &mut Selector) {
+    // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
+    fn process_connect(&mut self, selector: &mut Selector) -> io::Result<()> {
         assert_eq!(self.tcb.state, TcpState::SynSent);
+        // a writable event does not guarantee that the connection succeeded
+        let error = match self.stream.take_error() {
+            Ok(None) => match self.stream.peer_addr() {
+                Ok(_) => None,
+                Err(ref err) if err.kind() == io::ErrorKind::NotConnected => {
+                    // not connected yet
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "Connection in progress",
+                    ));
+                }
+                Err(err) => Some(err),
+            },
+            Ok(Some(err)) | Err(err) => Some(err),
+        };
+        if let Some(err) = error {
+            cx_warn!(
+                target: TAG,
+                self.id,
+                "Cannot connect: [{:?}] {}",
+                err.kind(),
+                err
+            );
+            self.send_empty_packet_to_client(selector, tcp_header::FLAG_RST);
+            self.close(selector);
+            return Ok(());
+        }
         self.tcb.state = TcpState::SynReceived;
         cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
         self.send_empty_packet_to_client(selector, tcp_header::FLAG_SYN | tcp_header::FLAG_ACK);
         self.tcb.sequence_number += Wrapping(1); // SYN counts for 1 byte
+        Ok(())
     }
 
     fn send_to_client(
@@ -730,28 +762,36 @@ impl TcpConnection {
         ipv4_packet
     }
 
-    fn update_interests(&mut self, selector: &mut Selector) {
-        assert!(!self.closed);
-        let mut ready = Ready::empty();
+    fn expected_interests(&self) -> Option<Interest> {
         if self.tcb.state == TcpState::SynSent {
             // waiting for connectable
-            ready = Ready::writable()
-        } else {
-            if self.may_read() {
-                ready |= Ready::readable()
-            }
-            if self.may_write() {
-                ready |= Ready::writable()
-            }
+            return Some(Interest::WRITABLE);
         }
-        cx_debug!(target: TAG, self.id, "interests: {:?}", ready);
-        if self.interests != ready {
+        match (self.may_read(), self.may_write()) {
+            (true, true) => Some(Interest::READABLE | Interest::WRITABLE),
+            (true, false) => Some(Interest::READABLE),
+            (false, true) => Some(Interest::WRITABLE),
+            (false, false) => None,
+        }
+    }
+
+    fn update_interests(&mut self, selector: &mut Selector) {
+        assert!(!self.closed);
+        if self.interests != self.expected_interests() {
             // interests must be changed
-            self.interests = ready;
-            selector
-                .reregister(&self.stream, self.token, ready, PollOpt::level())
-                .expect("Cannot register on poll");
+            self.rearm(selector);
         }
+    }
+
+    // Register the expected interests, even if they did not change, so that an event is reported
+    // if the stream is still ready (see Selector)
+    fn rearm(&mut self, selector: &mut Selector) {
+        assert!(!self.closed);
+        self.interests = self.expected_interests();
+        cx_debug!(target: TAG, self.id, "interests: {:?}", self.interests);
+        selector
+            .reregister(&mut self.stream, self.token, self.interests)
+            .expect("Cannot register on poll");
     }
 
     fn may_read(&self) -> bool {
@@ -790,7 +830,7 @@ impl Connection for TcpConnection {
     fn close(&mut self, selector: &mut Selector) {
         cx_info!(target: TAG, self.id, "Close");
         self.closed = true;
-        if let Err(err) = selector.deregister(&self.stream, self.token) {
+        if let Err(err) = selector.deregister(&mut self.stream, self.token) {
             // do not panic, this can happen in mio
             // see <https://github.com/Genymobile/gnirehtet/issues/136>
             cx_warn!(

@@ -15,7 +15,8 @@
  */
 
 use log::*;
-use mio::{Event, Evented, Events, Poll, PollOpt, Ready, Token};
+use mio::event::{Event, Source};
+use mio::{Events, Interest, Poll, Token};
 use slab::Slab;
 use std::io;
 use std::rc::Rc;
@@ -24,21 +25,38 @@ use std::time::Duration;
 const TAG: &str = "Selector";
 
 pub trait EventHandler {
-    fn on_ready(&self, selector: &mut Selector, event: Event);
+    fn on_ready(&self, selector: &mut Selector, event: &Event);
 }
 
 impl<F> EventHandler for F
 where
-    F: Fn(&mut Selector, Event),
+    F: Fn(&mut Selector, &Event),
 {
-    fn on_ready(&self, selector: &mut Selector, event: Event) {
+    fn on_ready(&self, selector: &mut Selector, event: &Event) {
         self(selector, event);
     }
 }
 
+struct Registration {
+    handler: Rc<dyn EventHandler>,
+    // whether the source is currently registered to the poll (it is not when it has no interests)
+    registered: bool,
+}
+
+/// Event loop selector.
+///
+/// The underlying poll (mio) is edge-triggered: an event is reported only once, when a source
+/// _becomes_ ready. The relay is designed for level-triggered events instead (a source is reported
+/// as long as it _is_ ready, according to the interests it is registered with).
+///
+/// To get the level-triggered behavior, a source must be rearmed by calling `reregister()` after
+/// its events have been handled (even if its interests did not change): this makes the poll report
+/// the source again if it is still ready.
+///
+/// In addition, contrary to mio, a source may be registered with no interests (`None`).
 pub struct Selector {
     poll: Poll,
-    handlers: Slab<Rc<dyn EventHandler>>,
+    registrations: Slab<Registration>,
     // tokens to be removed after all the current poll events are executed
     tokens_to_remove: Vec<Token>,
 }
@@ -47,63 +65,91 @@ impl Selector {
     pub fn create() -> io::Result<Self> {
         Ok(Self {
             poll: Poll::new()?,
-            handlers: Slab::with_capacity(1024),
+            registrations: Slab::with_capacity(1024),
             tokens_to_remove: Vec::new(),
         })
     }
 
-    pub fn register<E, H>(
+    pub fn register<S, H>(
         &mut self,
-        handle: &E,
+        source: &mut S,
         handler: H,
-        interest: Ready,
-        opts: PollOpt,
+        interests: Option<Interest>,
     ) -> io::Result<Token>
     where
-        E: Evented + ?Sized,
+        S: Source + ?Sized,
         H: EventHandler + 'static,
     {
-        let token = Token(self.handlers.insert(Rc::new(handler)));
-        if let Err(err) = self.poll.register(handle, token, interest, opts) {
-            // remove the token we just added
-            self.handlers.remove(token.0);
-            Err(err)
-        } else {
-            Ok(token)
+        let token = Token(self.registrations.insert(Registration {
+            handler: Rc::new(handler),
+            registered: interests.is_some(),
+        }));
+        if let Some(interests) = interests {
+            if let Err(err) = self.poll.registry().register(source, token, interests) {
+                // remove the token we just added
+                self.registrations.remove(token.0);
+                return Err(err);
+            }
+        }
+        Ok(token)
+    }
+
+    /// Set the interests of a source, and rearm it: if it is ready for any of these interests, an
+    /// event will be reported on the next poll.
+    pub fn reregister<S>(
+        &mut self,
+        source: &mut S,
+        token: Token,
+        interests: Option<Interest>,
+    ) -> io::Result<()>
+    where
+        S: Source + ?Sized,
+    {
+        let registration = self
+            .registrations
+            .get_mut(token.0)
+            .expect("Token not found");
+        let registry = self.poll.registry();
+        match (registration.registered, interests) {
+            (true, Some(interests)) => registry.reregister(source, token, interests),
+            (false, Some(interests)) => {
+                registry.register(source, token, interests)?;
+                registration.registered = true;
+                Ok(())
+            }
+            (true, None) => {
+                registration.registered = false;
+                registry.deregister(source)
+            }
+            (false, None) => Ok(()),
         }
     }
 
-    pub fn reregister<E>(
-        &mut self,
-        handle: &E,
-        token: Token,
-        interest: Ready,
-        opts: PollOpt,
-    ) -> io::Result<()>
+    pub fn deregister<S>(&mut self, source: &mut S, token: Token) -> io::Result<()>
     where
-        E: Evented + ?Sized,
+        S: Source + ?Sized,
     {
-        self.poll.reregister(handle, token, interest, opts)
-    }
-
-    pub fn deregister<E>(&mut self, handle: &E, token: Token) -> io::Result<()>
-    where
-        E: Evented + ?Sized,
-    {
-        self.poll.deregister(handle)?;
         // remove them before next poll()
         self.tokens_to_remove.push(token);
+        let registration = self
+            .registrations
+            .get_mut(token.0)
+            .expect("Token not found");
+        if registration.registered {
+            registration.registered = false;
+            self.poll.registry().deregister(source)?;
+        }
         Ok(())
     }
 
     fn clean_removed_tokens(&mut self) {
         for &token in &self.tokens_to_remove {
-            self.handlers.remove(token.0);
+            self.registrations.remove(token.0);
         }
         self.tokens_to_remove.clear();
     }
 
-    pub fn poll(&mut self, events: &mut Events, timeout: Option<Duration>) -> io::Result<usize> {
+    pub fn poll(&mut self, events: &mut Events, timeout: Option<Duration>) -> io::Result<()> {
         self.poll.poll(events, timeout)
     }
 
@@ -111,14 +157,146 @@ impl Selector {
         for event in events {
             debug!(target: TAG, "event={:?}", event);
             let handler = self
-                .handlers
-                .get_mut(event.token().0)
+                .registrations
+                .get(event.token().0)
                 .expect("Token not found")
+                .handler
                 .clone();
             handler.on_ready(self, event);
         }
 
         // remove the tokens marked as removed
         self.clean_removed_tokens();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mio::net::TcpStream;
+    use std::cell::{Cell, RefCell};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    struct Fixture {
+        selector: Selector,
+        // the remote side of the registered stream
+        peer: std::net::TcpStream,
+        stream: Rc<RefCell<TcpStream>>,
+        token: Token,
+        received: Rc<RefCell<Vec<u8>>>,
+    }
+
+    // Register a connected stream with a handler reading only 1 byte per event (so the stream is
+    // typically still readable once the event is handled), rearming the stream if requested.
+    fn create_fixture(rearm: bool) -> Fixture {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+
+        let mut selector = Selector::create().unwrap();
+        let stream = Rc::new(RefCell::new(stream));
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let token_cell = Rc::new(Cell::new(Token(0)));
+
+        let handler = {
+            let stream = stream.clone();
+            let received = received.clone();
+            let token_cell = token_cell.clone();
+            move |selector: &mut Selector, event: &Event| {
+                let mut stream = stream.borrow_mut();
+                if event.is_readable() {
+                    let mut buf = [0u8; 1];
+                    if let Ok(1) = stream.read(&mut buf) {
+                        received.borrow_mut().push(buf[0]);
+                    }
+                }
+                if rearm {
+                    selector
+                        .reregister(&mut *stream, token_cell.get(), Some(Interest::READABLE))
+                        .unwrap();
+                }
+            }
+        };
+        let token = selector
+            .register(&mut *stream.borrow_mut(), handler, Some(Interest::READABLE))
+            .unwrap();
+        token_cell.set(token);
+
+        Fixture {
+            selector,
+            peer,
+            stream,
+            token,
+            received,
+        }
+    }
+
+    // Run the event loop until the expected number of bytes is received or the duration elapsed
+    fn run(fixture: &mut Fixture, expected_len: usize, duration: Duration) {
+        let mut events = Events::with_capacity(16);
+        let deadline = Instant::now() + duration;
+        while fixture.received.borrow().len() < expected_len {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let timeout = Some(deadline - now);
+            match fixture.selector.poll(&mut events, timeout) {
+                Ok(_) => fixture.selector.run_handlers(&events),
+                Err(ref err) if err.kind() == io::ErrorKind::Interrupted => (),
+                Err(err) => panic!("poll failed: {}", err),
+            }
+        }
+    }
+
+    #[test]
+    fn rearm_reports_a_source_which_is_still_ready() {
+        let mut fixture = create_fixture(true);
+        fixture.peer.write_all(b"0123456789").unwrap();
+        // only 1 byte is consumed per event, so every byte requires the source to be reported again
+        run(&mut fixture, 10, Duration::from_secs(10));
+        assert_eq!(b"0123456789", &fixture.received.borrow()[..]);
+    }
+
+    #[test]
+    fn source_without_interests_is_not_reported() {
+        let mut fixture = create_fixture(true);
+        let token = fixture.token;
+
+        // disable the events
+        fixture
+            .selector
+            .reregister(&mut *fixture.stream.borrow_mut(), token, None)
+            .unwrap();
+        fixture.peer.write_all(b"abc").unwrap();
+        run(&mut fixture, 1, Duration::from_millis(300));
+        assert!(fixture.received.borrow().is_empty());
+
+        // enable them again: the pending data must be reported
+        fixture
+            .selector
+            .reregister(
+                &mut *fixture.stream.borrow_mut(),
+                token,
+                Some(Interest::READABLE),
+            )
+            .unwrap();
+        run(&mut fixture, 3, Duration::from_secs(10));
+        assert_eq!(b"abc", &fixture.received.borrow()[..]);
+    }
+
+    #[test]
+    fn deregistered_source_is_not_reported() {
+        let mut fixture = create_fixture(true);
+        let token = fixture.token;
+        fixture
+            .selector
+            .deregister(&mut *fixture.stream.borrow_mut(), token)
+            .unwrap();
+        fixture.peer.write_all(b"abc").unwrap();
+        run(&mut fixture, 1, Duration::from_millis(300));
+        assert!(fixture.received.borrow().is_empty());
     }
 }
