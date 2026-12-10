@@ -102,11 +102,6 @@ public class GnirehtetService extends VpnService {
                 startVpn(config);
             }
         } else if (ACTION_CLOSE_VPN.equals(action)) {
-            if (!isRunning()) {
-                // The service may have been started by startForegroundService() only to handle this request: it must
-                // call startForeground() anyway, otherwise the system kills the application.
-                notifier.start();
-            }
             close();
         }
         return START_NOT_STICKY;
@@ -120,24 +115,7 @@ public class GnirehtetService extends VpnService {
         notifier.start();
         if (setupVpn(config)) {
             startForwarding();
-        } else {
-            // do not keep a foreground service running without any VPN
-            notifier.stop();
-            stopSelf();
         }
-    }
-
-    @Override
-    public void onRevoke() {
-        Log.d(TAG, "VPN revoked");
-        close();
-        super.onRevoke();
-    }
-
-    @Override
-    public void onDestroy() {
-        releaseResources();
-        super.onDestroy();
     }
 
     @SuppressWarnings("checkstyle:MagicNumber")
@@ -217,28 +195,24 @@ public class GnirehtetService extends VpnService {
     }
 
     private void close() {
-        releaseResources();
-        notifier.stop();
-        stopSelf();
-    }
+        if (!isRunning()) {
+            // already closed
+            return;
+        }
 
-    private void releaseResources() {
-        if (forwarder != null) {
+        notifier.stop();
+
+        try {
             forwarder.stop();
             forwarder = null;
-        }
-        if (vpnInterface != null) {
-            try {
-                vpnInterface.close();
-            } catch (IOException e) {
-                Log.w(TAG, "Cannot close VPN file descriptor", e);
-            } finally {
-                // whatever happens, the VPN must not be considered running anymore
-                vpnInterface = null;
-                running = false;
-            }
+            vpnInterface.close();
+            vpnInterface = null;
+            running = false;
+        } catch (IOException e) {
+            Log.w(TAG, "Cannot close VPN file descriptor", e);
         }
     }
+
 
     private static final class RelayTunnelConnectionStateHandler extends Handler {
 
