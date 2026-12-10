@@ -144,10 +144,7 @@ impl Router {
                 ipv4_header,
                 transport_header,
             )?),
-            p => Err(io::Error::new(
-                io::ErrorKind::Other,
-                format!("Unsupported protocol: {:?}", p),
-            )),
+            p => Err(io::Error::other(format!("Unsupported protocol: {:?}", p))),
         }
     }
 
