@@ -1,4 +1,4 @@
-# Gnirehtet (v2.5.2)
+# Gnirehtet (v2.6.0)
 
 > **This repository is a fork of [Genymobile/gnirehtet].**
 >
@@ -13,7 +13,7 @@
 >
 > The archives in the [Download](#download) section below are the official
 > releases of the original project (v2.5.1): they do not include the changes
-> made in this fork (v2.5.2), which must be
+> made in this fork (v2.6.0), which must be
 > [built from sources](#build-this-fork).
 
 [Genymobile/gnirehtet]: https://github.com/Genymobile/gnirehtet
@@ -101,7 +101,7 @@ Make sure you [enabled adb debugging][enable-adb] on your device(s).
 
 ### Build this fork
 
-There are no prebuilt binaries for this fork (v2.5.2): build it from sources.
+There are no prebuilt binaries for this fork (v2.6.0): build it from sources.
 With a JDK 21+, the Android SDK and Rust installed:
 
     ./gradlew debugRust    # Android application + Rust relay server
