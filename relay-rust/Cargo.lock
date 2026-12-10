@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "gnirehtet"
-version = "2.5.1"
+version = "2.5.2"
 dependencies = [
  "byteorder",
  "chrono",
