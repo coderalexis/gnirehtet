@@ -1,5 +1,25 @@
 # Gnirehtet (v2.5.1)
 
+> **This repository is a fork of [Genymobile/gnirehtet].**
+>
+> _Gnirehtet_ was created by [Romain Vimont] at [Genymobile]: the tool, its
+> design and its code are their work, and all the credit goes to them. Thank you
+> very much for creating it and for sharing it as free software!
+>
+> In this fork, I am only trying to improve the tool a little (keeping it
+> building and working with recent versions of Android, Java and Rust). The
+> changes are listed in the [commit history], and the project remains under the
+> same [Apache 2.0 license](LICENSE).
+>
+> The archives in the [Download](#download) section below are the official
+> releases of the original project: they do not include the changes made in
+> this fork, which must be [built from sources](DEVELOP.md).
+
+[Genymobile/gnirehtet]: https://github.com/Genymobile/gnirehtet
+[Romain Vimont]: https://github.com/rom1v
+[Genymobile]: https://github.com/Genymobile
+[commit history]: https://github.com/coderalexis/gnirehtet/commits/master
+
 This project provides **reverse tethering** over `adb` for Android: it
 allows devices to use the internet connection of the computer they are plugged
 on. It does not require any _root_ access (neither on the device nor on the
