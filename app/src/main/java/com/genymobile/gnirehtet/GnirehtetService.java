@@ -69,16 +69,15 @@ public class GnirehtetService extends VpnService {
 
     public static void stop(Context context) {
         if (!running) {
-            // Do not start the service only to stop it: a foreground service must call startForeground(), which is
-            // rejected on Android 14+ for the "systemExempted" type if the application is not an authorized VPN.
+            // Do not start the service only to stop it: a service started by startForegroundService() must call
+            // startForeground(), which is rejected on Android 14+ for the "systemExempted" type if the application is
+            // not an authorized VPN (never authorized, or revoked), so it would crash.
             Log.d(TAG, "VPN not running, ignore STOP request");
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(createStopIntent(context));
-        } else {
-            context.startService(createStopIntent(context));
-        }
+        // The service is running (in foreground), so a plain startService() is always allowed, and unlike
+        // startForegroundService(), it does not require the service to call startForeground() again.
+        context.startService(createStopIntent(context));
     }
 
     static Intent createStopIntent(Context context) {
@@ -102,11 +101,6 @@ public class GnirehtetService extends VpnService {
                 startVpn(config);
             }
         } else if (ACTION_CLOSE_VPN.equals(action)) {
-            if (!isRunning()) {
-                // The service may have been started by startForegroundService() only to handle this request: it must
-                // call startForeground() anyway, otherwise the system kills the application.
-                notifier.start();
-            }
             close();
         }
         return START_NOT_STICKY;
