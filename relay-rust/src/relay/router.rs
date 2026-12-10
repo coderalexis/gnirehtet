@@ -78,6 +78,7 @@ impl Router {
                     if closed {
                         // the connection is closed, remove it
                         self.connections.swap_remove(index);
+                        self.reindex_after_swap_remove(index);
                     }
                 }
                 Err(err) => error!(target: TAG, "Cannot create route, dropping packet: {}", err),
