@@ -1,4 +1,4 @@
-# Gnirehtet (v2.5.1)
+# Gnirehtet (v2.5.2)
 
 > **This repository is a fork of [Genymobile/gnirehtet].**
 >
@@ -12,8 +12,9 @@
 > same [Apache 2.0 license](LICENSE).
 >
 > The archives in the [Download](#download) section below are the official
-> releases of the original project: they do not include the changes made in
-> this fork, which must be [built from sources](DEVELOP.md).
+> releases of the original project (v2.5.1): they do not include the changes
+> made in this fork (v2.5.2), which must be
+> [built from sources](#build-this-fork).
 
 [Genymobile/gnirehtet]: https://github.com/Genymobile/gnirehtet
 [Romain Vimont]: https://github.com/rom1v
@@ -33,8 +34,9 @@ support [IPv6] (yet?).
 [IPv4]: https://en.wikipedia.org/wiki/IPv4
 [IPv6]: https://en.wikipedia.org/wiki/IPv6
 
-_**This project is not actively maintained anymore, only major blockers (like
-build issues) are fixed. It should still work, though.**_
+_**The original project is not actively maintained anymore, only major blockers
+(like build issues) are fixed. This fork is a personal, best-effort attempt to
+keep it working; it comes without any guarantee.**_
 
 
 ## Flavors
@@ -57,13 +59,18 @@ problems with the Rust version.
 
 ## Requirements
 
-The Android application requires at least API 21 (Android 5.0).
+The Android application requires at least API 21 (Android 5.0). It targets
+Android 14 (API 34), and this fork has been tested on Android 15.
+
+The _Rust_ version does not require anything else on your computer.
 
 For the _Java_ version only, _Java 21_ or later (JRE) is required on your
-computer. On Debian-based distros, install a package like `openjdk-21-jre`.
+computer (the official v2.5.1 release only required _Java 8_). On Debian-based
+distros, install a package like `openjdk-21-jre`.
 
-To build the project from sources, a JDK 21 or later is required (see
-[DEVELOP.md](DEVELOP.md)).
+To build the project from sources, you need a JDK 21 or later, the Android SDK
+and, for the Rust version, a recent stable Rust toolchain (see
+[Build this fork](#build-this-fork)).
 
 ### adb
 
@@ -92,16 +99,48 @@ Make sure you [enabled adb debugging][enable-adb] on your device(s).
 
 ## Get the app
 
+### Build this fork
+
+There are no prebuilt binaries for this fork (v2.5.2): build it from sources.
+With a JDK 21+, the Android SDK and Rust installed:
+
+    ./gradlew debugRust    # Android application + Rust relay server
+    ./gradlew debugJava    # Android application + Java relay server
+
+Then copy the application next to the relay server, with the name
+`gnirehtet.apk`:
+
+ - the Android application is generated in
+   `app/build/outputs/apk/debug/gnirehtet-debug.apk`;
+ - the Rust relay server is generated in `relay-rust/target/debug/gnirehtet`
+   (`gnirehtet.exe` on Windows);
+ - the Java relay server is generated in `relay-java/build/libs/gnirehtet.jar`
+   (the scripts to run it are in `relay-java/scripts/`).
+
+See [DEVELOP.md](DEVELOP.md) for more details (release builds, signing…).
+
+Do not mix the relay server of an official release with the application built
+from this fork (or the reverse): the relay server reinstalls the application
+version it expects.
+
+If the official application is already installed on your device, uninstall it
+first (`./gnirehtet uninstall`): an application built from this fork is not
+signed with the same key, so it cannot replace it.
+
+
 ### Homebrew
 
 If you use [Homebrew](https://brew.sh/), getting up and running is very quick.
-To install the Rust version:
+To install the Rust version of the original project (not this fork):
 
 ```
 brew install gnirehtet
 ```
 
 ### Download
+
+_These are the official releases of the original project (v2.5.1), without the
+changes made in this fork._
 
 Download the [latest release][latest] in the flavor you want.
 
@@ -170,6 +209,11 @@ terminal).
 The very first start should open a popup to request permission:
 
 ![request](assets/request.jpg)
+
+On Android 13 and later, the device first asks whether _Gnirehtet_ may send
+notifications. This permission is only used to show the notification which
+indicates that reverse tethering is active (and provides a button to stop it):
+if you deny it, reverse tethering works anyway.
 
 A "key" logo appears in the status bar whenever _Gnirehtet_ is active:
 
