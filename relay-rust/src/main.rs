@@ -34,7 +34,7 @@ use std::thread;
 use std::time::Duration;
 
 const TAG: &str = "Main";
-const REQUIRED_APK_VERSION_CODE: &str = "11";
+const REQUIRED_APK_VERSION_CODE: &str = "12";
 
 #[inline]
 fn get_adb_path() -> String {
