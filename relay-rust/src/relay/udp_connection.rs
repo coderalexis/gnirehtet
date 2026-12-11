@@ -194,7 +194,7 @@ impl UdpConnection {
         let client_rc = self.client.upgrade().expect("Expected client not found");
         match client_rc
             .borrow_mut()
-            .send_to_client(selector, &ipv4_packet)
+            .send_data_to_client(selector, &ipv4_packet)
         {
             Ok(_) => {
                 cx_debug!(

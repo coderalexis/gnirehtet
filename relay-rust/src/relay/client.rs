@@ -35,6 +35,17 @@ use super::stream_buffer::StreamBuffer;
 
 const TAG: &str = "Client";
 
+// Capacity of the buffer storing the packets to send to the client
+const NETWORK_TO_CLIENT_CAPACITY: usize = 16 * MAX_PACKET_LENGTH;
+
+// Part of the network_to_client buffer which may not be used by data packets.
+//
+// When the buffer is full, a data packet may be deferred or dropped (according to the protocol),
+// but a TCP control packet (typically an ACK without payload) may not: it would never be sent
+// again, so the client would keep waiting for it. This reserve guarantees that the data packets
+// may not prevent the control packets (which are small) from being sent.
+const CONTROL_PACKETS_RESERVE: usize = MAX_PACKET_LENGTH;
+
 pub struct Client {
     id: u32,
     stream: TcpStream,
@@ -80,12 +91,37 @@ impl<'a> ClientChannel<'a> {
         selector: &mut Selector,
         ipv4_packet: &Ipv4Packet,
     ) -> io::Result<()> {
-        if ipv4_packet.length() as usize <= self.network_to_client.remaining() {
+        self.send(selector, ipv4_packet, 0)
+    }
+
+    // Functionally equivalent to Client::send_data_to_client(), except that it does not require
+    // to mutably borrow the whole client.
+    pub fn send_data_to_client(
+        &mut self,
+        selector: &mut Selector,
+        ipv4_packet: &Ipv4Packet,
+    ) -> io::Result<()> {
+        self.send(selector, ipv4_packet, CONTROL_PACKETS_RESERVE)
+    }
+
+    // Send a packet only if it would leave at least "reserve" bytes available in the buffer
+    fn send(
+        &mut self,
+        selector: &mut Selector,
+        ipv4_packet: &Ipv4Packet,
+        reserve: usize,
+    ) -> io::Result<()> {
+        if ipv4_packet.length() as usize + reserve <= self.network_to_client.remaining() {
             self.network_to_client.read_from(ipv4_packet.raw());
             self.update_interests(selector);
             Ok(())
         } else {
-            warn!(target: TAG, "Client buffer full");
+            if reserve == 0 {
+                warn!(target: TAG, "Client buffer full");
+            } else {
+                // this is expected when the client is slower than the network
+                debug!(target: TAG, "Client buffer full for data packets");
+            }
             Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "Client buffer full",
@@ -133,7 +169,7 @@ impl Client {
             interests,
             token: Token(0), // default value, will be set afterwards
             client_to_network: Ipv4PacketBuffer::new(),
-            network_to_client: StreamBuffer::new(16 * MAX_PACKET_LENGTH),
+            network_to_client: StreamBuffer::new(NETWORK_TO_CLIENT_CAPACITY),
             router: Router::new(),
             closed: false,
             close_listener,
@@ -264,22 +300,27 @@ impl Client {
         Ok(())
     }
 
+    /// Send a packet to the client, typically a TCP control packet (which must not be lost).
+    ///
+    /// Data packets must be sent using `send_data_to_client()` instead.
     pub fn send_to_client(
         &mut self,
         selector: &mut Selector,
         ipv4_packet: &Ipv4Packet,
     ) -> io::Result<()> {
-        if ipv4_packet.length() as usize <= self.network_to_client.remaining() {
-            self.network_to_client.read_from(ipv4_packet.raw());
-            self.update_interests(selector);
-            Ok(())
-        } else {
-            warn!(target: TAG, "Client buffer full");
-            Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Client buffer full",
-            ))
-        }
+        self.channel().send_to_client(selector, ipv4_packet)
+    }
+
+    /// Send a data packet to the client.
+    ///
+    /// It fails with `WouldBlock` earlier than `send_to_client()`, so that some space is always
+    /// available for control packets.
+    pub fn send_data_to_client(
+        &mut self,
+        selector: &mut Selector,
+        ipv4_packet: &Ipv4Packet,
+    ) -> io::Result<()> {
+        self.channel().send_data_to_client(selector, ipv4_packet)
     }
 
     pub fn register_pending_packet_source(&mut self, source: Rc<RefCell<dyn PacketSource>>) {
@@ -292,10 +333,6 @@ impl Client {
         let w = self.stream.write(&raw_id[4 - self.pending_id_bytes..])?;
         self.pending_id_bytes -= w;
         Ok(())
-    }
-
-    fn update_interests(&mut self, selector: &mut Selector) {
-        self.channel().update_interests(selector);
     }
 
     fn read(&mut self) -> io::Result<bool> {
@@ -340,7 +377,7 @@ impl Client {
                     let ipv4_packet = source
                         .get()
                         .expect("Unexpected pending source with no packet");
-                    self.send_to_client(selector, &ipv4_packet)
+                    self.send_data_to_client(selector, &ipv4_packet)
                 };
                 #[allow(clippy::match_wild_err_arm)]
                 match result {

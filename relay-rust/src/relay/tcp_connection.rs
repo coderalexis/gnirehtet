@@ -44,6 +44,20 @@ const MTU: u16 = 0x4000;
 // 20 bytes for IP headers, 20 bytes for TCP headers
 const MAX_PAYLOAD_LENGTH: u16 = MTU - 20 - 20_u16;
 
+// Capacity of the buffer storing the data received from the client until they are written to the
+// network socket
+const CLIENT_TO_NETWORK_CAPACITY: usize = 4 * MAX_PACKET_LENGTH;
+
+// Window advertised to the client. It is relative to the acknowledgement number, and the data are
+// acknowledged only once written to the network socket, so it bounds the amount of data to store
+// in the client_to_network buffer.
+const WINDOW: u16 = 0xFFFF;
+// Window scale (RFC 7323) applied to WINDOW if the client supports it, so that more than 64 KiB
+// may be in transit from the client
+const WINDOW_SHIFT: u8 = 2;
+// the advertised window (scaled or not) must never exceed the buffer capacity
+const _: () = assert!((WINDOW as usize) << WINDOW_SHIFT <= CLIENT_TO_NETWORK_CAPACITY);
+
 pub struct TcpConnection {
     self_weak: Weak<RefCell<TcpConnection>>,
     id: ConnectionId,
@@ -68,7 +82,10 @@ struct Tcb {
     their_acknowledgement_number: u32,
     fin_sequence_number: Option<u32>,
     fin_received: bool,
-    client_window: u16,
+    client_window: u32,
+    // shift count to apply to the window of the client (RFC 7323), None if the window scale option
+    // is not negotiated
+    client_window_shift: Option<u8>,
 }
 
 // See RFC793: <https://tools.ietf.org/html/rfc793#page-23>
@@ -109,16 +126,27 @@ impl Tcb {
             fin_sequence_number: None,
             fin_received: false,
             client_window: 0,
+            client_window_shift: None,
         }
     }
 
-    fn remaining_client_window(&self) -> u16 {
+    // Set the client window from the value of a SYN packet, which is never scaled
+    fn set_syn_client_window(&mut self, window: u16) {
+        self.client_window = u32::from(window);
+    }
+
+    // Set the client window from the value of a non-SYN packet
+    fn set_client_window(&mut self, window: u16) {
+        self.client_window = u32::from(window) << self.client_window_shift.unwrap_or(0);
+    }
+
+    fn remaining_client_window(&self) -> u32 {
         let wrapped_remaining = Wrapping(self.their_acknowledgement_number)
-            + Wrapping(u32::from(self.client_window))
+            + Wrapping(self.client_window)
             - self.sequence_number;
         let remaining = wrapped_remaining.0;
-        if remaining <= u32::from(self.client_window) {
-            remaining as u16
+        if remaining <= self.client_window {
+            remaining
         } else {
             0
         }
@@ -155,6 +183,7 @@ impl TcpConnection {
                 shrinked_tcp_header_data.bind_mut(&mut shrinked_tcp_header_raw);
             shrinked_tcp_header.shrink_options();
             assert_eq!(20, shrinked_tcp_header.header_length());
+            shrinked_tcp_header.set_window(WINDOW);
         }
 
         let shrinked_transport_header = shrinked_tcp_header_data
@@ -173,7 +202,7 @@ impl TcpConnection {
             stream,
             interests,
             token: Token(0), // default value, will be set afterwards
-            client_to_network: StreamBuffer::new(4 * MAX_PACKET_LENGTH),
+            client_to_network: StreamBuffer::new(CLIENT_TO_NETWORK_CAPACITY),
             network_to_client: packetizer,
             packet_for_client_length: None,
             closed: false,
@@ -311,7 +340,7 @@ impl TcpConnection {
             "process_received() must not be called when window == 0"
         );
         let max_payload_length =
-            Some(cmp::min(remaining_client_window, MAX_PAYLOAD_LENGTH) as usize);
+            Some(cmp::min(remaining_client_window, u32::from(MAX_PAYLOAD_LENGTH)) as usize);
         Self::update_headers(
             &mut self.network_to_client,
             &self.tcb,
@@ -322,7 +351,7 @@ impl TcpConnection {
             .packetize_read(&mut self.stream, max_payload_length)
         {
             Ok(Some(ipv4_packet)) => {
-                match Self::send_to_client(&self.client, selector, &ipv4_packet) {
+                match Self::send_data_to_client(&self.client, selector, &ipv4_packet) {
                     Ok(_) => {
                         let len = ipv4_packet.payload().unwrap().len();
                         cx_debug!(
@@ -392,13 +421,15 @@ impl TcpConnection {
                 err.kind(),
                 err
             );
-            self.send_empty_packet_to_client(selector, tcp_header::FLAG_RST);
+            // the RST must acknowledge the SYN, otherwise the client ignores it (RFC 793) and
+            // waits until its connection attempt times out
+            self.send_empty_packet_to_client(selector, tcp_header::FLAG_RST | tcp_header::FLAG_ACK);
             self.close(selector);
             return Ok(());
         }
         self.tcb.state = TcpState::SynReceived;
         cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
-        self.send_empty_packet_to_client(selector, tcp_header::FLAG_SYN | tcp_header::FLAG_ACK);
+        self.send_syn_ack_to_client(selector);
         self.tcb.sequence_number += Wrapping(1); // SYN counts for 1 byte
         Ok(())
     }
@@ -413,6 +444,16 @@ impl TcpConnection {
         client.send_to_client(selector, ipv4_packet)
     }
 
+    fn send_data_to_client(
+        client: &Weak<RefCell<Client>>,
+        selector: &mut Selector,
+        ipv4_packet: &Ipv4Packet,
+    ) -> io::Result<()> {
+        let client_rc = client.upgrade().expect("Expected client not found");
+        let mut client = client_rc.borrow_mut();
+        client.send_data_to_client(selector, ipv4_packet)
+    }
+
     /// Borrow self.client and send empty packet to it
     ///
     /// To be used if called by on_ready() (so the client is not borrowed yet).
@@ -420,6 +461,49 @@ impl TcpConnection {
         let client_rc = self.client.upgrade().expect("Expected client not found");
         let mut client = client_rc.borrow_mut();
         self.reply_empty_packet_to_client(selector, &mut client.channel(), flags)
+    }
+
+    /// Send the SYN/ACK packet to the client.
+    ///
+    /// It includes the maximum segment size option: without it, the client would only send
+    /// segments of the default size (536 bytes).
+    ///
+    /// If the client supports window scaling (RFC 7323), then it also includes the window scale
+    /// option, which enables it in both directions.
+    fn send_syn_ack_to_client(&mut self, selector: &mut Selector) {
+        let flags = tcp_header::FLAG_SYN | tcp_header::FLAG_ACK;
+
+        // the packetizer only builds packets without TCP options, so append them manually
+        let mut raw = Self::create_empty_response_packet(
+            &self.id,
+            &mut self.network_to_client,
+            &self.tcb,
+            flags,
+        )
+        .raw()
+        .to_vec();
+        // the packet has no payload and its TCP header has no options (20 bytes)
+        let tcp_index = raw.len() - 20;
+        raw.extend_from_slice(&tcp_header::mss_option(MAX_PAYLOAD_LENGTH));
+        if self.tcb.client_window_shift.is_some() {
+            raw.extend_from_slice(&tcp_header::window_scale_option(WINDOW_SHIFT));
+        }
+        let total_length = raw.len() as u16;
+        raw[2..4].copy_from_slice(&total_length.to_be_bytes());
+        let data_offset = ((raw.len() - tcp_index) / 4) as u8;
+        raw[tcp_index + 12] = (raw[tcp_index + 12] & 0x0F) | (data_offset << 4);
+
+        let mut ipv4_packet = Ipv4Packet::parse(&mut raw);
+        ipv4_packet.compute_checksums();
+        if let Err(err) = Self::send_to_client(&self.client, selector, &ipv4_packet) {
+            // the client will retransmit its SYN
+            cx_warn!(
+                target: TAG,
+                self.id,
+                "Cannot send packet to client: {}",
+                err
+            );
+        }
     }
 
     /// Send empty packet to the client channel (that already borrows the client)
@@ -526,10 +610,17 @@ impl TcpConnection {
                 expected_packet,
                 tcp_header.flags()
             );
+            let already_received =
+                (Wrapping(expected_packet) - Wrapping(tcp_header.sequence_number())).0 as i32 > 0;
+            if already_received && self.tcb.state.is_connected() && !tcp_header.is_rst() {
+                // The client retransmits data: it probably did not receive our ACK. Acknowledge
+                // again, otherwise it would retransmit forever.
+                self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_ACK);
+            }
             return;
         }
 
-        self.tcb.client_window = tcp_header.window();
+        self.tcb.set_client_window(tcp_header.window());
         self.tcb.their_acknowledgement_number = tcp_header.acknowledgement_number();
 
         cx_debug!(
@@ -589,7 +680,8 @@ impl TcpConnection {
                 self.tcb.sequence_number,
                 self.tcb.acknowledgement_number
             );
-            self.tcb.client_window = tcp_header.window();
+            self.tcb.client_window_shift = tcp_header::parse_window_shift(tcp_header.raw());
+            self.tcb.set_syn_client_window(tcp_header.window());
             self.tcb.state = TcpState::SynSent;
             cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
         } else {
@@ -863,9 +955,16 @@ impl PacketSource for TcpConnection {
     }
 
     fn next(&mut self, selector: &mut Selector) {
-        let len = self
+        let packet_len = self
             .packet_for_client_length
             .expect("next() called on empty packet source");
+        // the sequence number counts the payload bytes, not the whole packet (with its headers)
+        let len = self
+            .network_to_client
+            .inflate(packet_len)
+            .payload()
+            .expect("No payload")
+            .len();
         cx_debug!(
             target: TAG,
             self.id,
@@ -873,7 +972,7 @@ impl PacketSource for TcpConnection {
             len,
             self.tcb.numbers()
         );
-        self.tcb.sequence_number += Wrapping(u32::from(len));
+        self.tcb.sequence_number += Wrapping(len as u32);
         self.packet_for_client_length = None;
         self.update_interests(selector);
     }
