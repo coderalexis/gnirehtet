@@ -1,0 +1,54 @@
+name: Release build
+
+# Build the Rust relay server for every platform.
+# The binaries are uploaded as workflow artifacts, to be packaged in a release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  relay-rust:
+    name: Rust relay (${{ matrix.artifact }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: gnirehtet-rust-linux64
+            binary: gnirehtet
+            rustflags: ""
+          - os: windows-latest
+            artifact: gnirehtet-rust-win64
+            binary: gnirehtet.exe
+            # link the C runtime statically, so that the executable does not
+            # depend on the Visual C++ redistributable DLLs
+            rustflags: "-C target-feature=+crt-static"
+          - os: macos-latest
+            artifact: gnirehtet-rust-macos-arm64
+            binary: gnirehtet
+            rustflags: ""
+    defaults:
+      run:
+        working-directory: relay-rust
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo build --release
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: relay-rust/target/release/${{ matrix.binary }}
+          if-no-files-found: error
