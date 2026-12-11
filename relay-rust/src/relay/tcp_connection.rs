@@ -58,6 +58,17 @@ const WINDOW_SHIFT: u8 = 2;
 // the advertised window (scaled or not) must never exceed the buffer capacity
 const _: () = assert!((WINDOW as usize) << WINDOW_SHIFT <= CLIENT_TO_NETWORK_CAPACITY);
 
+// Maximum amount of data in transit to the client, even if its window is larger.
+//
+// The relay does not support retransmission: it relies on a lossless path to the client. But the
+// client may drop incoming packets when too many are received in a burst, even within its window
+// (the queues of its network stack are bounded by the memory used by the packets, which is bigger
+// than their payload). In that case, the connection would stall forever.
+//
+// On an Android 15 emulator, packets are dropped from about 1 MiB in transit (never with 512 KiB),
+// so keep a margin.
+const MAX_CLIENT_WINDOW: u32 = 256 * 1024;
+
 pub struct TcpConnection {
     self_weak: Weak<RefCell<TcpConnection>>,
     id: ConnectionId,
@@ -137,7 +148,8 @@ impl Tcb {
 
     // Set the client window from the value of a non-SYN packet
     fn set_client_window(&mut self, window: u16) {
-        self.client_window = u32::from(window) << self.client_window_shift.unwrap_or(0);
+        let window = u32::from(window) << self.client_window_shift.unwrap_or(0);
+        self.client_window = cmp::min(window, MAX_CLIENT_WINDOW);
     }
 
     fn remaining_client_window(&self) -> u32 {
