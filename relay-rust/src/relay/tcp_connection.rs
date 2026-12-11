@@ -351,7 +351,7 @@ impl TcpConnection {
             .packetize_read(&mut self.stream, max_payload_length)
         {
             Ok(Some(ipv4_packet)) => {
-                match Self::send_data_to_client(&self.client, selector, &ipv4_packet) {
+                match Self::send_stream_data_to_client(&self.client, selector, &ipv4_packet) {
                     Ok(_) => {
                         let len = ipv4_packet.payload().unwrap().len();
                         cx_debug!(
@@ -444,14 +444,14 @@ impl TcpConnection {
         client.send_to_client(selector, ipv4_packet)
     }
 
-    fn send_data_to_client(
+    fn send_stream_data_to_client(
         client: &Weak<RefCell<Client>>,
         selector: &mut Selector,
         ipv4_packet: &Ipv4Packet,
     ) -> io::Result<()> {
         let client_rc = client.upgrade().expect("Expected client not found");
         let mut client = client_rc.borrow_mut();
-        client.send_data_to_client(selector, ipv4_packet)
+        client.send_stream_data_to_client(selector, ipv4_packet)
     }
 
     /// Borrow self.client and send empty packet to it

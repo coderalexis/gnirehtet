@@ -46,6 +46,13 @@ const NETWORK_TO_CLIENT_CAPACITY: usize = 16 * MAX_PACKET_LENGTH;
 // may not prevent the control packets (which are small) from being sent.
 const CONTROL_PACKETS_RESERVE: usize = MAX_PACKET_LENGTH;
 
+// Additional part of the network_to_client buffer which may not be used by stream (TCP) data.
+//
+// A stream packet which does not fit is deferred, so the streams fill the buffer as soon as the
+// client is slower than the network. Without this reserve, almost all the datagrams (including
+// the DNS responses) would then be dropped.
+const DATAGRAMS_RESERVE: usize = MAX_PACKET_LENGTH;
+
 pub struct Client {
     id: u32,
     stream: TcpStream,
@@ -94,9 +101,23 @@ impl<'a> ClientChannel<'a> {
         self.send(selector, ipv4_packet, 0)
     }
 
-    // Functionally equivalent to Client::send_data_to_client(), except that it does not require
-    // to mutably borrow the whole client.
-    pub fn send_data_to_client(
+    // Functionally equivalent to Client::send_stream_data_to_client(), except that it does not
+    // require to mutably borrow the whole client.
+    pub fn send_stream_data_to_client(
+        &mut self,
+        selector: &mut Selector,
+        ipv4_packet: &Ipv4Packet,
+    ) -> io::Result<()> {
+        self.send(
+            selector,
+            ipv4_packet,
+            CONTROL_PACKETS_RESERVE + DATAGRAMS_RESERVE,
+        )
+    }
+
+    // Functionally equivalent to Client::send_datagram_to_client(), except that it does not
+    // require to mutably borrow the whole client.
+    pub fn send_datagram_to_client(
         &mut self,
         selector: &mut Selector,
         ipv4_packet: &Ipv4Packet,
@@ -302,7 +323,8 @@ impl Client {
 
     /// Send a packet to the client, typically a TCP control packet (which must not be lost).
     ///
-    /// Data packets must be sent using `send_data_to_client()` instead.
+    /// Data packets must be sent using `send_stream_data_to_client()` or
+    /// `send_datagram_to_client()` instead.
     pub fn send_to_client(
         &mut self,
         selector: &mut Selector,
@@ -311,16 +333,30 @@ impl Client {
         self.channel().send_to_client(selector, ipv4_packet)
     }
 
-    /// Send a data packet to the client.
+    /// Send a stream (TCP) data packet to the client.
     ///
     /// It fails with `WouldBlock` earlier than `send_to_client()`, so that some space is always
-    /// available for control packets.
-    pub fn send_data_to_client(
+    /// available for control packets and datagrams.
+    pub fn send_stream_data_to_client(
         &mut self,
         selector: &mut Selector,
         ipv4_packet: &Ipv4Packet,
     ) -> io::Result<()> {
-        self.channel().send_data_to_client(selector, ipv4_packet)
+        self.channel()
+            .send_stream_data_to_client(selector, ipv4_packet)
+    }
+
+    /// Send a datagram (UDP) packet to the client.
+    ///
+    /// It fails with `WouldBlock` earlier than `send_to_client()`, so that some space is always
+    /// available for control packets.
+    pub fn send_datagram_to_client(
+        &mut self,
+        selector: &mut Selector,
+        ipv4_packet: &Ipv4Packet,
+    ) -> io::Result<()> {
+        self.channel()
+            .send_datagram_to_client(selector, ipv4_packet)
     }
 
     pub fn register_pending_packet_source(&mut self, source: Rc<RefCell<dyn PacketSource>>) {
@@ -377,7 +413,7 @@ impl Client {
                     let ipv4_packet = source
                         .get()
                         .expect("Unexpected pending source with no packet");
-                    self.send_data_to_client(selector, &ipv4_packet)
+                    self.send_stream_data_to_client(selector, &ipv4_packet)
                 };
                 #[allow(clippy::match_wild_err_arm)]
                 match result {
