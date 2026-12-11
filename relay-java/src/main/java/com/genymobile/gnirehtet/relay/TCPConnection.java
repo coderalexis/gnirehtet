@@ -17,6 +17,7 @@
 package com.genymobile.gnirehtet.relay;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.SocketChannel;
@@ -30,6 +31,25 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     private static final int MTU = 0x4000;
     // 20 bytes for IP headers, 20 bytes for TCP headers
     private static final int MAX_PAYLOAD_SIZE = MTU - 20 - 20;
+
+    // Capacity of the buffer storing the data received from the client until they are written to the network socket
+    private static final int CLIENT_TO_NETWORK_CAPACITY = 4 * IPv4Packet.MAX_PACKET_LENGTH;
+
+    // Window advertised to the client. It is relative to the acknowledgement number, and the data are acknowledged only once written to the
+    // network socket, so it bounds the amount of data to store in the clientToNetwork buffer.
+    private static final int WINDOW = 0xffff;
+    // Window scale (RFC 7323) applied to WINDOW if the client supports it, so that more than 64 KiB may be in transit from the client.
+    // The advertised window (scaled or not) must never exceed the buffer capacity: WINDOW << WINDOW_SHIFT <= CLIENT_TO_NETWORK_CAPACITY.
+    private static final int WINDOW_SHIFT = 2;
+
+    // Maximum amount of data in transit to the client, even if its window is larger.
+    //
+    // The relay does not support retransmission: it relies on a lossless path to the client. But the client may drop incoming packets when
+    // too many are received in a burst, even within its window (the queues of its network stack are bounded by the memory used by the
+    // packets, which is bigger than their payload). In that case, the connection would stall forever.
+    //
+    // On an Android 15 emulator, packets are dropped from about 1 MiB in transit (never with 512 KiB), so keep a margin.
+    private static final int MAX_CLIENT_WINDOW = 256 * 1024;
 
     private static final Random RANDOM = new Random();
 
@@ -55,7 +75,7 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
         }
     }
 
-    private final StreamBuffer clientToNetwork = new StreamBuffer(4 * IPv4Packet.MAX_PACKET_LENGTH);
+    private final StreamBuffer clientToNetwork = new StreamBuffer(CLIENT_TO_NETWORK_CAPACITY);
     private final Packetizer networkToClient;
     private IPv4Packet packetForClient;
 
@@ -71,12 +91,15 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     private Integer finSequenceNumber; // null means "no FIN sent yet"
     private boolean finReceived;
     private int clientWindow;
+    // shift count to apply to the window of the client (RFC 7323), TCPHeader.NO_WINDOW_SHIFT if the window scale option is not negotiated
+    private int clientWindowShift = TCPHeader.NO_WINDOW_SHIFT;
 
     public TCPConnection(ConnectionId id, Client client, Selector selector, IPv4Header ipv4Header, TCPHeader tcpHeader) throws IOException {
         super(id, client);
 
         TCPHeader shrinkedTcpHeader = tcpHeader.copy();
         shrinkedTcpHeader.shrinkOptions(); // no TCP options
+        shrinkedTcpHeader.setWindow(WINDOW);
 
         networkToClient = new Packetizer(ipv4Header, shrinkedTcpHeader);
         networkToClient.getResponseIPv4Header().swapSourceAndDestination();
@@ -226,10 +249,18 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
             // ignore packet already received or out-of-order, retransmission is already managed by both sides
             logw(TAG, "Ignoring packet " + packetSequenceNumber + " (acking " + tcpHeader.getAcknowledgementNumber() + "); expecting "
                     + expectedPacket + "; flags=" + tcpHeader.getFlags());
+            // in Java, (signed) integer overflow is well-defined: it wraps around
+            boolean alreadyReceived = expectedPacket - packetSequenceNumber > 0;
+            if (alreadyReceived && state.isConnected() && !tcpHeader.isRst()) {
+                // The client retransmits data: it probably did not receive our ACK. Acknowledge again, otherwise it would retransmit
+                // forever.
+                sendEmptyPacketToClient(TCPHeader.FLAG_ACK);
+            }
             return;
         }
 
-        clientWindow = tcpHeader.getWindow();
+        // the window of a non-SYN packet is scaled if the window scale option has been negotiated
+        clientWindow = Math.min(tcpHeader.getWindow() << Math.max(clientWindowShift, 0), MAX_CLIENT_WINDOW);
         theirAcknowledgementNumber = tcpHeader.getAcknowledgementNumber();
 
         logd(TAG, "Receiving expected paquet " + packetSequenceNumber + " (flags = " + tcpHeader.getFlags() + ")");
@@ -272,6 +303,8 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
 
         sequenceNumber = RANDOM.nextInt();
         logd(TAG, "initialized seqNum=" + sequenceNumber + "; ackNum=" + acknowledgementNumber);
+        clientWindowShift = tcpHeader.getWindowShift();
+        // the window of a SYN packet is never scaled
         clientWindow = tcpHeader.getWindow();
         state = State.SYN_SENT;
         logd(TAG, "State = " + state);
@@ -374,14 +407,48 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     private void processConnect() {
         logd(TAG, "processConnect()");
         if (!finishConnect()) {
+            // the RST must acknowledge the SYN, otherwise the client ignores it (RFC 793) and waits until its connection attempt times out
+            sendEmptyPacketToClient(TCPHeader.FLAG_RST | TCPHeader.FLAG_ACK);
             close();
             return;
         }
         logd(TAG, "SYN_RECEIVED, acking " + numbers());
         state = State.SYN_RECEIVED;
         logd(TAG, "State = " + state);
-        sendEmptyPacketToClient(TCPHeader.FLAG_SYN | TCPHeader.FLAG_ACK);
+        sendSynAckToClient();
         ++sequenceNumber; // SYN counts for 1 byte
+    }
+
+    /**
+     * Send the SYN/ACK packet to the client.
+     * <p>
+     * It includes the maximum segment size option: without it, the client would only send segments of the default size (536 bytes).
+     * <p>
+     * If the client supports window scaling (RFC 7323), then it also includes the window scale option, which enables it in both directions.
+     */
+    @SuppressWarnings("checkstyle:MagicNumber")
+    private void sendSynAckToClient() {
+        // the packetizer only builds packets without TCP options, so append them manually
+        ByteBuffer emptyPacket = createEmptyResponsePacket(TCPHeader.FLAG_SYN | TCPHeader.FLAG_ACK).getRaw();
+        int emptyPacketLength = emptyPacket.remaining();
+        // the packet has no payload and its TCP header has no options (20 bytes)
+        int tcpIndex = emptyPacketLength - 20;
+
+        byte[] mssOption = TCPHeader.createMssOption(MAX_PAYLOAD_SIZE);
+        byte[] windowScaleOption = clientWindowShift == TCPHeader.NO_WINDOW_SHIFT ? new byte[0] : TCPHeader.createWindowScaleOption(WINDOW_SHIFT);
+
+        int totalLength = emptyPacketLength + mssOption.length + windowScaleOption.length;
+        ByteBuffer raw = ByteBuffer.allocate(totalLength);
+        raw.put(emptyPacket);
+        raw.put(mssOption);
+        raw.put(windowScaleOption);
+        raw.putShort(2, (short) totalLength);
+        int dataOffset = (totalLength - tcpIndex) / 4;
+        raw.put(tcpIndex + 12, (byte) (raw.get(tcpIndex + 12) & 0x0f | dataOffset << 4));
+
+        IPv4Packet packet = new IPv4Packet(raw);
+        packet.computeChecksums();
+        sendToClient(packet);
     }
 
     private boolean finishConnect() {

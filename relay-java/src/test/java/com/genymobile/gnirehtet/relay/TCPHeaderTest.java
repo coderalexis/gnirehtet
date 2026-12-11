@@ -258,4 +258,66 @@ public class TCPHeaderTest {
         long duration = System.currentTimeMillis() - start;
         System.out.println("5000000 TCP checksums: " + duration + "ms");
     }
+
+    private static TCPHeader createHeaderWithOptions(int... options) {
+        Assert.assertEquals(0, options.length % 4);
+        int headerLength = 20 + options.length;
+        ByteBuffer buffer = ByteBuffer.allocate(headerLength);
+        buffer.putShort(12, (short) ((headerLength / 4) << 12)); // data offset + flags(0)
+        for (int i = 0; i < options.length; ++i) {
+            buffer.put(20 + i, (byte) options[i]);
+        }
+        return new TCPHeader(buffer);
+    }
+
+    @Test
+    public void testWindowShiftOption() {
+        // MSS, SACK permitted, timestamps, NOP, window scale (a typical Linux SYN)
+        TCPHeader header = createHeaderWithOptions(2, 4, 0x3f, 0xd8, 4, 2, 8, 10, 0, 0, 0, 1, 0, 0, 0, 0, 1, 3, 3, 7);
+        Assert.assertEquals(7, header.getWindowShift());
+    }
+
+    @Test
+    public void testWindowShiftMissing() {
+        Assert.assertEquals(TCPHeader.NO_WINDOW_SHIFT, createHeaderWithOptions().getWindowShift());
+        // MSS only
+        Assert.assertEquals(TCPHeader.NO_WINDOW_SHIFT, createHeaderWithOptions(2, 4, 0x3f, 0xd8).getWindowShift());
+        // the options after "end of option list" must be ignored
+        Assert.assertEquals(TCPHeader.NO_WINDOW_SHIFT, createHeaderWithOptions(0, 3, 3, 7).getWindowShift());
+    }
+
+    @Test
+    public void testWindowShiftTooLarge() {
+        Assert.assertEquals(14, createHeaderWithOptions(1, 3, 3, 200).getWindowShift());
+    }
+
+    @Test
+    public void testWindowShiftMalformed() {
+        // option length exceeding the header
+        Assert.assertEquals(TCPHeader.NO_WINDOW_SHIFT, createHeaderWithOptions(2, 40, 0, 0).getWindowShift());
+        // option length 0 (would loop forever)
+        Assert.assertEquals(TCPHeader.NO_WINDOW_SHIFT, createHeaderWithOptions(2, 0, 3, 3).getWindowShift());
+        // option kind without length at the end of the header
+        Assert.assertEquals(TCPHeader.NO_WINDOW_SHIFT, createHeaderWithOptions(1, 1, 1, 3).getWindowShift());
+    }
+
+    @Test
+    public void testCreateOptions() {
+        Assert.assertArrayEquals(new byte[] {2, 4, 0x3f, (byte) 0xd8}, TCPHeader.createMssOption(16344));
+
+        byte[] mss = TCPHeader.createMssOption(16344);
+        byte[] windowScale = TCPHeader.createWindowScaleOption(5);
+        // the window scale option must be found after an MSS option
+        TCPHeader header = createHeaderWithOptions(mss[0], mss[1], mss[2], mss[3], windowScale[0], windowScale[1], windowScale[2],
+                windowScale[3]);
+        Assert.assertEquals(5, header.getWindowShift());
+    }
+
+    @Test
+    public void testSetWindow() {
+        TCPHeader header = createHeaderWithOptions();
+        header.setWindow(0xffff);
+        Assert.assertEquals(0xffff, header.getWindow());
+        Assert.assertEquals((short) 0xffff, header.getRaw().getShort(14));
+    }
 }

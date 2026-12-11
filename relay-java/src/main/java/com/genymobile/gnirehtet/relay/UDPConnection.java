@@ -131,7 +131,7 @@ public class UDPConnection extends AbstractConnection {
     }
 
     private void pushToClient(IPv4Packet packet) {
-        if (!sendToClient(packet)) {
+        if (!sendDatagramToClient(packet)) {
             logw(TAG, "Cannot send to client, dropping packet");
             return;
         }

@@ -28,6 +28,22 @@ public class TCPHeader implements TransportHeader {
     public static final int FLAG_ACK = 1 << 4;
     public static final int FLAG_URG = 1 << 5;
 
+    /**
+     * Value returned by {@link #getWindowShift()} if the header has no window scale option.
+     */
+    public static final int NO_WINDOW_SHIFT = -1;
+
+    private static final int BASE_HEADER_LENGTH = 20;
+
+    private static final int OPTION_END = 0;
+    private static final int OPTION_NOP = 1;
+    private static final int OPTION_MSS = 2;
+    private static final int OPTION_MSS_LENGTH = 4;
+    private static final int OPTION_WINDOW_SCALE = 3;
+    private static final int OPTION_WINDOW_SCALE_LENGTH = 3;
+    // RFC 7323: the shift count must be limited to 14
+    private static final int MAX_WINDOW_SHIFT = 14;
+
     private final ByteBuffer raw;
     private int sourcePort;
     private int destinationPort;
@@ -56,6 +72,65 @@ public class TCPHeader implements TransportHeader {
 
     public int getWindow() {
         return window;
+    }
+
+    public void setWindow(int window) {
+        this.window = window;
+        raw.putShort(14, (short) window);
+    }
+
+    /**
+     * Find the window scale option (RFC 7323) in the header options.
+     *
+     * @return the shift count, or {@link #NO_WINDOW_SHIFT} if the header has no window scale option
+     */
+    public int getWindowShift() {
+        int end = raw.limit();
+        int i = BASE_HEADER_LENGTH;
+        while (i < end) {
+            int kind = raw.get(i) & 0xff;
+            if (kind == OPTION_END) {
+                break;
+            }
+            if (kind == OPTION_NOP) {
+                ++i;
+                continue;
+            }
+            if (i + 1 >= end) {
+                // malformed option
+                break;
+            }
+            int length = raw.get(i + 1) & 0xff;
+            if (length < 2 || i + length > end) {
+                // malformed option
+                break;
+            }
+            if (kind == OPTION_WINDOW_SCALE && length == OPTION_WINDOW_SCALE_LENGTH) {
+                return Math.min(raw.get(i + 2) & 0xff, MAX_WINDOW_SHIFT);
+            }
+            i += length;
+        }
+        return NO_WINDOW_SHIFT;
+    }
+
+    /**
+     * Build the maximum segment size option to be appended to a TCP header.
+     *
+     * @param mss the maximum segment size
+     * @return the raw option
+     */
+    public static byte[] createMssOption(int mss) {
+        return new byte[] {OPTION_MSS, OPTION_MSS_LENGTH, (byte) (mss >> 8), (byte) mss};
+    }
+
+    /**
+     * Build the window scale option (padded to 4 bytes) to be appended to a TCP header.
+     *
+     * @param shift the shift count
+     * @return the raw option
+     */
+    public static byte[] createWindowScaleOption(int shift) {
+        return new byte[] {OPTION_NOP, OPTION_WINDOW_SCALE, OPTION_WINDOW_SCALE_LENGTH, (byte) shift};
     }
 
     @Override

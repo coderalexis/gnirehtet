@@ -49,6 +49,10 @@ public abstract class AbstractConnection implements Connection {
         return client.sendToClient(packet);
     }
 
+    protected boolean sendDatagramToClient(IPv4Packet packet) {
+        return client.sendDatagramToClient(packet);
+    }
+
     private static InetAddress getRewrittenAddress(int ip) {
         return ip == LOCALHOST_FORWARD ? InetAddress.getLoopbackAddress() : Net.toInetAddress(ip);
     }

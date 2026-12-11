@@ -39,7 +39,23 @@ public class Client {
     private int interests;
 
     private final IPv4PacketBuffer clientToNetwork = new IPv4PacketBuffer();
-    private final StreamBuffer networkToClient = new StreamBuffer(16 * IPv4Packet.MAX_PACKET_LENGTH);
+    // Capacity of the buffer storing the packets to send to the client
+    private static final int NETWORK_TO_CLIENT_CAPACITY = 16 * IPv4Packet.MAX_PACKET_LENGTH;
+
+    // Part of the networkToClient buffer which may not be used by data packets.
+    //
+    // When the buffer is full, a data packet may be deferred or dropped (according to the protocol), but a TCP control packet (typically an
+    // ACK without payload) may not: it would never be sent again, so the client would keep waiting for it. This reserve guarantees that the
+    // data packets may not prevent the control packets (which are small) from being sent.
+    private static final int CONTROL_PACKETS_RESERVE = IPv4Packet.MAX_PACKET_LENGTH;
+
+    // Additional part of the networkToClient buffer which may not be used by stream (TCP) data.
+    //
+    // A stream packet which does not fit is deferred, so the streams fill the buffer as soon as the client is slower than the network.
+    // Without this reserve, almost all the datagrams (including the DNS responses) would then be dropped.
+    private static final int DATAGRAMS_RESERVE = IPv4Packet.MAX_PACKET_LENGTH;
+
+    private final StreamBuffer networkToClient = new StreamBuffer(NETWORK_TO_CLIENT_CAPACITY);
     private final Router router;
 
     private final List<PacketSource> pendingPacketSources = new ArrayList<>();
@@ -181,9 +197,44 @@ public class Client {
         }
     }
 
+    /**
+     * Send a packet to the client, typically a TCP control packet (which must not be lost).
+     * <p>
+     * Data packets must be sent using {@link #consume(PacketSource)} (for streams) or {@link #sendDatagramToClient(IPv4Packet)} instead.
+     *
+     * @param packet the packet to send
+     * @return {@code true} if the packet has been sent, {@code false} if the client buffer is full
+     */
     public boolean sendToClient(IPv4Packet packet) {
-        if (networkToClient.remaining() < packet.getRawLength()) {
-            Log.w(TAG, "Client buffer full");
+        return sendToClient(packet, 0);
+    }
+
+    /**
+     * Send a datagram (UDP) packet to the client.
+     * <p>
+     * It fails earlier than {@link #sendToClient(IPv4Packet)}, so that some space is always available for control packets.
+     *
+     * @param packet the packet to send
+     * @return {@code true} if the packet has been sent, {@code false} if the client buffer is full
+     */
+    public boolean sendDatagramToClient(IPv4Packet packet) {
+        return sendToClient(packet, CONTROL_PACKETS_RESERVE);
+    }
+
+    // Send a stream (TCP) data packet, leaving some space for control packets and datagrams
+    private boolean sendStreamDataToClient(IPv4Packet packet) {
+        return sendToClient(packet, CONTROL_PACKETS_RESERVE + DATAGRAMS_RESERVE);
+    }
+
+    // Send a packet only if it would leave at least "reserve" bytes available in the buffer
+    private boolean sendToClient(IPv4Packet packet, int reserve) {
+        if (networkToClient.remaining() < packet.getRawLength() + reserve) {
+            if (reserve == 0) {
+                Log.w(TAG, "Client buffer full");
+            } else {
+                // this is expected when the client is slower than the network
+                Log.d(TAG, "Client buffer full for data packets");
+            }
             return false;
         }
         networkToClient.readFrom(packet.getRaw());
@@ -193,7 +244,7 @@ public class Client {
 
     public void consume(PacketSource source) {
         IPv4Packet packet = source.get();
-        if (sendToClient(packet)) {
+        if (sendStreamDataToClient(packet)) {
             source.next();
             return;
         }
@@ -206,12 +257,12 @@ public class Client {
         while (iterator.hasNext()) {
             PacketSource packetSource = iterator.next();
             IPv4Packet packet = packetSource.get();
-            if (sendToClient(packet)) {
+            if (sendStreamDataToClient(packet)) {
                 packetSource.next();
                 Log.d(TAG, "Pending packet sent to client (" + packet.getRawLength() + ")");
                 iterator.remove();
             } else {
-                Log.w(TAG, "Pending packet not sent to client (" + packet.getRawLength() + "), client buffer full again");
+                Log.d(TAG, "Pending packet not sent to client (" + packet.getRawLength() + "), client buffer full again");
                 return;
             }
         }
