@@ -11,15 +11,15 @@
 > changes are listed in the [commit history], and the project remains under the
 > same [Apache 2.0 license](LICENSE).
 >
-> The archives in the [Download](#download) section below are the official
-> releases of the original project (v2.5.1): they do not include the changes
-> made in this fork (v2.6.0), which must be
-> [built from sources](#build-this-fork).
+> The archives in the [Download](#download) section below are the releases of
+> this fork (v2.6.0). The official releases of the original project (v2.5.1) are
+> available [on its own releases page][upstream-releases].
 
 [Genymobile/gnirehtet]: https://github.com/Genymobile/gnirehtet
 [Romain Vimont]: https://github.com/rom1v
 [Genymobile]: https://github.com/Genymobile
 [commit history]: https://github.com/coderalexis/gnirehtet/commits/master
+[upstream-releases]: https://github.com/Genymobile/gnirehtet/releases
 
 This project provides **reverse tethering** over `adb` for Android: it
 allows devices to use the internet connection of the computer they are plugged
@@ -99,10 +99,72 @@ Make sure you [enabled adb debugging][enable-adb] on your device(s).
 
 ## Get the app
 
+### Download
+
+Download the [latest release][latest] of this fork in the flavor you want.
+
+[latest]: https://github.com/coderalexis/gnirehtet/releases/latest
+
+If the official application is already installed on your device, uninstall it
+first (`./gnirehtet uninstall`, or
+`adb uninstall com.genymobile.gnirehtet`): the application of this fork is not
+signed with the same key, so it cannot replace it. Note that it is signed with
+a development key, not with a dedicated release key.
+
+Do not mix the relay server of an official release with the application of
+this fork (or the reverse): the relay server reinstalls the application version
+it expects.
+
+The official releases of the original project (v2.5.1, and an old MacOS build)
+are still available [on its own releases page][upstream-releases].
+
+
+#### Rust
+
+ - **Linux:** [`gnirehtet-rust-linux64-v2.6.0.zip`][direct-rust-linux64]  
+   (SHA-256: _c306182468371b9d717543f4abe0461401b6daf24c7b42da8baea687b49ee825_)
+ - **Windows:** [`gnirehtet-rust-win64-v2.6.0.zip`][direct-rust-win64]  
+   (SHA-256: _f2223103a9acb33114fa2219ec1ae22cc5491c2d57eb82d72b1ebd6327c1572e_)
+
+[direct-rust-linux64]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.0/gnirehtet-rust-linux64-v2.6.0.zip
+[direct-rust-win64]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.0/gnirehtet-rust-win64-v2.6.0.zip
+
+Then extract it.
+
+The Linux archive contains:
+ - `gnirehtet.apk`
+ - `gnirehtet`
+
+The Windows archive contains:
+ - `gnirehtet.apk`
+ - `gnirehtet.exe`
+ - `gnirehtet-run.cmd`
+
+There is no MacOS binary: use the _Java_ version or
+[build the Rust version from sources](#build-this-fork).
+
+
+#### Java
+
+ - **All platforms:** [`gnirehtet-java-v2.6.0.zip`][direct-java]  
+   (SHA-256: _d3b743dee794f30ba5dc6983de5de18e21cab4f59c7c57303867ef724c1ce5a2_)
+
+[direct-java]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.0/gnirehtet-java-v2.6.0.zip
+
+It requires _Java 21_ or later.
+
+Then extract it. The archive contains:
+ - `gnirehtet.apk`
+ - `gnirehtet.jar`
+ - `gnirehtet`
+ - `gnirehtet.cmd`
+ - `gnirehtet-run.cmd`
+
+
 ### Build this fork
 
-There are no prebuilt binaries for this fork (v2.6.0): build it from sources.
-With a JDK 21+, the Android SDK and Rust installed:
+Instead of downloading a release, you can build the project from sources. With a
+JDK 21+, the Android SDK and Rust installed:
 
     ./gradlew debugRust    # Android application + Rust relay server
     ./gradlew debugJava    # Android application + Java relay server
@@ -119,13 +181,9 @@ Then copy the application next to the relay server, with the name
 
 See [DEVELOP.md](DEVELOP.md) for more details (release builds, signing…).
 
-Do not mix the relay server of an official release with the application built
-from this fork (or the reverse): the relay server reinstalls the application
-version it expects.
-
-If the official application is already installed on your device, uninstall it
-first (`./gnirehtet uninstall`): an application built from this fork is not
-signed with the same key, so it cannot replace it.
+An application built on another computer is not signed with the same key as the
+one of the releases: uninstall the installed application first
+(`./gnirehtet uninstall`).
 
 
 ### Homebrew
@@ -136,56 +194,6 @@ To install the Rust version of the original project (not this fork):
 ```
 brew install gnirehtet
 ```
-
-### Download
-
-_These are the official releases of the original project (v2.5.1), without the
-changes made in this fork._
-
-Download the [latest release][latest] in the flavor you want.
-
-[latest]: https://github.com/Genymobile/gnirehtet/releases/latest
-
-
-#### Rust
-
- - **Linux:** [`gnirehtet-rust-linux64-v2.5.1.zip`][direct-rust-linux64]  
-   (SHA-256: _dee55499ca4fef00ce2559c767d2d8130163736d43fdbce753e923e75309c275_)
- - **Windows:** [`gnirehtet-rust-win64-v2.5.1.zip`][direct-rust-win64]  
-   (SHA-256: _7f5b1063e7895182aa60def1437e50363c3758144088dcd079037bb7c3c46a1c_)
- - **MacOS:** [`gnirehtet-rust-macos64-v2.2.1.zip`][direct-rust-macos64]
-   _(old release)_  
-   (SHA-256: _902103e6497f995e1e9b92421be212559950cca4a8b557e1f0403769aee06fc8_)
-
-[direct-rust-linux64]: https://github.com/Genymobile/gnirehtet/releases/download/v2.5.1/gnirehtet-rust-linux64-v2.5.1.zip
-[direct-rust-win64]: https://github.com/Genymobile/gnirehtet/releases/download/v2.5.1/gnirehtet-rust-win64-v2.5.1.zip
-[direct-rust-macos64]: https://github.com/Genymobile/gnirehtet/releases/download/v2.2.1/gnirehtet-rust-macos64-v2.2.1.zip
-
-Then extract it.
-
-The Linux and MacOS archives contain:
- - `gnirehtet.apk`
- - `gnirehtet`
-
-The Windows archive contains:
- - `gnirehtet.apk`
- - `gnirehtet.exe`
- - `gnirehtet-run.cmd`
-
-
-#### Java
-
- - **All platforms:** [`gnirehtet-java-v2.5.1.zip`][direct-java]  
-   (SHA-256: _816748078fa6a304600a294a13338a06ac778bcc0e57b62d88328c7968ad2d3a_)
-
-[direct-java]: https://github.com/Genymobile/gnirehtet/releases/download/v2.5.1/gnirehtet-java-v2.5.1.zip
-
-Then extract it. The archive contains:
- - `gnirehtet.apk`
- - `gnirehtet.jar`
- - `gnirehtet`
- - `gnirehtet.cmd`
- - `gnirehtet-run.cmd`
 
 
 ## Run (simple)
