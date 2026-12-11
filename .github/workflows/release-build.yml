@@ -12,6 +12,8 @@ jobs:
   relay-rust:
     name: Rust relay (${{ matrix.artifact }})
     runs-on: ${{ matrix.os }}
+    # macOS is optional: hosted macOS runners are often unavailable
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
