@@ -1,4 +1,4 @@
-# Gnirehtet (v2.6.0)
+# Gnirehtet (v2.6.1)
 
 > **This repository is a fork of [Genymobile/gnirehtet].**
 >
@@ -12,7 +12,7 @@
 > same [Apache 2.0 license](LICENSE).
 >
 > The archives in the [Download](#download) section below are the releases of
-> this fork (v2.6.0). The official releases of the original project (v2.5.1) are
+> this fork (v2.6.1). The official releases of the original project (v2.5.1) are
 > available [on its own releases page][upstream-releases].
 
 [Genymobile/gnirehtet]: https://github.com/Genymobile/gnirehtet
@@ -121,17 +121,21 @@ are still available [on its own releases page][upstream-releases].
 
 #### Rust
 
- - **Linux:** [`gnirehtet-rust-linux64-v2.6.0.zip`][direct-rust-linux64]  
-   (SHA-256: _c306182468371b9d717543f4abe0461401b6daf24c7b42da8baea687b49ee825_)
- - **Windows:** [`gnirehtet-rust-win64-v2.6.0.zip`][direct-rust-win64]  
-   (SHA-256: _f2223103a9acb33114fa2219ec1ae22cc5491c2d57eb82d72b1ebd6327c1572e_)
+ - **Linux:** [`gnirehtet-rust-linux64-v2.6.1.zip`][direct-rust-linux64]  
+   (SHA-256: _9460cdf7191f3bdcfac7402bc8f3d6f8ebe84229bfbcf9bf6aa73a64da8c9b67_)
+ - **Windows:** [`gnirehtet-rust-win64-v2.6.1.zip`][direct-rust-win64]  
+   (SHA-256: _20978205cb77c49f959bf36db16695a5268f17178b2883bd24df34e76eb33bf9_)
+ - **MacOS (Apple Silicon):**
+   [`gnirehtet-rust-macos-arm64-v2.6.1.zip`][direct-rust-macos-arm64]  
+   (SHA-256: _658489391e7d87458e455bed12152459bdda7a749558dbf64e290cc1ad1a84e6_)
 
-[direct-rust-linux64]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.0/gnirehtet-rust-linux64-v2.6.0.zip
-[direct-rust-win64]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.0/gnirehtet-rust-win64-v2.6.0.zip
+[direct-rust-linux64]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.1/gnirehtet-rust-linux64-v2.6.1.zip
+[direct-rust-win64]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.1/gnirehtet-rust-win64-v2.6.1.zip
+[direct-rust-macos-arm64]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.1/gnirehtet-rust-macos-arm64-v2.6.1.zip
 
 Then extract it.
 
-The Linux archive contains:
+The Linux and MacOS archives contain:
  - `gnirehtet.apk`
  - `gnirehtet`
 
@@ -140,16 +144,17 @@ The Windows archive contains:
  - `gnirehtet.exe`
  - `gnirehtet-run.cmd`
 
-There is no MacOS binary: use the _Java_ version or
-[build the Rust version from sources](#build-this-fork).
+The MacOS binary is built for Apple Silicon (arm64) only, and it has not been
+tested on a real Mac. There is no binary for Intel Macs: use the _Java_ version
+or [build the Rust version from sources](#build-this-fork).
 
 
 #### Java
 
- - **All platforms:** [`gnirehtet-java-v2.6.0.zip`][direct-java]  
-   (SHA-256: _d3b743dee794f30ba5dc6983de5de18e21cab4f59c7c57303867ef724c1ce5a2_)
+ - **All platforms:** [`gnirehtet-java-v2.6.1.zip`][direct-java]  
+   (SHA-256: _4c99cd92b4ed453f7a8e44f72cee35261711cd03dbbf045c49288920623dd9f7_)
 
-[direct-java]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.0/gnirehtet-java-v2.6.0.zip
+[direct-java]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.1/gnirehtet-java-v2.6.1.zip
 
 It requires _Java 21_ or later.
 
