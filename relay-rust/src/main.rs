@@ -24,11 +24,14 @@ mod adb_monitor;
 mod cli_args;
 mod execution_error;
 mod logger;
+mod status;
+mod system_dns;
 
 use crate::adb_monitor::AdbMonitor;
 use crate::cli_args::CommandLineArguments;
 use crate::execution_error::{Cmd, CommandExecutionError, ProcessIoError, ProcessStatusError};
 use std::env;
+use std::net::Ipv4Addr;
 use std::process::{self, exit};
 use std::thread;
 use std::time::Duration;
@@ -66,6 +69,7 @@ const COMMANDS: &[&dyn Command] = &[
     &RestartCommand,
     &TunnelCommand,
     &RelayCommand,
+    &StatusCommand,
 ];
 
 trait Command {
@@ -86,6 +90,7 @@ struct StopCommand;
 struct RestartCommand;
 struct TunnelCommand;
 struct RelayCommand;
+struct StatusCommand;
 
 impl Command for InstallCommand {
     fn command(&self) -> &'static str {
@@ -162,6 +167,7 @@ impl Command for RunCommand {
          - install the client if necessary;\n  \
          - start the client;\n  \
          - start the relay server;\n  \
+         - set up the tunnel again whenever the device is plugged back;\n  \
          - on Ctrl+C, stop both the relay server and the client."
     }
 
@@ -212,7 +218,8 @@ impl Command for StartCommand {
          If several devices are connected via adb, then serial must be\n\
          specified.\n\
          If -d is given, then make the Android device use the specified\n\
-         DNS server(s). Otherwise, use 8.8.8.8 (Google public DNS).\n\
+         DNS server(s). Otherwise, use the DNS servers of this computer\n\
+         (or 8.8.8.8, Google public DNS, if they cannot be detected).\n\
          If -r is given, then only reverse tether the specified routes.\n\
          Otherwise, use 0.0.0.0/0 (redirect the whole traffic).\n\
          If -p is given, then make the relay server listen on the specified\n\
@@ -341,6 +348,26 @@ impl Command for RelayCommand {
     }
 }
 
+impl Command for StatusCommand {
+    fn command(&self) -> &'static str {
+        "status"
+    }
+
+    fn accepted_parameters(&self) -> u8 {
+        cli_args::PARAM_SERIAL | cli_args::PARAM_DNS_SERVERS | cli_args::PARAM_PORT
+    }
+
+    fn description(&self) -> &'static str {
+        "Check every link of the chain (device, client, tunnel, relay\n\
+         server, VPN, DNS servers) and report what is wrong, then exit."
+    }
+
+    fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
+        cmd_status(args.serial(), args.dns_servers(), args.port());
+        Ok(())
+    }
+}
+
 fn cmd_install(serial: Option<&str>) -> Result<(), CommandExecutionError> {
     info!(target: TAG, "Installing gnirehtet client...");
     exec_adb(serial, vec!["install".into(), "-r".into(), get_apk_path()])
@@ -365,6 +392,7 @@ fn cmd_run(
 ) -> Result<(), CommandExecutionError> {
     // start in parallel so that the relay server is ready when the client connects
     async_start(serial, dns_servers, routes, port);
+    async_keep_tunnel(serial, port);
 
     let ctrlc_serial = serial.map(String::from);
     ctrlc::set_handler(move || {
@@ -417,6 +445,15 @@ fn cmd_start(
 
     info!(target: TAG, "Starting client...");
     cmd_tunnel(serial, port)?;
+
+    let detected_dns_servers;
+    let dns_servers = match dns_servers {
+        Some(dns_servers) => Some(dns_servers),
+        None => {
+            detected_dns_servers = detect_dns_servers();
+            detected_dns_servers.as_deref()
+        }
+    };
 
     let mut adb_args = vec![
         "shell",
@@ -479,6 +516,191 @@ fn cmd_tunnel(serial: Option<&str>, port: u16) -> Result<(), CommandExecutionErr
     )
 }
 
+/// Detect the DNS servers of this computer, in the format expected by the client.
+fn detect_dns_servers() -> Option<String> {
+    let servers = system_dns::servers();
+    if servers.is_empty() {
+        info!(
+            target: TAG,
+            "Cannot detect the DNS servers of this computer, using 8.8.8.8 (use -d to set them)"
+        );
+        return None;
+    }
+    let servers = join_addresses(&servers);
+    info!(
+        target: TAG,
+        "Using the DNS servers of this computer: {} (use -d to override)", servers
+    );
+    Some(servers)
+}
+
+fn join_addresses(addresses: &[Ipv4Addr]) -> String {
+    addresses
+        .iter()
+        .map(Ipv4Addr::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Set up the "adb reverse" tunnel again whenever the device is detected.
+///
+/// The tunnel is lost when the device is unplugged. The client keeps trying to connect to the
+/// relay server, so restoring the tunnel is sufficient to get the connection back.
+fn async_keep_tunnel(serial: Option<&str>, port: u16) {
+    let expected_serial = serial.map(String::from);
+    thread::spawn(move || {
+        let mut adb_monitor = AdbMonitor::new(Box::new(move |serial: &str| {
+            if let Some(ref expected_serial) = expected_serial {
+                if expected_serial != serial {
+                    // not the device we are reverse tethering
+                    return;
+                }
+            }
+            debug!(target: TAG, "Device {} detected, setting up the tunnel", serial);
+            if let Err(err) = cmd_tunnel(Some(serial), port) {
+                warn!(target: TAG, "Cannot set up the tunnel: {}", err);
+            }
+        }));
+        adb_monitor.monitor();
+    });
+}
+
+fn print_status(ok: bool, message: &str, hint: &str) {
+    if ok {
+        println!("[ OK ] {}", message);
+    } else {
+        println!("[FAIL] {}", message);
+        if !hint.is_empty() {
+            println!("       -> {}", hint);
+        }
+    }
+}
+
+fn cmd_status(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
+    // device
+    let device_connected = matches!(
+        adb_output(serial, vec!["get-state"]),
+        Ok(ref state) if state.trim() == "device"
+    );
+    print_status(
+        device_connected,
+        if device_connected {
+            "The device is connected via adb"
+        } else {
+            "No device is available via adb"
+        },
+        "check the USB cable and that adb debugging is enabled (see 'adb devices'); if several \
+         devices are connected, pass the serial",
+    );
+
+    if device_connected {
+        // client
+        let dumpsys = adb_output(
+            serial,
+            vec!["shell", "dumpsys", "package", "com.genymobile.gnirehtet"],
+        )
+        .unwrap_or_default();
+        match status::parse_version_code(&dumpsys) {
+            Some(REQUIRED_APK_VERSION_CODE) => {
+                print_status(true, "The client is installed on the device", "")
+            }
+            Some(version_code) => print_status(
+                false,
+                &format!(
+                    "The client installed on the device has version code {} (expected {})",
+                    version_code, REQUIRED_APK_VERSION_CODE
+                ),
+                "run 'gnirehtet install'",
+            ),
+            None => print_status(
+                false,
+                "The client is not installed on the device",
+                "run 'gnirehtet install'",
+            ),
+        }
+
+        // tunnel
+        let reverse_list = adb_output(serial, vec!["reverse", "--list"]).unwrap_or_default();
+        match status::parse_reverse_port(&reverse_list) {
+            Some(reverse_port) if reverse_port == port => {
+                print_status(true, &format!("The tunnel to port {} is set up", port), "")
+            }
+            Some(reverse_port) => print_status(
+                false,
+                &format!(
+                    "The tunnel targets port {} instead of port {}",
+                    reverse_port, port
+                ),
+                "run 'gnirehtet tunnel' (with the same -p option as the relay server)",
+            ),
+            None => print_status(
+                false,
+                "The tunnel is not set up (it is lost when the device is unplugged)",
+                "run 'gnirehtet tunnel'",
+            ),
+        }
+    }
+
+    // relay server
+    let listening = status::is_listening(port);
+    print_status(
+        listening,
+        &if listening {
+            format!("The relay server listens on port {}", port)
+        } else {
+            format!("The relay server does not listen on port {}", port)
+        },
+        "run 'gnirehtet relay' (or 'gnirehtet run') and keep it open",
+    );
+
+    if device_connected {
+        // VPN
+        let vpn_active = adb_output(serial, vec!["shell", "ip", "addr", "show", "tun0"])
+            .map(|output| output.contains("10.0.0.2"))
+            .unwrap_or(false);
+        print_status(
+            vpn_active,
+            if vpn_active {
+                "The VPN is active on the device"
+            } else {
+                "The VPN is not active on the device"
+            },
+            "run 'gnirehtet start' and accept the connection request on the device",
+        );
+    }
+
+    // DNS servers
+    let servers: Vec<Ipv4Addr> = match dns_servers {
+        Some(dns_servers) => dns_servers
+            .split(',')
+            .filter_map(|server| server.trim().parse().ok())
+            .collect(),
+        None => {
+            let detected = system_dns::servers();
+            if detected.is_empty() {
+                vec![Ipv4Addr::new(8, 8, 8, 8)]
+            } else {
+                detected
+            }
+        }
+    };
+    for server in servers {
+        let answers = status::dns_server_answers(server).unwrap_or(false);
+        print_status(
+            answers,
+            &if answers {
+                format!("The DNS server {} answers from this computer", server)
+            } else {
+                format!(
+                    "The DNS server {} does not answer from this computer",
+                    server
+                )
+            },
+            "it may be blocked on this network: pass reachable DNS servers with -d",
+        );
+    }
+}
+
 fn cmd_relay(port: u16) -> Result<(), CommandExecutionError> {
     info!(target: TAG, "Starting relay server on port {}...", port);
     relaylib::relay(port)?;
@@ -536,32 +758,26 @@ fn exec_adb<S: Into<String>>(
 
 fn must_install_client(serial: Option<&str>) -> Result<bool, CommandExecutionError> {
     info!(target: TAG, "Checking gnirehtet client...");
-    let args = create_adb_args(
+    let dumpsys = adb_output(
         serial,
         vec!["shell", "dumpsys", "package", "com.genymobile.gnirehtet"],
-    );
+    )?;
+    // read the versionCode of the installed package
+    Ok(status::parse_version_code(&dumpsys) != Some(REQUIRED_APK_VERSION_CODE))
+}
+
+/// Execute adb and return what it printed on its standard output.
+fn adb_output<S: Into<String>>(
+    serial: Option<&str>,
+    args: Vec<S>,
+) -> Result<String, CommandExecutionError> {
+    let args = create_adb_args(serial, args);
     let adb = get_adb_path();
     debug!(target: TAG, "Execute: {:?} {:?}", adb, args);
     match process::Command::new(&adb).args(&args[..]).output() {
         Ok(output) => {
             if output.status.success() {
-                // the "regex" crate makes the binary far bigger, so just parse the versionCode
-                // manually
-                let dumpsys = String::from_utf8_lossy(&output.stdout[..]);
-                // read the versionCode of the installed package
-                if let Some(index) = dumpsys.find("    versionCode=") {
-                    let start = index + 16; // size of "    versionCode=\""
-                    if let Some(end) = dumpsys[start..].find(' ') {
-                        let installed_version_code = &dumpsys[start..start + end];
-                        Ok(installed_version_code != REQUIRED_APK_VERSION_CODE)
-                    } else {
-                        // end of versionCode value not found
-                        Ok(true)
-                    }
-                } else {
-                    // versionCode not found
-                    Ok(true)
-                }
+                Ok(String::from_utf8_lossy(&output.stdout[..]).into_owned())
             } else {
                 let cmd = Cmd::new(adb, args);
                 Err(ProcessStatusError::new(cmd, output.status).into())
@@ -586,6 +802,11 @@ fn print_usage() {
         msg.push('\n');
         append_command_usage(&mut msg, command);
     }
+    msg.push_str(
+        "\nOptions accepted by every command:\n  \
+         -v   print debug logs\n  \
+         -vv  print debug and trace logs (very verbose)\n",
+    );
     eprint!("{}", msg);
 }
 
@@ -621,7 +842,16 @@ fn print_command_usage(command: &dyn Command) {
 
 fn main() {
     logger::init().unwrap();
-    let mut args = env::args();
+    // the verbosity options are accepted anywhere, by every command
+    let mut args = Vec::new();
+    for arg in env::args() {
+        match arg.as_str() {
+            "-v" => logger::set_level(log::LevelFilter::Debug),
+            "-vv" => logger::set_level(log::LevelFilter::Trace),
+            _ => args.push(arg),
+        }
+    }
+    let mut args = args.into_iter();
     // args.nth(1) will consume the two first arguments (the binary name and the command name)
     if let Some(command_name) = args.nth(1) {
         let command = COMMANDS

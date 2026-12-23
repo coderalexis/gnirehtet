@@ -19,13 +19,13 @@ use log::*;
 use std::io::{self, Write};
 
 static LOGGER: SimpleLogger = SimpleLogger;
-const THRESHOLD: LevelFilter = LevelFilter::Info;
+const DEFAULT_LEVEL: LevelFilter = LevelFilter::Info;
 
 pub struct SimpleLogger;
 
 impl Log for SimpleLogger {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        metadata.level() <= THRESHOLD
+        metadata.level() <= max_level()
     }
 
     fn log(&self, record: &Record) {
@@ -54,6 +54,11 @@ impl Log for SimpleLogger {
 }
 
 pub fn init() -> Result<(), SetLoggerError> {
-    set_max_level(THRESHOLD);
+    set_max_level(DEFAULT_LEVEL);
     set_logger(&LOGGER)
+}
+
+/// Change the log level (for all the threads).
+pub fn set_level(level: LevelFilter) {
+    set_max_level(level);
 }
