@@ -1,0 +1,234 @@
+#!/bin/bash
+# End-to-end tests of gnirehtet, with a real Android device or emulator.
+#
+# Usage:
+#   scripts/e2e-test <apk> <relay command...>
+#
+# Examples:
+#   scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
+#       relay-rust/target/release/gnirehtet
+#   scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
+#       java -jar relay-java/build/libs/gnirehtet.jar
+#
+# Requirements:
+#  - exactly one device visible by adb (or ANDROID_SERIAL set), providing the
+#    "nc" and "md5sum" commands (this is the case of the Android emulators);
+#  - python3 on this computer.
+#
+# The tests do not need any Internet access: the device exchanges data with a
+# server started on this computer (10.0.2.2 is mapped to localhost by the relay
+# server).
+#
+# Environment variables:
+#   E2E_SIZE_MB     size of the transferred files, in MB (default: 50)
+#   E2E_DOWNLOADS   number of consecutive downloads (default: 15)
+#   ADB             path to adb (default: adb)
+
+set -u
+export MSYS_NO_PATHCONV=1 # do not let Git Bash rewrite the device paths
+
+if [ $# -lt 2 ]; then
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+fi
+
+APK=$1
+shift
+RELAY=("$@")
+
+ADB=${ADB:-adb}
+SIZE_MB=${E2E_SIZE_MB:-50}
+DOWNLOADS=${E2E_DOWNLOADS:-15}
+DOWNLOAD_PORT=38767
+UPLOAD_PORT=38768
+CLOSED_PORT=38769
+PACKAGE=com.genymobile.gnirehtet
+DEVICE_FILE=/data/local/tmp/gnirehtet-e2e.bin
+
+PYTHON=$(command -v python3 || command -v python) || { echo "python3 not found"; exit 2; }
+WORK=$(mktemp -d)
+# with Git Bash on Windows, the native programs need a Windows path
+command -v cygpath > /dev/null && WORK=$(cygpath -m "$WORK")
+SERVER_LOG=$WORK/server.log
+RELAY_LOG=$WORK/relay.log
+: > "$SERVER_LOG"
+
+failures=0
+relay_pid=
+server_pid=
+
+pass() { echo "[ OK ] $1"; }
+fail() { echo "[FAIL] $1"; failures=$((failures + 1)); }
+check() { # check <description> <command...>
+    local description=$1
+    shift
+    if "$@"; then pass "$description"; else fail "$description"; fi
+}
+
+dev() { "$ADB" shell "$@" 2>/dev/null | tr -d '\r'; }
+relay() { "${RELAY[@]}" "$@"; }
+
+stop_process() { # stop a process started in the background (and its children)
+    local pid=$1
+    [ -n "$pid" ] || return 0
+    if [ -r "/proc/$pid/winpid" ]; then
+        # Git Bash on Windows: kill does not reliably stop native processes
+        taskkill /F /T /PID "$(cat "/proc/$pid/winpid")" > /dev/null 2>&1
+    fi
+    kill "$pid" 2> /dev/null
+}
+server_lines() { wc -l < "$SERVER_LOG" | tr -d ' '; }
+
+# Wait until the server log has at least <count> lines (for at most <seconds>)
+wait_server_lines() {
+    local count=$1 seconds=$2 i
+    for ((i = 0; i < seconds * 2; i++)); do
+        [ "$(server_lines)" -ge "$count" ] && return 0
+        sleep 0.5
+    done
+    return 1
+}
+
+kernel_drops() { # packets dropped by the TCP stack of the device
+    dev cat /proc/net/netstat | "$PYTHON" -c "
+import sys
+lines = [l.split() for l in sys.stdin if ':' in l]
+values = {}
+for names, numbers in zip(lines[0::2], lines[1::2]):
+    values.update(zip(names[1:], numbers[1:]))
+print(sum(int(values.get(k, 0)) for k in ('TCPBacklogDrop', 'TCPRcvQDrop', 'TCPOFOQueue')))"
+}
+
+tun_up() { dev ip addr show tun0 | grep -q 'inet 10\.0\.0\.2'; }
+
+cleanup() {
+    dev "pkill nc; pkill sleep; rm -f $DEVICE_FILE" > /dev/null
+    relay stop > /dev/null 2>&1
+    stop_process "$relay_pid"
+    stop_process "$server_pid"
+    "$ADB" reverse --remove localabstract:gnirehtet > /dev/null 2>&1
+    if [ "$failures" -ne 0 ]; then
+        echo "--- last lines of the relay server output:"
+        tail -n 25 "$RELAY_LOG"
+    fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# --- setup -----------------------------------------------------------------
+
+[ "$("$ADB" get-state 2> /dev/null | tr -d '\r')" = device ] || { echo "No device available via adb"; exit 2; }
+for tool in nc md5sum; do
+    [ -n "$(dev "command -v $tool")" ] || { echo "The device does not provide '$tool'"; exit 2; }
+done
+echo "Device: Android $(dev getprop ro.build.version.release) (API $(dev getprop ro.build.version.sdk))"
+
+"$PYTHON" "$(dirname "$0")/e2e_server.py" --download-port $DOWNLOAD_PORT --upload-port $UPLOAD_PORT \
+    --size-mb "$SIZE_MB" --log "$SERVER_LOG" &
+server_pid=$!
+wait_server_lines 1 30 || { echo "Cannot start the test server"; exit 2; }
+DOWNLOAD_MD5=$(sed -n '1s/^ready //p' "$SERVER_LOG")
+
+"$ADB" install -r "$APK" > /dev/null || { echo "Cannot install $APK"; exit 2; }
+# authorize the VPN and the notifications without any user interaction
+dev appops set $PACKAGE ACTIVATE_VPN allow > /dev/null
+dev pm grant $PACKAGE android.permission.POST_NOTIFICATIONS > /dev/null
+"$ADB" logcat -c
+
+# --- start -----------------------------------------------------------------
+
+"${RELAY[@]}" relay > "$RELAY_LOG" 2>&1 &
+relay_pid=$!
+sleep 3
+if ! kill -0 "$relay_pid" 2> /dev/null; then
+    echo "Cannot start the relay server (is another one already running?):"
+    cat "$RELAY_LOG"
+    relay_pid=
+    exit 2
+fi
+relay start > /dev/null 2>&1
+for i in $(seq 1 20); do
+    tun_up && break
+    sleep 0.5
+done
+check "the VPN is active after 'start'" tun_up
+
+status=$(relay status 2>&1)
+if echo "$status" | grep -q '^\[ OK \]' && ! echo "$status" | grep -v 'DNS server' | grep -q '^\[FAIL\]'; then
+    pass "'status' reports that everything is fine"
+else
+    fail "'status' reports a problem"
+    echo "$status"
+fi
+
+# --- data transfers --------------------------------------------------------
+
+download_md5() { # print the checksum of what the device downloads
+    dev "timeout 120 sh -c 'sleep 20 | nc 10.0.2.2 $DOWNLOAD_PORT | md5sum'" | cut -d' ' -f1
+}
+
+[ "$(download_md5)" = "$DOWNLOAD_MD5" ]
+check "a ${SIZE_MB} MB download is intact" [ $? -eq 0 ]
+
+ok=$(dev "timeout 180 sh -c 'for i in 1 2 3 4 5 6; do (sleep 60 | nc 10.0.2.2 $DOWNLOAD_PORT | md5sum) & done; wait'" \
+    | grep -c "^$DOWNLOAD_MD5")
+check "6 parallel downloads are intact ($ok/6)" [ "$ok" -eq 6 ]
+
+dev "head -c $((SIZE_MB * 1024 * 1024)) /dev/urandom > $DEVICE_FILE"
+UPLOAD_MD5=$(dev md5sum $DEVICE_FILE | cut -d' ' -f1)
+before=$(grep -c "^upload ok .* $UPLOAD_MD5 " "$SERVER_LOG")
+dev "timeout 120 nc 10.0.2.2 $UPLOAD_PORT < $DEVICE_FILE" > /dev/null
+sleep 2
+check "a ${SIZE_MB} MB upload is intact" [ "$(grep -c "^upload ok .* $UPLOAD_MD5 " "$SERVER_LOG")" -eq $((before + 1)) ]
+
+before=$(grep -c "^upload ok .* $UPLOAD_MD5 " "$SERVER_LOG")
+ok=$(dev "timeout 240 sh -c 'for i in 1 2 3; do (nc 10.0.2.2 $UPLOAD_PORT < $DEVICE_FILE > /dev/null) & \
+    (sleep 90 | nc 10.0.2.2 $DOWNLOAD_PORT | md5sum) & done; wait'" | grep -c "^$DOWNLOAD_MD5")
+sleep 2
+uploads=$(($(grep -c "^upload ok .* $UPLOAD_MD5 " "$SERVER_LOG") - before))
+check "3 downloads and 3 uploads at the same time are intact ($ok/3 and $uploads/3)" [ "$ok$uploads" = 33 ]
+
+# Consecutive downloads: a stalled connection never completes, and the relay server does not
+# support retransmission, so the device must not drop any packet.
+drops_before=$(kernel_drops)
+stalled=0
+speeds=
+for i in $(seq 1 "$DOWNLOADS"); do
+    lines=$(server_lines)
+    "$ADB" shell "sleep 300 | nc 10.0.2.2 $DOWNLOAD_PORT > /dev/null" > /dev/null 2>&1 &
+    client_pid=$!
+    if wait_server_lines $((lines + 1)) 60; then
+        speeds="$speeds $(tail -n 1 "$SERVER_LOG" | cut -d' ' -f3)"
+    else
+        stalled=$((stalled + 1))
+        dev pkill nc > /dev/null
+    fi
+    dev "pkill -f 'sleep 300'" > /dev/null
+    wait "$client_pid" 2> /dev/null
+done
+check "$DOWNLOADS consecutive downloads complete ($stalled stalled; MB/s:$speeds)" [ "$stalled" -eq 0 ]
+drops=$(($(kernel_drops) - drops_before))
+check "the device did not drop any packet ($drops dropped)" [ "$drops" -eq 0 ]
+
+refused=$(dev "nc -w 8 10.0.2.2 $CLOSED_PORT < /dev/null 2>&1")
+check "a refused connection is reported immediately" sh -c "echo '$refused' | grep -qi refused"
+
+# --- stop ------------------------------------------------------------------
+
+relay stop > /dev/null 2>&1
+sleep 4
+tun_up
+check "the VPN is closed after 'stop'" [ $? -ne 0 ]
+relay stop > /dev/null 2>&1
+sleep 10
+check "the client did not crash" [ "$("$ADB" logcat -d | grep -c 'FATAL EXCEPTION')" -eq 0 ]
+check "the relay server is still running" kill -0 "$relay_pid"
+check "the relay server did not panic" [ "$(grep -c -i -E 'panicked|Exception in thread' "$RELAY_LOG")" -eq 0 ]
+
+echo
+if [ "$failures" -eq 0 ]; then
+    echo "All the tests passed."
+else
+    echo "$failures test(s) failed."
+fi
+exit "$failures"

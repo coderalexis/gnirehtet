@@ -1,0 +1,7 @@
+# Shell scripts must keep LF line endings, even on Windows
+gradlew text eol=lf
+release text eol=lf
+scripts/e2e-test text eol=lf
+relay-java/scripts/gnirehtet text eol=lf
+*.sh text eol=lf
+*.py text eol=lf

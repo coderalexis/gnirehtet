@@ -44,7 +44,7 @@ public final class SystemDns {
     // in a separate file.
     private static final String[] RESOLV_CONF_FILES = {"/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"};
 
-    // The labels printed by ipconfig and netsh are localized, so query PowerShell instead.
+    // Reliable, but it takes several seconds: only used if the output of ipconfig could not be parsed.
     // Only consider the network interfaces which are up and have a default gateway.
     private static final String POWERSHELL_SCRIPT = "Get-NetIPConfiguration | "
             + "Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | "
@@ -141,6 +141,46 @@ public final class SystemDns {
         return servers;
     }
 
+    /**
+     * Parse the DNS servers from the output of {@code ipconfig /all} (Windows).
+     * <p>
+     * The labels are localized, but they always contain "DNS" ("DNS Servers", "Servidores DNS", "DNS-Server"...). A server is either on
+     * the same line, after the colon, or alone on one of the following lines.
+     */
+    static List<Inet4Address> parseIpconfig(String content) {
+        List<Inet4Address> servers = new ArrayList<>();
+        boolean inDnsList = false;
+        for (String line : content.split("\\r?\\n")) {
+            // a field is written "Label . . . : value" (an IPv6 address also contains colons)
+            int separator = line.indexOf(" :");
+            if (separator != -1) {
+                inDnsList = line.substring(0, separator).contains("DNS");
+                if (inDnsList) {
+                    Inet4Address server = parseIpv4(line.substring(separator + 2).trim());
+                    if (server != null) {
+                        servers.add(server);
+                    }
+                }
+            } else if (inDnsList) {
+                // a continuation line
+                String value = line.trim();
+                Inet4Address server = parseIpv4(value);
+                if (server != null) {
+                    servers.add(server);
+                } else if (!isIpv6(value)) {
+                    // not a server anymore
+                    inDnsList = false;
+                }
+            }
+        }
+        return servers;
+    }
+
+    // Indicate whether the value looks like an IPv6 address (possibly with a zone, like fe80::1%12).
+    static boolean isIpv6(String value) {
+        return value.matches("[0-9a-fA-F:.]*:[0-9a-fA-F:.]*(%\\S+)?") && value.indexOf(':') != value.lastIndexOf(':');
+    }
+
     // Parse a list of IPv4 addresses, one per line (ignore anything else).
     static List<Inet4Address> parseAddressLines(String content) {
         List<Inet4Address> servers = new ArrayList<>();
@@ -176,19 +216,31 @@ public final class SystemDns {
     }
 
     private static List<Inet4Address> readWindowsServers() {
+        // ipconfig is fast, but its output is localized, so it is parsed with a heuristic
+        List<Inet4Address> servers = parseIpconfig(execute("ipconfig", "/all"));
+        for (Inet4Address server : servers) {
+            if (isUsable(server)) {
+                return servers;
+            }
+        }
+        return parseAddressLines(execute("powershell", "-NoProfile", "-NonInteractive", "-Command", POWERSHELL_SCRIPT));
+    }
+
+    // Execute a command and return what it printed on its standard output (or an empty string on error).
+    private static String execute(String... command) {
         try {
-            ProcessBuilder processBuilder = new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-Command", POWERSHELL_SCRIPT);
+            ProcessBuilder processBuilder = new ProcessBuilder(command);
             processBuilder.redirectError(ProcessBuilder.Redirect.DISCARD);
             Process process = processBuilder.start();
             process.getOutputStream().close();
             String output = readAll(process.getInputStream());
             process.waitFor();
-            return parseAddressLines(output);
+            return output;
         } catch (IOException e) {
-            return new ArrayList<>();
+            return "";
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new ArrayList<>();
+            return "";
         }
     }
 

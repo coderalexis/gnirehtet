@@ -64,6 +64,28 @@ public class SystemDnsTest {
     }
 
     @Test
+    public void testParseIpconfig() {
+        // Spanish and English outputs, with IPv6 servers and several servers per interface
+        String content = "Adaptador de Ethernet Ethernet:\r\n"
+                + "   Sufijo DNS espec\u00edfico para la conexi\u00f3n. . : home\r\n"
+                + "   Direcci\u00f3n IPv4. . . . . . . . . . . . . . : 192.168.0.23(Preferido)\r\n"
+                + "   Puerta de enlace predeterminada . . . . . : 192.168.0.1\r\n"
+                + "   Servidores DNS. . . . . . . . . . . . . . : fe80::1%12\r\n"
+                + "                                       192.168.0.1\r\n"
+                + "                                       fec0:0:0:ffff::1%1\r\n"
+                + "                                       192.168.0.2\r\n"
+                + "   NetBIOS sobre TCP/IP. . . . . . . . . . . : habilitado\r\n"
+                + "Wireless LAN adapter Wi-Fi:\r\n"
+                + "   Connection-specific DNS Suffix  . : lan\r\n"
+                + "   IPv4 Address. . . . . . . . . . . : 10.1.2.3(Preferred)\r\n"
+                + "   DNS Servers . . . . . . . . . . . : 10.1.2.1\r\n"
+                + "   Primary WINS Server . . . . . . . : 10.9.9.9\r\n";
+        List<Inet4Address> expected = Arrays.asList(ip("192.168.0.1"), ip("192.168.0.2"), ip("10.1.2.1"));
+        Assert.assertEquals(expected, SystemDns.parseIpconfig(content));
+        Assert.assertTrue(SystemDns.parseIpconfig("").isEmpty());
+    }
+
+    @Test
     public void testLoopbackIsNotUsable() {
         Assert.assertFalse(SystemDns.isUsable(ip("127.0.0.53")));
         Assert.assertFalse(SystemDns.isUsable(ip("0.0.0.0")));

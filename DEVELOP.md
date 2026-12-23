@@ -60,6 +60,28 @@ For instance, to build a release version of the Rust relay server:
 It will generate the binary in `target/release/gnirehtet`.
 
 
+#### End-to-end tests
+
+The script [`scripts/e2e-test`](scripts/e2e-test) tests the whole chain with a
+real device or an emulator: it installs the application, starts a relay server,
+then checks that downloads and uploads (alone, in parallel and mixed) are
+intact, that many consecutive downloads complete without any packet dropped by
+the device, and that everything stops properly.
+
+    ./gradlew debugJava debugRust
+    scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
+        relay-rust/target/debug/gnirehtet
+    scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
+        java -jar relay-java/build/libs/gnirehtet.jar
+
+It requires `python3` on the computer, and the `nc` and `md5sum` commands on
+the device (they are available on the Android emulators). It does not need any
+Internet access.
+
+On GitHub, the workflow _End-to-end tests_ runs it on an emulator; it must be
+started manually from the _Actions_ tab.
+
+
 #### Cross-compile the Rust relay server from Linux to Windows
 
 To build `gnirehtet.exe` from Linux, install the cross-compile toolchain (on
