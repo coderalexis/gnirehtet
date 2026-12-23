@@ -23,7 +23,7 @@ import java.util.Date;
 
 public final class Log {
 
-    enum Level {
+    public enum Level {
         VERBOSE("V"),
         DEBUG("D"),
         INFO("I"),
@@ -37,7 +37,7 @@ public final class Log {
         }
     }
 
-    private static Level threshold = Level.INFO;
+    private static volatile Level threshold = Level.INFO;
 
     private static final DateFormat FORMAT = new SimpleDateFormat("YYYY-MM-dd HH:mm:ss.SSS");
     private static final Date DATE = new Date();

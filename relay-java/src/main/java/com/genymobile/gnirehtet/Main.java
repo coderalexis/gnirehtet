@@ -21,6 +21,7 @@ import com.genymobile.gnirehtet.relay.Log;
 import com.genymobile.gnirehtet.relay.Relay;
 
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -94,6 +95,7 @@ public final class Main {
                         + "  - install the client if necessary;\n"
                         + "  - start the client;\n"
                         + "  - start the relay server;\n"
+                        + "  - set up the tunnel again whenever the device is plugged back;\n"
                         + "  - on Ctrl+C, stop both the relay server and the client.";
             }
 
@@ -123,7 +125,8 @@ public final class Main {
                         + "If several devices are connected via adb, then serial must be\n"
                         + "specified.\n"
                         + "If -d is given, then make the Android device use the specified\n"
-                        + "DNS server(s). Otherwise, use 8.8.8.8 (Google public DNS).\n"
+                        + "DNS server(s). Otherwise, use the DNS servers of this computer\n"
+                        + "(or 8.8.8.8, Google public DNS, if they cannot be detected).\n"
                         + "If -r is given, then only reverse tether the specified routes.\n"
                         + "If -p is given, then make the relay server listen on the specified\n"
                         + "port. Otherwise, use port 31416.\n"
@@ -201,6 +204,18 @@ public final class Main {
             void execute(CommandLineArguments args) throws Exception {
                 cmdRelay(args.getPort());
             }
+        },
+        STATUS("status", CommandLineArguments.PARAM_SERIAL | CommandLineArguments.PARAM_DNS_SERVER | CommandLineArguments.PARAM_PORT) {
+            @Override
+            String getDescription() {
+                return "Check every link of the chain (device, client, tunnel, relay\n"
+                        + "server, VPN, DNS servers) and report what is wrong, then exit.";
+            }
+
+            @Override
+            void execute(CommandLineArguments args) throws Exception {
+                cmdStatus(args.getSerial(), args.getDnsServers(), args.getPort());
+            }
         };
 
         private String command;
@@ -234,6 +249,7 @@ public final class Main {
     private static void cmdRun(String serial, String dnsServers, String routes, int port) throws IOException {
         // start in parallel so that the relay server is ready when the client connects
         asyncStart(serial, dnsServers, routes, port);
+        asyncKeepTunnel(serial, port);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             // executed on Ctrl+C
@@ -271,6 +287,10 @@ public final class Main {
         Log.i(TAG, "Starting client...");
         cmdTunnel(serial, port);
 
+        if (dnsServers == null) {
+            dnsServers = detectDnsServers();
+        }
+
         List<String> cmd = new ArrayList<>();
         Collections.addAll(cmd, "shell", "am", "start", "-a", "com.genymobile.gnirehtet.START", "-n",
                 "com.genymobile.gnirehtet/.GnirehtetActivity");
@@ -304,6 +324,141 @@ public final class Main {
 
     private static void cmdTunnel(String serial, int port) throws InterruptedException, IOException, CommandExecutionException {
         execAdb(serial, "reverse", "localabstract:gnirehtet", "tcp:" + port);
+    }
+
+    // Detect the DNS servers of this computer, in the format expected by the client.
+    private static String detectDnsServers() {
+        List<Inet4Address> servers = SystemDns.getServers();
+        if (servers.isEmpty()) {
+            Log.i(TAG, "Cannot detect the DNS servers of this computer, using 8.8.8.8 (use -d to set them)");
+            return null;
+        }
+        String dnsServers = SystemDns.join(servers);
+        Log.i(TAG, "Using the DNS servers of this computer: " + dnsServers + " (use -d to override)");
+        return dnsServers;
+    }
+
+    /**
+     * Set up the "adb reverse" tunnel again whenever the device is detected.
+     * <p>
+     * The tunnel is lost when the device is unplugged. The client keeps trying to connect to the relay server, so restoring the tunnel is
+     * sufficient to get the connection back.
+     */
+    private static void asyncKeepTunnel(String expectedSerial, int port) {
+        Thread thread = new Thread(() -> {
+            AdbMonitor adbMonitor = new AdbMonitor((serial) -> {
+                if (expectedSerial != null && !expectedSerial.equals(serial)) {
+                    // not the device we are reverse tethering
+                    return;
+                }
+                Log.d(TAG, "Device " + serial + " detected, setting up the tunnel");
+                try {
+                    cmdTunnel(serial, port);
+                } catch (Exception e) {
+                    Log.w(TAG, "Cannot set up the tunnel: " + e.getMessage());
+                }
+            });
+            adbMonitor.monitor();
+        });
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static void printStatus(boolean ok, String message, String hint) {
+        if (ok) {
+            System.out.println("[ OK ] " + message);
+        } else {
+            System.out.println("[FAIL] " + message);
+            if (hint != null) {
+                System.out.println("       -> " + hint);
+            }
+        }
+    }
+
+    private static void cmdStatus(String serial, String dnsServers, int port) {
+        // device
+        boolean deviceConnected = "device".equals(adbOutput(serial, "get-state").trim());
+        printStatus(deviceConnected, deviceConnected ? "The device is connected via adb" : "No device is available via adb",
+                "check the USB cable and that adb debugging is enabled (see 'adb devices'); if several devices are connected, pass the "
+                        + "serial");
+
+        if (deviceConnected) {
+            // client
+            String versionCode = Status.parseVersionCode(adbOutput(serial, "shell", "dumpsys", "package", "com.genymobile.gnirehtet"));
+            if (versionCode == null) {
+                printStatus(false, "The client is not installed on the device", "run 'gnirehtet install'");
+            } else if (!REQUIRED_APK_VERSION_CODE.equals(versionCode)) {
+                printStatus(false, "The client installed on the device has version code " + versionCode + " (expected "
+                        + REQUIRED_APK_VERSION_CODE + ")", "run 'gnirehtet install'");
+            } else {
+                printStatus(true, "The client is installed on the device", null);
+            }
+
+            // tunnel
+            int reversePort = Status.parseReversePort(adbOutput(serial, "reverse", "--list"));
+            if (reversePort == -1) {
+                printStatus(false, "The tunnel is not set up (it is lost when the device is unplugged)", "run 'gnirehtet tunnel'");
+            } else if (reversePort != port) {
+                printStatus(false, "The tunnel targets port " + reversePort + " instead of port " + port,
+                        "run 'gnirehtet tunnel' (with the same -p option as the relay server)");
+            } else {
+                printStatus(true, "The tunnel to port " + port + " is set up", null);
+            }
+        }
+
+        // relay server
+        boolean listening = Status.isListening(port);
+        printStatus(listening, listening ? "The relay server listens on port " + port : "The relay server does not listen on port " + port,
+                "run 'gnirehtet relay' (or 'gnirehtet run') and keep it open");
+
+        if (deviceConnected) {
+            // VPN
+            boolean vpnActive = adbOutput(serial, "shell", "ip", "addr", "show", "tun0").contains("10.0.0.2");
+            printStatus(vpnActive, vpnActive ? "The VPN is active on the device" : "The VPN is not active on the device",
+                    "run 'gnirehtet start' and accept the connection request on the device");
+        }
+
+        // DNS servers
+        List<Inet4Address> servers = new ArrayList<>();
+        if (dnsServers != null) {
+            for (String dnsServer : dnsServers.split(",")) {
+                Inet4Address server = SystemDns.parseIpv4(dnsServer.trim());
+                if (server != null) {
+                    servers.add(server);
+                }
+            }
+        } else {
+            servers.addAll(SystemDns.getServers());
+            if (servers.isEmpty()) {
+                servers.add(SystemDns.parseIpv4("8.8.8.8"));
+            }
+        }
+        for (Inet4Address server : servers) {
+            boolean answers = Status.dnsServerAnswers(server);
+            String address = server.getHostAddress();
+            printStatus(answers, answers ? "The DNS server " + address + " answers from this computer"
+                            : "The DNS server " + address + " does not answer from this computer",
+                    "it may be blocked on this network: pass reachable DNS servers with -d");
+        }
+    }
+
+    // Execute adb and return what it printed on its standard output (or an empty string on error).
+    private static String adbOutput(String serial, String... adbArgs) {
+        List<String> command = createAdbCommand(serial, adbArgs);
+        Log.d(TAG, "Execute: " + command);
+        try {
+            ProcessBuilder processBuilder = new ProcessBuilder(command);
+            processBuilder.redirectError(ProcessBuilder.Redirect.DISCARD);
+            Process process = processBuilder.start();
+            process.getOutputStream().close();
+            String output = SystemDns.readAll(process.getInputStream());
+            return process.waitFor() == 0 ? output : "";
+        } catch (IOException e) {
+            return "";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "";
+        }
     }
 
     private static void cmdRelay(int port) throws IOException {
@@ -395,6 +550,10 @@ public final class Main {
             appendCommandUsage(builder, command);
         }
 
+        builder.append(NL).append("Options accepted by every command:").append(NL);
+        builder.append("  -v   print debug logs").append(NL);
+        builder.append("  -vv  print debug and trace logs (very verbose)").append(NL);
+
         System.err.print(builder.toString());
     }
 
@@ -425,7 +584,23 @@ public final class Main {
         System.err.print(builder.toString());
     }
 
-    public static void main(String... args) throws Exception {
+    // The verbosity options are accepted anywhere, by every command.
+    private static String[] consumeVerbosityOptions(String... args) {
+        List<String> remaining = new ArrayList<>();
+        for (String arg : args) {
+            if ("-v".equals(arg)) {
+                Log.setThreshold(Log.Level.DEBUG);
+            } else if ("-vv".equals(arg)) {
+                Log.setThreshold(Log.Level.VERBOSE);
+            } else {
+                remaining.add(arg);
+            }
+        }
+        return remaining.toArray(new String[0]);
+    }
+
+    public static void main(String... rawArgs) throws Exception {
+        String[] args = consumeVerbosityOptions(rawArgs);
         if (args.length == 0) {
             printUsage();
             return;
