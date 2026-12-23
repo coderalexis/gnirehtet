@@ -103,6 +103,10 @@ Make sure you [enabled adb debugging][enable-adb] on your device(s).
 
 Download the [latest release][latest] of this fork in the flavor you want.
 
+_The `master` branch contains changes which are not released yet (v2.7.0:
+retransmission of lost packets, `status` command, automatic DNS servers...). To
+use them, [build the project from sources](#build-this-fork)._
+
 [latest]: https://github.com/coderalexis/gnirehtet/releases/latest
 
 If the official application is already installed on your device, uninstall it
@@ -224,9 +228,13 @@ The very first start should open a popup to request permission:
 ![request](assets/request.jpg)
 
 On Android 13 and later, the device first asks whether _Gnirehtet_ may send
-notifications. This permission is only used to show the notification which
-indicates that reverse tethering is active (and provides a button to stop it):
-if you deny it, reverse tethering works anyway.
+notifications:
+
+![notifications](assets/notifications.png)
+
+This permission is only used to show the notification which indicates that
+reverse tethering is active (and provides a button to stop it): if you deny it,
+reverse tethering works anyway.
 
 A "key" logo appears in the status bar whenever _Gnirehtet_ is active:
 
@@ -263,6 +271,22 @@ To reset the tunnel (useful to get the connection back when a device is
 unplugged and plugged back while gnirehtet is active):
 
     ./gnirehtet tunnel [serial]
+
+With `gnirehtet run`, this is done automatically whenever the device is plugged
+back.
+
+If something does not work, check every link of the chain (device, client,
+tunnel, relay server, VPN, DNS servers):
+
+    ./gnirehtet status [serial]
+
+It reports what is wrong, and how to fix it. For more details about what
+happens, add `-v` (or `-vv`) to any command to print debug logs.
+
+By default, the device uses the DNS servers of the computer (or `8.8.8.8` if
+they cannot be detected). To use other ones:
+
+    ./gnirehtet run -d 1.1.1.1,8.8.8.8
 
 The _serial_ parameter is required only if `adb devices` outputs more than one
 device.
