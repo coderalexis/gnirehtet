@@ -16,7 +16,7 @@
 
 /// Reexecute the expression if the it returns an `Interrupted` error
 macro_rules! retry_on_intr {
-    ($e:expr) => {{
+    ($e:expr_2021) => {{
         let result;
         loop {
             match $e {

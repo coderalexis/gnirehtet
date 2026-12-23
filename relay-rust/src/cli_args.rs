@@ -47,34 +47,43 @@ impl CommandLineArguments {
                 if dns_servers.is_some() {
                     return Err(String::from(ERROR_DUPLICATE_DNS));
                 }
-                if let Some(value) = iter.next() {
-                    dns_servers = Some(value.into());
-                } else {
-                    return Err(String::from("Missing parameter for -d"));
+                match iter.next() {
+                    Some(value) => {
+                        dns_servers = Some(value.into());
+                    }
+                    _ => {
+                        return Err(String::from("Missing parameter for -d"));
+                    }
                 }
             } else if (accepted_parameters & PARAM_ROUTES) != 0 && "-r" == arg {
                 if routes.is_some() {
                     return Err(String::from(ERROR_DUPLICATE_ROUTES));
                 }
-                if let Some(value) = iter.next() {
-                    routes = Some(value.into());
-                } else {
-                    return Err(String::from("Missing parameter for -r"));
+                match iter.next() {
+                    Some(value) => {
+                        routes = Some(value.into());
+                    }
+                    _ => {
+                        return Err(String::from("Missing parameter for -r"));
+                    }
                 }
             } else if (accepted_parameters & PARAM_PORT) != 0 && "-p" == arg {
                 if port != 0 {
                     return Err(String::from(ERROR_DUPLICATE_PORT));
                 }
-                if let Some(value) = iter.next() {
-                    let value = value.into();
-                    port = value
-                        .parse::<u16>()
-                        .map_err(|_| format!("Invalid port: {}", value))?;
-                    if port == 0 {
-                        return Err(String::from("Invalid port: 0"));
+                match iter.next() {
+                    Some(value) => {
+                        let value = value.into();
+                        port = value
+                            .parse::<u16>()
+                            .map_err(|_| format!("Invalid port: {}", value))?;
+                        if port == 0 {
+                            return Err(String::from("Invalid port: 0"));
+                        }
                     }
-                } else {
-                    return Err(String::from("Missing parameter for -p"));
+                    _ => {
+                        return Err(String::from("Missing parameter for -p"));
+                    }
                 }
             } else if (accepted_parameters & PARAM_SERIAL) != 0 && serial.is_none() {
                 serial = Some(arg);

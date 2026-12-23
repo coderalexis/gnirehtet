@@ -92,11 +92,12 @@ impl TunnelServer {
         let client_id = self.next_client_id;
         self.next_client_id += 1;
         let weak = self.self_weak.clone();
-        let on_client_closed = Box::new(move |client: &Client| {
-            if let Some(rc) = weak.upgrade() {
+        let on_client_closed = Box::new(move |client: &Client| match weak.upgrade() {
+            Some(rc) => {
                 let mut tunnel_server = rc.borrow_mut();
                 tunnel_server.remove_client(client);
-            } else {
+            }
+            _ => {
                 warn!(
                     target: TAG,
                     "on_client_closed called but no tunnel_server available"

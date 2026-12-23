@@ -2,7 +2,7 @@
 name = "gnirehtet"
 version = "2.6.2"
 authors = ["Romain Vimont <rom@rom1v.com>"]
-edition = "2018"
+edition = "2021"
 
 [lib]
 name = "relaylib"
@@ -13,9 +13,10 @@ mio = { version = "1", features = ["os-poll", "net"] } # for async I/O
 slab = "0.4"      # helper for mio Tokens
 log = "0.4"       # for logs
 chrono = "0.4"    # for formatting timestamp in logs
-byteorder = "1.3" # for reading/writing binary
-rand = "0.7"      # for random TCP sequence number
-ctrlc = { version = "3.0", features = ["termination"] }     # for handling Ctrl+C
+byteorder = "1"   # for reading/writing binary
+rand = "0.10"     # for random TCP sequence number
+ctrlc = { version = "3", features = ["termination"] }     # for handling Ctrl+C
 
 [profile.release]
 lto = true     # link-time optimization
+strip = true   # remove the symbols for a smaller binary
