@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 use super::binary;
 use super::client::{Client, ClientChannel};
@@ -27,6 +28,7 @@ use super::ipv4_header::Protocol;
 use super::ipv4_packet::Ipv4Packet;
 use super::selector::Selector;
 use super::tcp_connection::TcpConnection;
+use super::transport_header::TransportHeader;
 use super::udp_connection::UdpConnection;
 
 const TAG: &str = "Router";
@@ -58,6 +60,14 @@ impl Router {
         ipv4_packet: &Ipv4Packet,
     ) {
         if ipv4_packet.is_valid() {
+            if self.is_stray_tcp_packet(ipv4_packet) {
+                debug!(
+                    target: TAG,
+                    "Rejecting a TCP packet which does not belong to any connection"
+                );
+                TcpConnection::reject(selector, client_channel, ipv4_packet);
+                return;
+            }
             match self.connection(selector, ipv4_packet) {
                 Ok(index) => {
                     let closed = {
@@ -92,6 +102,24 @@ impl Router {
                     binary::build_packet_string(ipv4_packet.raw())
                 );
             }
+        }
+    }
+
+    /// Indicate whether the packet is a TCP packet which neither belongs to a known connection nor
+    /// opens one (typically a packet received after its connection has been closed).
+    ///
+    /// No connection to the network must be opened for such a packet.
+    fn is_stray_tcp_packet(&self, ipv4_packet: &Ipv4Packet) -> bool {
+        if let Some(TransportHeader::Tcp(tcp_header)) = ipv4_packet.transport_header() {
+            if tcp_header.is_syn() {
+                return false;
+            }
+            let (ipv4_header_data, transport_header_data) = ipv4_packet.headers_data();
+            let transport_header_data = transport_header_data.expect("No transport");
+            let id = ConnectionId::from_headers(ipv4_header_data, transport_header_data);
+            self.find_index(&id).is_none()
+        } else {
+            false
         }
     }
 
@@ -196,6 +224,27 @@ impl Router {
                 }
             };
             if expired {
+                self.connections.swap_remove(i);
+                self.reindex_after_swap_remove(i);
+            }
+        }
+    }
+
+    /// Called periodically, to handle the timeouts of the connections.
+    pub fn tick(
+        &mut self,
+        selector: &mut Selector,
+        client_channel: &mut ClientChannel,
+        now: Instant,
+    ) {
+        // remove the last items first, otherwise i might not be less than len() on swap_remove(i)
+        for i in (0..self.connections.len()).rev() {
+            let closed = {
+                let mut connection = self.connections[i].borrow_mut();
+                connection.tick(selector, client_channel, now);
+                connection.is_closed()
+            };
+            if closed {
                 self.connections.swap_remove(i);
                 self.reindex_after_swap_remove(i);
             }

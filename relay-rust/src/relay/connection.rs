@@ -16,6 +16,7 @@
 
 use std::fmt;
 use std::net::SocketAddrV4;
+use std::time::Instant;
 
 use super::client::ClientChannel;
 use super::ipv4_header::{Ipv4HeaderData, Protocol};
@@ -36,6 +37,17 @@ pub trait Connection {
         ipv4_packet: &Ipv4Packet,
     );
     fn close(&mut self, selector: &mut Selector);
+
+    /// Called periodically, to handle the timeouts.
+    fn tick(
+        &mut self,
+        _selector: &mut Selector,
+        _client_channel: &mut ClientChannel,
+        _now: Instant,
+    ) {
+        // nothing to do by default
+    }
+
     fn is_expired(&self) -> bool;
     fn is_closed(&self) -> bool;
 }

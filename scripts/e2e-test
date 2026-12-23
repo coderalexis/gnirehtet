@@ -22,13 +22,15 @@
 # Environment variables:
 #   E2E_SIZE_MB     size of the transferred files, in MB (default: 50)
 #   E2E_DOWNLOADS   number of consecutive downloads (default: 15)
+#   GNIREHTET_TEST_DROP_EVERY=N  make the Rust relay server drop one data packet
+#                   out of N, to test its retransmission
 #   ADB             path to adb (default: adb)
 
 set -u
 export MSYS_NO_PATHCONV=1 # do not let Git Bash rewrite the device paths
 
 if [ $# -lt 2 ]; then
-    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 fi
 
@@ -197,7 +199,7 @@ for i in $(seq 1 "$DOWNLOADS"); do
     lines=$(server_lines)
     "$ADB" shell "sleep 300 | nc 10.0.2.2 $DOWNLOAD_PORT > /dev/null" > /dev/null 2>&1 &
     client_pid=$!
-    if wait_server_lines $((lines + 1)) 60; then
+    if wait_server_lines $((lines + 1)) 60 && tail -n 1 "$SERVER_LOG" | grep -q '^download ok '; then
         speeds="$speeds $(tail -n 1 "$SERVER_LOG" | cut -d' ' -f3)"
     else
         stalled=$((stalled + 1))
@@ -206,9 +208,15 @@ for i in $(seq 1 "$DOWNLOADS"); do
     dev "pkill -f 'sleep 300'" > /dev/null
     wait "$client_pid" 2> /dev/null
 done
-check "$DOWNLOADS consecutive downloads complete ($stalled stalled; MB/s:$speeds)" [ "$stalled" -eq 0 ]
+check "$DOWNLOADS consecutive downloads complete ($stalled failed; MB/s:$speeds)" [ "$stalled" -eq 0 ]
 drops=$(($(kernel_drops) - drops_before))
-check "the device did not drop any packet ($drops dropped)" [ "$drops" -eq 0 ]
+if [ -n "${GNIREHTET_TEST_DROP_EVERY:-}" ]; then
+    echo "[INFO] packets are dropped deliberately ($drops reported by the device)"
+else
+    check "the device did not drop any packet ($drops dropped)" [ "$drops" -eq 0 ]
+fi
+errors=$(grep -c ' error ' "$SERVER_LOG")
+check "the server did not get any unexpected or aborted connection ($errors)" [ "$errors" -eq 0 ]
 
 refused=$(dev "nc -w 8 10.0.2.2 $CLOSED_PORT < /dev/null 2>&1")
 check "a refused connection is reported immediately" sh -c "echo '$refused' | grep -qi refused"

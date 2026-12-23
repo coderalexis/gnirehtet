@@ -14,19 +14,19 @@
  * limitations under the License.
  */
 
-use super::ipv4_packet::Ipv4Packet;
+use super::client::ClientChannel;
 use super::selector::Selector;
 
 /// Source that may produce packets.
 ///
-/// When a `TcpConnection` sends a packet to the `Client` while its buffers are full, then it
-/// fails. To recover, once some space becomes available, the `Client` must pull the available
-/// packets.
-///
-/// This trait provides the abstraction of a packet source from which it can pull packets.
+/// When a `TcpConnection` cannot send a packet to the `Client` because its buffer is full, it
+/// registers itself as a pending packet source. Once some space becomes available, the `Client`
+/// asks every pending source to send its packets.
 ///
 /// It is implemented by `TcpConnection`.
 pub trait PacketSource {
-    fn get(&mut self) -> Option<Ipv4Packet<'_>>;
-    fn next(&mut self, selector: &mut Selector);
+    /// Send as many pending packets as possible to the client.
+    ///
+    /// If the client buffer becomes full again, the source must register itself again.
+    fn send_pending(&mut self, selector: &mut Selector, client_channel: &mut ClientChannel);
 }

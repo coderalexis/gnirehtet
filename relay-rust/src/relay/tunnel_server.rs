@@ -23,6 +23,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::ptr;
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 use super::client::Client;
 use super::selector::Selector;
@@ -119,6 +120,13 @@ impl TunnelServer {
             })
             .expect("Trying to remove an unknown client");
         self.clients.swap_remove(index);
+    }
+
+    /// Called periodically, to handle the timeouts of the connections.
+    pub fn tick(&mut self, selector: &mut Selector, now: Instant) {
+        for client in &self.clients {
+            client.borrow_mut().tick(selector, now);
+        }
     }
 
     pub fn clean_up(&mut self, selector: &mut Selector) {

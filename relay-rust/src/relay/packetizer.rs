@@ -122,14 +122,6 @@ impl Packetizer {
         ipv4_packet.compute_checksums();
         ipv4_packet
     }
-
-    pub fn inflate(&mut self, packet_length: u16) -> Ipv4Packet<'_> {
-        Ipv4Packet::new(
-            &mut self.buffer[..packet_length as usize],
-            self.ipv4_header_data.clone(),
-            self.transport_header_data.clone(),
-        )
-    }
 }
 
 #[cfg(test)]
@@ -173,24 +165,6 @@ mod tests {
         let mut packetizer = Packetizer::new(&ipv4_header, &transport_header);
 
         let packet = packetizer.packetize(&mut mock).unwrap();
-        assert_eq!(36, packet.ipv4_header_data().total_length());
-        assert_eq!(data, &packet.raw()[28..36]);
-    }
-
-    #[test]
-    fn last_packet() {
-        let raw = &mut create_packet()[..];
-        let reference_packet = Ipv4Packet::parse(raw);
-
-        let data = [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
-        let mut mock = MockDatagramSocket::from_data(&data);
-
-        let ipv4_header = reference_packet.ipv4_header();
-        let transport_header = reference_packet.transport_header().unwrap();
-        let mut packetizer = Packetizer::new(&ipv4_header, &transport_header);
-
-        let packet_length = packetizer.packetize(&mut mock).unwrap().length();
-        let packet = packetizer.inflate(packet_length);
         assert_eq!(36, packet.ipv4_header_data().total_length());
         assert_eq!(data, &packet.raw()[28..36]);
     }

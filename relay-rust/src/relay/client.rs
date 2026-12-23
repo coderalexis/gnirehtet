@@ -23,6 +23,7 @@ use std::io::{self, Write};
 use std::mem;
 use std::net::Shutdown;
 use std::rc::Rc;
+use std::time::Instant;
 
 use super::binary;
 use super::close_listener::CloseListener;
@@ -74,6 +75,7 @@ pub struct ClientChannel<'a> {
     stream: &'a mut TcpStream,
     token: Token,
     interests: &'a mut Interest,
+    pending_packet_sources: &'a mut Vec<Rc<RefCell<dyn PacketSource>>>,
 }
 
 impl<'a> ClientChannel<'a> {
@@ -82,13 +84,20 @@ impl<'a> ClientChannel<'a> {
         stream: &'a mut TcpStream,
         token: Token,
         interests: &'a mut Interest,
+        pending_packet_sources: &'a mut Vec<Rc<RefCell<dyn PacketSource>>>,
     ) -> Self {
         Self {
             network_to_client,
             stream,
             token,
             interests,
+            pending_packet_sources,
         }
+    }
+
+    /// Register a source to be called back once some space is available in the client buffer.
+    pub fn register_pending_packet_source(&mut self, source: Rc<RefCell<dyn PacketSource>>) {
+        self.pending_packet_sources.push(source);
     }
 
     // Functionally equivalent to Client::send_to_client(), except that it does not require to
@@ -229,6 +238,7 @@ impl Client {
             &mut self.stream,
             self.token,
             &mut self.interests,
+            &mut self.pending_packet_sources,
         )
     }
 
@@ -333,19 +343,6 @@ impl Client {
         self.channel().send_to_client(selector, ipv4_packet)
     }
 
-    /// Send a stream (TCP) data packet to the client.
-    ///
-    /// It fails with `WouldBlock` earlier than `send_to_client()`, so that some space is always
-    /// available for control packets and datagrams.
-    pub fn send_stream_data_to_client(
-        &mut self,
-        selector: &mut Selector,
-        ipv4_packet: &Ipv4Packet,
-    ) -> io::Result<()> {
-        self.channel()
-            .send_stream_data_to_client(selector, ipv4_packet)
-    }
-
     /// Send a datagram (UDP) packet to the client.
     ///
     /// It fails with `WouldBlock` earlier than `send_to_client()`, so that some space is always
@@ -357,10 +354,6 @@ impl Client {
     ) -> io::Result<()> {
         self.channel()
             .send_datagram_to_client(selector, ipv4_packet)
-    }
-
-    pub fn register_pending_packet_source(&mut self, source: Rc<RefCell<dyn PacketSource>>) {
-        self.pending_packet_sources.push(source);
     }
 
     fn send_id(&mut self) -> io::Result<()> {
@@ -394,6 +387,7 @@ impl Client {
                     &mut self.stream,
                     self.token,
                     &mut self.interests,
+                    &mut self.pending_packet_sources,
                 );
                 self.router
                     .send_to_network(selector, &mut client_channel, packet);
@@ -404,34 +398,26 @@ impl Client {
     }
 
     fn process_pending(&mut self, selector: &mut Selector) {
-        let mut vec = Vec::new();
-        mem::swap(&mut self.pending_packet_sources, &mut vec);
-        for pending in vec.into_iter() {
-            let consumed = {
-                let mut source = pending.borrow_mut();
-                let result = {
-                    let ipv4_packet = source
-                        .get()
-                        .expect("Unexpected pending source with no packet");
-                    self.send_stream_data_to_client(selector, &ipv4_packet)
-                };
-                #[allow(clippy::match_wild_err_arm)]
-                match result {
-                    Ok(_) => {
-                        source.next(selector);
-                        true
-                    }
-                    Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => false,
-                    Err(_) => {
-                        panic!("Cannot send packet to client for unknown reason");
-                    }
-                }
-            };
-            if !consumed {
-                // keep it pending
-                self.pending_packet_sources.push(pending);
-            }
+        // the sources which cannot send all their packets register themselves again
+        let pending_packet_sources = mem::take(&mut self.pending_packet_sources);
+        for pending in pending_packet_sources {
+            let mut client_channel = self.channel();
+            pending
+                .borrow_mut()
+                .send_pending(selector, &mut client_channel);
         }
+    }
+
+    /// Called periodically, to handle the timeouts of the connections.
+    pub fn tick(&mut self, selector: &mut Selector, now: Instant) {
+        let mut client_channel = ClientChannel::new(
+            &mut self.network_to_client,
+            &mut self.stream,
+            self.token,
+            &mut self.interests,
+            &mut self.pending_packet_sources,
+        );
+        self.router.tick(selector, &mut client_channel, now);
     }
 
     pub fn clean_expired_connections(&mut self, selector: &mut Selector) {
