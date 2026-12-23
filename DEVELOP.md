@@ -82,6 +82,47 @@ On GitHub, the workflow _End-to-end tests_ runs it on an emulator; it must be
 started manually from the _Actions_ tab.
 
 
+#### Releases
+
+On GitHub, the workflow _Release_ builds everything (the application, the Java
+relay server, and the Rust relay server for Linux, Windows and macOS), creates
+the archives with [`scripts/package-release.py`](scripts/package-release.py),
+and creates a **draft** release with them. It is started by pushing a tag:
+
+    git tag -a v2.7.0 -m "Gnirehtet 2.7.0"
+    git push origin v2.7.0
+
+Then review the draft release on GitHub, complete its notes, and publish it.
+
+The application must be signed with a release key. Android only upgrades an
+installed application if the new version is signed with the same key, so
+create this key once, and keep the keystore and its passwords in a safe place:
+
+    keytool -genkeypair -v -keystore gnirehtet-release.keystore \
+        -alias gnirehtet -keyalg RSA -keysize 4096 -validity 10000
+
+Never commit the keystore. Give it to the workflow through the secrets of the
+repository:
+
+    base64 -w0 gnirehtet-release.keystore | gh secret set RELEASE_KEYSTORE_BASE64
+    gh secret set RELEASE_KEY_ALIAS --body gnirehtet
+    gh secret set RELEASE_STORE_PASSWORD
+    gh secret set RELEASE_KEY_PASSWORD
+
+To build a signed application locally, pass the same values to gradle (or put
+them in `~/.gradle/gradle.properties`):
+
+    ./gradlew :app:assembleRelease \
+        -PRELEASE_STORE_FILE=/path/to/gnirehtet-release.keystore \
+        -PRELEASE_STORE_PASSWORD=... \
+        -PRELEASE_KEY_ALIAS=gnirehtet \
+        -PRELEASE_KEY_PASSWORD=...
+
+The releases up to v2.6.2 of this fork were signed with a development key: the
+first release signed with the release key cannot replace them, so the
+application must be uninstalled once (`gnirehtet uninstall`).
+
+
 #### Cross-compile the Rust relay server from Linux to Windows
 
 To build `gnirehtet.exe` from Linux, install the cross-compile toolchain (on

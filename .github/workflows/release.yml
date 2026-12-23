@@ -1,0 +1,164 @@
+name: Release
+
+# Build every artifact, package them, and create a draft release.
+#
+# Started when a tag "v*" is pushed (it can also be started manually: the
+# archives are then only attached to the workflow run).
+#
+# The application is signed with the release key stored in the secrets of the
+# repository (see "Releases" in DEVELOP.md):
+#   RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS,
+#   RELEASE_KEY_PASSWORD
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  relay-rust:
+    name: Rust relay (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    # the macOS builds are optional: hosted macOS runners are often unavailable
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # statically linked, so that it does not depend on the libc of the distribution
+          - name: linux64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            binary: gnirehtet
+            rustflags: ""
+          # the C runtime is linked statically, so that the executable does not
+          # depend on the Visual C++ redistributable DLLs
+          - name: win64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: gnirehtet.exe
+            rustflags: "-C target-feature=+crt-static"
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            binary: gnirehtet
+            rustflags: ""
+          - name: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            binary: gnirehtet
+            rustflags: ""
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+
+      - name: Install the musl toolchain
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo build --release --target ${{ matrix.target }} --manifest-path relay-rust/Cargo.toml
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-${{ matrix.name }}
+          path: relay-rust/target/${{ matrix.target }}/release/${{ matrix.binary }}
+          if-no-files-found: error
+
+  app-and-relay-java:
+    name: Android app and Java relay
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build and sign
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "::error::The release key is not configured (see 'Releases' in DEVELOP.md)"
+            exit 1
+          fi
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          ./gradlew :relay-java:assembleRelease :app:assembleRelease \
+            -PRELEASE_STORE_FILE="$RUNNER_TEMP/release.keystore" \
+            -PRELEASE_STORE_PASSWORD="$RELEASE_STORE_PASSWORD" \
+            -PRELEASE_KEY_ALIAS="$RELEASE_KEY_ALIAS" \
+            -PRELEASE_KEY_PASSWORD="$RELEASE_KEY_PASSWORD"
+          rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: Upload the application and the Java relay
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-and-relay-java
+          path: |
+            app/build/outputs/apk/release/gnirehtet-release.apk
+            relay-java/build/libs/gnirehtet.jar
+          if-no-files-found: error
+
+  publish:
+    name: Package and publish
+    needs: [relay-rust, app-and-relay-java]
+    # the macOS builds may be missing
+    if: ${{ !cancelled() && needs.app-and-relay-java.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Package
+        run: |
+          version="${GITHUB_REF_NAME}"
+          [ "${GITHUB_REF_TYPE}" = tag ] || version="$(git describe --tags --always)"
+          rust_args=()
+          for name in linux64 win64 macos-arm64 macos-x86_64; do
+            for binary in "artifacts/rust-$name/gnirehtet" "artifacts/rust-$name/gnirehtet.exe"; do
+              [ -f "$binary" ] && rust_args+=(--rust "$name=$binary")
+            done
+          done
+          # the Linux and Windows relay servers are mandatory
+          [ -f artifacts/rust-linux64/gnirehtet ] && [ -f artifacts/rust-win64/gnirehtet.exe ]
+          python3 scripts/package-release.py --version "$version" --out dist \
+            --apk artifacts/app-and-relay-java/app/build/outputs/apk/release/gnirehtet-release.apk \
+            --jar artifacts/app-and-relay-java/relay-java/build/libs/gnirehtet.jar \
+            "${rust_args[@]}"
+
+      - name: Upload the archives
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-archives
+          path: dist/
+
+      - name: Create a draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --title "Gnirehtet ${GITHUB_REF_NAME#v}"
