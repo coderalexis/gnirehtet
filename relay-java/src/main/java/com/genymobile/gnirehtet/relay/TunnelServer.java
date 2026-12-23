@@ -50,6 +50,18 @@ public class TunnelServer {
         Log.i(TAG, "Client #" + client.getId() + " disconnected");
     }
 
+    /**
+     * Called periodically, to handle the timeouts of the connections.
+     *
+     * @param now the current time, as returned by {@link System#nanoTime()}
+     */
+    public void tick(long now) {
+        // copy the list: a client may be removed while iterating
+        for (Client client : new ArrayList<>(clients)) {
+            client.tick(now);
+        }
+    }
+
     public void cleanUp() {
         for (Client client : clients) {
             client.cleanExpiredConnections();

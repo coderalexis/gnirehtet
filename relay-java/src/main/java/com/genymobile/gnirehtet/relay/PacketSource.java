@@ -19,17 +19,17 @@ package com.genymobile.gnirehtet.relay;
 /**
  * Source that may produce packets.
  * <p>
- * When a {@link TCPConnection} sends a packet to the {@link Client} while its buffers are full,
- * then it fails. To recover, once some space becomes available, the {@link Client} must pull the
- * available packets.
- * <p>
- * This interface provides the abstraction of a packet source from which it can pull packets.
+ * When a {@link TCPConnection} cannot send a packet to the {@link Client} because its buffer is full, it registers itself as a pending packet
+ * source. Once some space becomes available, the {@link Client} asks every pending source to send its packets.
  * <p>
  * It is implemented by {@link TCPConnection}.
  */
 public interface PacketSource {
 
-    IPv4Packet get();
-
-    void next();
+    /**
+     * Send as many pending packets as possible to the client.
+     * <p>
+     * If the client buffer becomes full again, the source must register itself again.
+     */
+    void sendPending();
 }

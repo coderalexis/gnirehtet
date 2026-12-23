@@ -63,14 +63,13 @@ const _: () = assert!((WINDOW as usize) << WINDOW_SHIFT <= CLIENT_TO_NETWORK_CAP
 
 // Maximum amount of data in transit to the client, even if its window is larger.
 //
-// The relay does not support retransmission: it relies on a lossless path to the client. But the
-// client may drop incoming packets when too many are received in a burst, even within its window
-// (the queues of its network stack are bounded by the memory used by the packets, which is bigger
-// than their payload). In that case, the connection would stall forever.
-//
-// On an Android 15 emulator, packets are dropped from about 1 MiB in transit (never with 512 KiB),
-// so keep a margin.
-const MAX_CLIENT_WINDOW: u32 = 256 * 1024;
+// The client may drop incoming packets when too many are received in a burst, even within its
+// window (the queues of its network stack are bounded by the memory used by the packets, which is
+// bigger than their payload). The lost data are retransmitted, but everything following them too
+// (go-back-N), and the relay has no congestion control: it is far more efficient not to trigger
+// losses. This is also the maximum amount of memory used to store the unacknowledged data of a
+// connection.
+const MAX_CLIENT_WINDOW: u32 = 1024 * 1024;
 
 // Maximum number of bytes read from the network socket at once
 const READ_CHUNK_SIZE: usize = 64 * 1024;

@@ -23,7 +23,6 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.SocketChannel;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 
 public class Client {
@@ -200,7 +199,7 @@ public class Client {
     /**
      * Send a packet to the client, typically a TCP control packet (which must not be lost).
      * <p>
-     * Data packets must be sent using {@link #consume(PacketSource)} (for streams) or {@link #sendDatagramToClient(IPv4Packet)} instead.
+     * Data packets must be sent using {@link #sendStreamDataToClient(IPv4Packet)} (for streams) or {@link #sendDatagramToClient(IPv4Packet)} instead.
      *
      * @param packet the packet to send
      * @return {@code true} if the packet has been sent, {@code false} if the client buffer is full
@@ -221,8 +220,15 @@ public class Client {
         return sendToClient(packet, CONTROL_PACKETS_RESERVE);
     }
 
-    // Send a stream (TCP) data packet, leaving some space for control packets and datagrams
-    private boolean sendStreamDataToClient(IPv4Packet packet) {
+    /**
+     * Send a stream (TCP) data packet to the client.
+     * <p>
+     * It fails earlier than {@link #sendToClient(IPv4Packet)}, so that some space is always available for control packets and datagrams.
+     *
+     * @param packet the packet to send
+     * @return {@code true} if the packet has been sent, {@code false} if the client buffer is full
+     */
+    public boolean sendStreamDataToClient(IPv4Packet packet) {
         return sendToClient(packet, CONTROL_PACKETS_RESERVE + DATAGRAMS_RESERVE);
     }
 
@@ -242,30 +248,35 @@ public class Client {
         return true;
     }
 
-    public void consume(PacketSource source) {
-        IPv4Packet packet = source.get();
-        if (sendStreamDataToClient(packet)) {
-            source.next();
-            return;
-        }
-        assert !pendingPacketSources.contains(source);
+    /**
+     * Register a source to be called back once some space is available in the client buffer.
+     *
+     * @param source the packet source
+     */
+    public void registerPendingPacketSource(PacketSource source) {
         pendingPacketSources.add(source);
     }
 
     private void processPending() {
-        Iterator<PacketSource> iterator = pendingPacketSources.iterator();
-        while (iterator.hasNext()) {
-            PacketSource packetSource = iterator.next();
-            IPv4Packet packet = packetSource.get();
-            if (sendStreamDataToClient(packet)) {
-                packetSource.next();
-                Log.d(TAG, "Pending packet sent to client (" + packet.getRawLength() + ")");
-                iterator.remove();
-            } else {
-                Log.d(TAG, "Pending packet not sent to client (" + packet.getRawLength() + "), client buffer full again");
-                return;
-            }
+        if (pendingPacketSources.isEmpty()) {
+            return;
         }
+        // the sources which cannot send all their packets register themselves again
+        List<PacketSource> sources = new ArrayList<>(pendingPacketSources);
+        pendingPacketSources.clear();
+        for (PacketSource source : sources) {
+            source.sendPending();
+        }
+        updateInterests();
+    }
+
+    /**
+     * Called periodically, to handle the timeouts of the connections.
+     *
+     * @param now the current time, as returned by {@link System#nanoTime()}
+     */
+    public void tick(long now) {
+        router.tick(now);
     }
 
     public void cleanExpiredConnections() {

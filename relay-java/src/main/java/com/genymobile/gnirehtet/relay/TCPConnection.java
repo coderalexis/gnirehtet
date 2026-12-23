@@ -22,6 +22,7 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.SocketChannel;
 import java.util.Random;
+import java.util.concurrent.TimeUnit;
 
 public class TCPConnection extends AbstractConnection implements PacketSource {
 
@@ -44,12 +45,29 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
 
     // Maximum amount of data in transit to the client, even if its window is larger.
     //
-    // The relay does not support retransmission: it relies on a lossless path to the client. But the client may drop incoming packets when
-    // too many are received in a burst, even within its window (the queues of its network stack are bounded by the memory used by the
-    // packets, which is bigger than their payload). In that case, the connection would stall forever.
-    //
-    // On an Android 15 emulator, packets are dropped from about 1 MiB in transit (never with 512 KiB), so keep a margin.
-    private static final int MAX_CLIENT_WINDOW = 256 * 1024;
+    // The client may drop incoming packets when too many are received in a burst, even within its window (the queues of its network stack
+    // are bounded by the memory used by the packets, which is bigger than their payload). The lost data are retransmitted, but everything
+    // following them too (go-back-N), and the relay has no congestion control: it is far more efficient not to trigger losses. This is also
+    // the maximum amount of memory used to store the unacknowledged data of a connection.
+    private static final int MAX_CLIENT_WINDOW = 1024 * 1024;
+
+    // Maximum number of bytes read from the network socket at once
+    private static final int READ_CHUNK_SIZE = 64 * 1024;
+
+    // Number of duplicate ACKs indicating that a packet has been lost (RFC 5681)
+    private static final int DUP_ACKS_THRESHOLD = 3;
+
+    // Delay without any acknowledgement after which the unacknowledged data are retransmitted. It is doubled on every consecutive timeout.
+    private static final long INITIAL_RTO = TimeUnit.MILLISECONDS.toNanos(500);
+    private static final long MAX_RTO = TimeUnit.SECONDS.toNanos(8);
+
+    // Maximum amount of data in transit to the client. It may be overridden by the environment variable GNIREHTET_MAX_CLIENT_WINDOW (in
+    // bytes), to test the retransmission (the client drops packets if the value is too high).
+    private static final int EFFECTIVE_MAX_CLIENT_WINDOW = getPositiveIntEnv("GNIREHTET_MAX_CLIENT_WINDOW", MAX_CLIENT_WINDOW);
+
+    // Number of data packets after which one is deliberately not sent to the client, to test the retransmission (0 to never drop any
+    // packet). It is set by the environment variable GNIREHTET_TEST_DROP_EVERY (testing only).
+    private static final int TEST_DROP_INTERVAL = getPositiveIntEnv("GNIREHTET_TEST_DROP_EVERY", 0);
 
     private static final Random RANDOM = new Random();
 
@@ -77,7 +95,27 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
 
     private final StreamBuffer clientToNetwork = new StreamBuffer(CLIENT_TO_NETWORK_CAPACITY);
     private final Packetizer networkToClient;
-    private IPv4Packet packetForClient;
+
+    // Data received from the network which are not acknowledged by the client yet: they may have to be retransmitted. The first byte has
+    // sequence number theirAcknowledgementNumber, and the next byte to send has sequence number sequenceNumber.
+    private final SendBuffer sendBuffer = new SendBuffer(EFFECTIVE_MAX_CLIENT_WINDOW);
+    // sequence number following the last byte (or FIN) ever sent
+    private int sendMax;
+    // the network socket reached EOF (or must not be read anymore)
+    private boolean networkEof;
+    // the FIN must be sent again once the retransmitted data are sent
+    private boolean finToResend;
+    // number of consecutive duplicate ACKs received
+    private int dupAcks;
+    // registered to the client as a pending packet source
+    private boolean pending;
+    // last time the client acknowledged new data (or the first data in transit were sent), as returned by System.nanoTime()
+    private long lastProgress = System.nanoTime();
+    // current retransmission timeout, in nanoseconds
+    private long rto = INITIAL_RTO;
+    // number of data packets sent (only used to drop packets for testing)
+    private int dataPackets;
+    private boolean closed;
 
     private final SocketChannel channel;
     private final SelectionKey selectionKey;
@@ -91,19 +129,15 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     private Integer finSequenceNumber; // null means "no FIN sent yet"
     private boolean finReceived;
     private int clientWindow;
+    // window field of the last packet received from the client (neither scaled nor limited)
+    private int clientRawWindow;
     // shift count to apply to the window of the client (RFC 7323), TCPHeader.NO_WINDOW_SHIFT if the window scale option is not negotiated
     private int clientWindowShift = TCPHeader.NO_WINDOW_SHIFT;
 
     public TCPConnection(ConnectionId id, Client client, Selector selector, IPv4Header ipv4Header, TCPHeader tcpHeader) throws IOException {
         super(id, client);
 
-        TCPHeader shrinkedTcpHeader = tcpHeader.copy();
-        shrinkedTcpHeader.shrinkOptions(); // no TCP options
-        shrinkedTcpHeader.setWindow(WINDOW);
-
-        networkToClient = new Packetizer(ipv4Header, shrinkedTcpHeader);
-        networkToClient.getResponseIPv4Header().swapSourceAndDestination();
-        networkToClient.getResponseTransportHeader().swapSourceAndDestination();
+        networkToClient = createPacketizer(ipv4Header, tcpHeader);
 
         SelectionHandler selectionHandler = (selectionKey) -> {
             if (selectionKey.isValid() && selectionKey.isConnectable()) {
@@ -124,8 +158,54 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
         selectionKey = channel.register(selector, interests, selectionHandler);
     }
 
+    private static int getPositiveIntEnv(String name, int defaultValue) {
+        try {
+            String value = System.getenv(name);
+            int parsed = value == null ? 0 : Integer.parseInt(value);
+            return parsed > 0 ? parsed : defaultValue;
+        } catch (NumberFormatException | SecurityException e) {
+            return defaultValue;
+        }
+    }
+
+    // Create the packetizer building the packets to send to the client, in response to the packets having the headers passed as parameters.
+    private static Packetizer createPacketizer(IPv4Header ipv4Header, TCPHeader tcpHeader) {
+        TCPHeader shrinkedTcpHeader = tcpHeader.copy();
+        shrinkedTcpHeader.shrinkOptions(); // no TCP options
+        shrinkedTcpHeader.setWindow(WINDOW);
+
+        Packetizer packetizer = new Packetizer(ipv4Header, shrinkedTcpHeader);
+        packetizer.getResponseIPv4Header().swapSourceAndDestination();
+        packetizer.getResponseTransportHeader().swapSourceAndDestination();
+        return packetizer;
+    }
+
+    /**
+     * Reject a packet which does not belong to any connection and does not open one (typically a packet received after its connection has
+     * been closed), without connecting to the network.
+     *
+     * @param client the client which sent the packet
+     * @param packet the packet to reject
+     */
+    public static void reject(Client client, IPv4Packet packet) {
+        TCPHeader tcpHeader = (TCPHeader) packet.getTransportHeader();
+        if (tcpHeader.isRst()) {
+            // never reply to a RST
+            return;
+        }
+        Packetizer packetizer = createPacketizer(packet.getIpv4Header(), tcpHeader);
+        TCPHeader responseHeader = (TCPHeader) packetizer.getResponseTransportHeader();
+        // make a RST in the window client
+        responseHeader.setSequenceNumber(tcpHeader.getAcknowledgementNumber());
+        responseHeader.setAcknowledgementNumber(0);
+        responseHeader.setFlags(TCPHeader.FLAG_RST);
+        // losing this packet is harmless
+        client.sendToClient(packetizer.packetizeEmptyPayload());
+    }
+
     @Override
     public void disconnect() {
+        closed = true;
         logi(TAG, "Close");
         selectionKey.cancel();
         try {
@@ -137,17 +217,14 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
 
     private void processReceive() {
         try {
-            assert packetForClient == null : "The IPv4Packet shares the networkToClient buffer, it must not be corrupted";
-            int remainingClientWindow = getRemainingClientWindow();
-            assert remainingClientWindow > 0 : "If remainingClientWindow is 0, then processReceive() should not have been called";
-            int maxPayloadSize = Math.min(remainingClientWindow, MAX_PAYLOAD_SIZE);
-            updateHeaders(TCPHeader.FLAG_ACK | TCPHeader.FLAG_PSH);
-            packetForClient = networkToClient.packetize(channel, maxPayloadSize);
-            if (packetForClient == null) {
-                eof();
-                return;
+            // The data are not sent to the client directly: they are stored until the client acknowledges them, so that they can be
+            // retransmitted.
+            int r = sendBuffer.readFrom(channel, READ_CHUNK_SIZE);
+            if (r == -1) {
+                logd(TAG, "Network EOF");
+                networkEof = true;
             }
-            consume(this);
+            flush();
         } catch (IOException e) {
             loge(TAG, "Cannot read", e);
             resetConnection();
@@ -178,17 +255,165 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
         }
     }
 
-    private void eof() {
+    /**
+     * Send to the client the data which are not sent yet, within the limits of its window and of the client buffer, then the FIN once all
+     * the data are sent.
+     */
+    private void flush() {
+        if (closed || state == null || !state.isConnected()) {
+            return;
+        }
+        while (true) {
+            int offset = getSentLength();
+            int unsent = Math.max(0, sendBuffer.size() - offset);
+            int length = Math.min(Math.min(unsent, getRemainingClientWindow()), MAX_PAYLOAD_SIZE);
+            if (length <= 0) {
+                break;
+            }
+            ++dataPackets;
+            if (TEST_DROP_INTERVAL != 0 && dataPackets % TEST_DROP_INTERVAL == 0) {
+                // pretend that the packet has been sent
+                logd(TAG, "Dropping a packet (testing)");
+            } else {
+                updateHeaders(TCPHeader.FLAG_ACK | TCPHeader.FLAG_PSH);
+                IPv4Packet packet = networkToClient.packetize(sendBuffer.slice(offset, length));
+                if (!sendStreamDataToClient(packet)) {
+                    // the client buffer is full: it will call back once some space is available
+                    if (!pending) {
+                        pending = true;
+                        registerPendingPacketSource(this);
+                    }
+                    return;
+                }
+                logd(TAG, "Packet (" + length + " bytes) sent to client " + numbers());
+                if (Log.isVerboseEnabled()) {
+                    logv(TAG, Binary.buildPacketString(packet.getRaw()));
+                }
+            }
+            advanceSequenceNumber(length);
+        }
+
+        if (networkEof && getSentLength() >= sendBuffer.size()) {
+            // all the data are sent
+            if (finSequenceNumber == null) {
+                sendFin();
+            } else if (finToResend) {
+                resendFin();
+            }
+        }
+    }
+
+    // Number of bytes of the send buffer which are already sent (the sequence number also counts the FIN, which is not stored in the
+    // buffer).
+    private int getSentLength() {
+        // in Java, (signed) integer overflow is well-defined: it wraps around
+        return sequenceNumber - theirAcknowledgementNumber;
+    }
+
+    // Whether some data (or the FIN) sent to the client are not acknowledged.
+    private boolean hasUnacknowledged() {
+        return sendMax != theirAcknowledgementNumber;
+    }
+
+    // Increment the sequence number once data (or a FIN) are sent.
+    private void advanceSequenceNumber(int length) {
+        if (!hasUnacknowledged()) {
+            // first data in transit: (re)start the retransmission timer
+            lastProgress = System.nanoTime();
+            rto = INITIAL_RTO;
+        }
+        sequenceNumber += length;
+        // the sequence number may be lower than sendMax during a retransmission
+        if (sequenceNumber - sendMax > 0) {
+            sendMax = sequenceNumber;
+        }
+    }
+
+    /**
+     * Handle the acknowledgement number of a packet received from the client.
+     *
+     * @param ack                the acknowledgement number
+     * @param duplicateCandidate {@code false} if the packet may not be considered as a duplicate ACK (it has a payload, a SYN or FIN flag,
+     *                           or it updates the window)
+     */
+    private void handleAcknowledgementNumber(int ack, boolean duplicateCandidate) {
+        int acked = ack - theirAcknowledgementNumber;
+        int unacknowledged = sendMax - theirAcknowledgementNumber;
+        if (acked == 0) {
+            if (duplicateCandidate && unacknowledged > 0) {
+                ++dupAcks;
+                if (dupAcks == DUP_ACKS_THRESHOLD) {
+                    logd(TAG, dupAcks + " duplicate ACKs, retransmitting from " + ack);
+                    retransmit();
+                }
+            }
+            return;
+        }
+        if (acked < 0 || acked > unacknowledged) {
+            // acknowledgement of data never sent (or an obsolete packet), ignore it
+            return;
+        }
+
+        theirAcknowledgementNumber = ack;
+        // the FIN is acknowledged like a byte, but it is not stored in the buffer
+        sendBuffer.consume(Math.min(acked, sendBuffer.size()));
+        if (ack - sequenceNumber > 0) {
+            // during a retransmission, the client acknowledges data it had already received
+            sequenceNumber = ack;
+        }
+        dupAcks = 0;
+        lastProgress = System.nanoTime();
+        rto = INITIAL_RTO;
+    }
+
+    /**
+     * Send again all the data which are not acknowledged by the client (go-back-N).
+     * <p>
+     * The data are actually sent by the next call to {@link #flush()}.
+     */
+    private void retransmit() {
+        sequenceNumber = theirAcknowledgementNumber;
+        if (finSequenceNumber != null) {
+            finToResend = true;
+        }
+    }
+
+    // Send the FIN to the client, once all the data from the network are sent.
+    private void sendFin() {
         sendEmptyPacketToClient(TCPHeader.FLAG_FIN | TCPHeader.FLAG_ACK);
 
         finSequenceNumber = sequenceNumber;
-        ++sequenceNumber; // FIN counts for 1 byte
+        advanceSequenceNumber(1); // FIN counts for 1 byte
         if (state == State.CLOSE_WAIT) {
             state = State.LAST_ACK;
         } else {
             state = State.FIN_WAIT_1;
         }
         logd(TAG, "State = " + state);
+    }
+
+    // Send the FIN again, after a retransmission of the data preceding it.
+    private void resendFin() {
+        finToResend = false;
+        sendEmptyPacketToClient(TCPHeader.FLAG_FIN | TCPHeader.FLAG_ACK);
+        advanceSequenceNumber(1); // FIN counts for 1 byte
+    }
+
+    @Override
+    public void tick(long now) {
+        if (closed || state == null || !state.isConnected() || !hasUnacknowledged()) {
+            return;
+        }
+        if (now - lastProgress < rto) {
+            return;
+        }
+        logd(TAG, "No acknowledgement for " + TimeUnit.NANOSECONDS.toMillis(rto) + " ms, retransmitting from " + theirAcknowledgementNumber);
+        lastProgress = now;
+        rto = Math.min(rto * 2, MAX_RTO);
+        dupAcks = 0;
+        retransmit();
+        flush();
+        updateInterests();
     }
 
     private int getRemainingClientWindow() {
@@ -226,6 +451,10 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     public void sendToNetwork(IPv4Packet packet) {
         handlePacket(packet);
         logd(TAG, "current ack=" + acknowledgementNumber);
+        if (!closed) {
+            // the client may have acknowledged data or opened its window
+            flush();
+        }
         updateInterests();
     }
 
@@ -259,9 +488,10 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
             return;
         }
 
+        boolean windowUpdated = tcpHeader.getWindow() != clientRawWindow;
+        clientRawWindow = tcpHeader.getWindow();
         // the window of a non-SYN packet is scaled if the window scale option has been negotiated
-        clientWindow = Math.min(tcpHeader.getWindow() << Math.max(clientWindowShift, 0), MAX_CLIENT_WINDOW);
-        theirAcknowledgementNumber = tcpHeader.getAcknowledgementNumber();
+        clientWindow = Math.min(tcpHeader.getWindow() << Math.max(clientWindowShift, 0), EFFECTIVE_MAX_CLIENT_WINDOW);
 
         logd(TAG, "Receiving expected paquet " + packetSequenceNumber + " (flags = " + tcpHeader.getFlags() + ")");
 
@@ -273,7 +503,12 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
 
         if (tcpHeader.isAck()) {
             logd(TAG, "Client acked " + tcpHeader.getAcknowledgementNumber());
+            boolean connected = state.isConnected();
             handleAck(packet);
+            if (connected && !closed) {
+                boolean duplicateCandidate = packet.getPayloadLength() == 0 && !windowUpdated && !tcpHeader.isFin();
+                handleAcknowledgementNumber(tcpHeader.getAcknowledgementNumber(), duplicateCandidate);
+            }
         }
 
         if (tcpHeader.isFin()) {
@@ -306,6 +541,7 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
         clientWindowShift = tcpHeader.getWindowShift();
         // the window of a SYN packet is never scaled
         clientWindow = tcpHeader.getWindow();
+        clientRawWindow = clientWindow;
         state = State.SYN_SENT;
         logd(TAG, "State = " + state);
     }
@@ -338,12 +574,19 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
 
         switch (state) {
             case ESTABLISHED:
-                sendEmptyPacketToClient(TCPHeader.FLAG_FIN | TCPHeader.FLAG_ACK);
-                finSequenceNumber = sequenceNumber;
-                ++sequenceNumber; // FIN counts for 1 byte
-                // do not wait for the real network connection, switch immediately to LAST_ACK (bypass CLOSE_WAIT)
-                state = State.LAST_ACK;
-                logd(TAG, "State = " + state);
+                // the network socket will not be read anymore
+                networkEof = true;
+                state = State.CLOSE_WAIT;
+                if (getSentLength() < sendBuffer.size()) {
+                    // Some data received from the network are not sent to the client yet: acknowledge its FIN now, our FIN will be sent
+                    // once all the data are sent.
+                    sendEmptyPacketToClient(TCPHeader.FLAG_ACK);
+                    logd(TAG, "State = " + state);
+                } else {
+                    // do not wait for the real network connection: the FIN is sent immediately, and the state is switched to LAST_ACK
+                    // (bypass CLOSE_WAIT)
+                    sendFin();
+                }
                 break;
             case FIN_WAIT_1:
                 sendEmptyPacketToClient(TCPHeader.FLAG_ACK);
@@ -417,6 +660,9 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
         logd(TAG, "State = " + state);
         sendSynAckToClient();
         ++sequenceNumber; // SYN counts for 1 byte
+        // nothing is waiting for an acknowledgement yet
+        theirAcknowledgementNumber = sequenceNumber;
+        sendMax = sequenceNumber;
     }
 
     /**
@@ -506,14 +752,11 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     }
 
     private boolean mayRead() {
-        if (!state.isConnected() || state.isClosed()) {
+        if (!state.isConnected() || state.isClosed() || networkEof) {
             return false;
         }
-        if (packetForClient != null) {
-            // a packet is already pending
-            return false;
-        }
-        return getRemainingClientWindow() > 0;
+        // read from the network only if the data can be stored until the client acknowledges them
+        return sendBuffer.remaining() > 0;
     }
 
     private boolean mayWrite() {
@@ -529,26 +772,11 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     }
 
     @Override
-    public IPv4Packet get() {
-        // TODO update only when necessary
-        updateAcknowledgementNumber(packetForClient);
-        return packetForClient;
-    }
-
-    private void updateAcknowledgementNumber(IPv4Packet packet) {
-        TCPHeader tcpHeader = (TCPHeader) packet.getTransportHeader();
-        tcpHeader.setAcknowledgementNumber(acknowledgementNumber);
-        packet.computeChecksums();
-    }
-
-    @Override
-    public void next() {
-        logd(TAG, "Packet (" + packetForClient.getPayloadLength() + " bytes) sent to client " + numbers());
-        if (Log.isVerboseEnabled()) {
-            logv(TAG, Binary.buildPacketString(packetForClient.getRaw()));
+    public void sendPending() {
+        pending = false;
+        if (!closed) {
+            flush();
+            updateInterests();
         }
-        sequenceNumber += packetForClient.getPayloadLength();
-        packetForClient = null;
-        updateInterests();
     }
 }

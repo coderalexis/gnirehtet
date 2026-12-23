@@ -47,6 +47,11 @@ public class Router {
             }
             return;
         }
+        if (isStrayTcpPacket(packet)) {
+            Log.d(TAG, "Rejecting a TCP packet which does not belong to any connection");
+            TCPConnection.reject(client, packet);
+            return;
+        }
         try {
             Connection connection = getConnection(packet.getIpv4Header(), packet.getTransportHeader());
             connection.sendToNetwork(packet);
@@ -94,6 +99,32 @@ public class Router {
             throw new AssertionError("Removed a connection unknown from the router");
         }
         connectionsById.remove(connection.getId());
+    }
+
+    /**
+     * Indicate whether the packet is a TCP packet which neither belongs to a known connection nor opens one (typically a packet received
+     * after its connection has been closed).
+     * <p>
+     * No connection to the network must be opened for such a packet.
+     */
+    private boolean isStrayTcpPacket(IPv4Packet packet) {
+        TransportHeader transportHeader = packet.getTransportHeader();
+        if (!(transportHeader instanceof TCPHeader) || ((TCPHeader) transportHeader).isSyn()) {
+            return false;
+        }
+        return find(ConnectionId.from(packet.getIpv4Header(), transportHeader)) == null;
+    }
+
+    /**
+     * Called periodically, to handle the timeouts of the connections.
+     *
+     * @param now the current time, as returned by {@link System#nanoTime()}
+     */
+    public void tick(long now) {
+        // copy the list: a connection may remove itself while iterating
+        for (Connection connection : new ArrayList<>(connections)) {
+            connection.tick(now);
+        }
     }
 
     public void cleanExpiredConnections() {

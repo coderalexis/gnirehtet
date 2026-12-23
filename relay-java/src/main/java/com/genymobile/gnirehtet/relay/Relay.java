@@ -26,6 +26,8 @@ public class Relay {
     private static final String TAG = Relay.class.getSimpleName();
 
     private static final int CLEANING_INTERVAL = 60 * 1000;
+    // interval between two checks of the retransmission timeouts of the connections
+    private static final int TICK_INTERVAL = 200;
 
     private final int port;
 
@@ -42,16 +44,13 @@ public class Relay {
         Log.i(TAG, "Relay server started");
 
         long nextCleaningDeadline = System.currentTimeMillis() + UDPConnection.IDLE_TIMEOUT;
+        long nextTick = System.currentTimeMillis() + TICK_INTERVAL;
         while (true) {
-            long timeout = Math.max(0, nextCleaningDeadline - System.currentTimeMillis());
+            long now = System.currentTimeMillis();
+            // select(0) would block indefinitely
+            long timeout = Math.max(1, Math.min(nextCleaningDeadline, nextTick) - now);
             selector.select(timeout);
             Set<SelectionKey> selectedKeys = selector.selectedKeys();
-
-            long now = System.currentTimeMillis();
-            if (now >= nextCleaningDeadline || selectedKeys.isEmpty()) {
-                tunnelServer.cleanUp();
-                nextCleaningDeadline = now + CLEANING_INTERVAL;
-            }
 
             for (SelectionKey selectedKey : selectedKeys) {
                 SelectionHandler selectionHandler = (SelectionHandler) selectedKey.attachment();
@@ -59,6 +58,16 @@ public class Relay {
             }
             // by design, we handled everything
             selectedKeys.clear();
+
+            now = System.currentTimeMillis();
+            if (now >= nextTick) {
+                tunnelServer.tick(System.nanoTime());
+                nextTick = now + TICK_INTERVAL;
+            }
+            if (now >= nextCleaningDeadline) {
+                tunnelServer.cleanUp();
+                nextCleaningDeadline = now + CLEANING_INTERVAL;
+            }
         }
     }
 }

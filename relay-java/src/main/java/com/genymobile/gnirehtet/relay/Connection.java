@@ -21,5 +21,14 @@ public interface Connection {
     ConnectionId getId();
     void sendToNetwork(IPv4Packet packet);
     void disconnect();
+
+    /**
+     * Called periodically, to handle the timeouts.
+     *
+     * @param now the current time, as returned by {@link System#nanoTime()}
+     */
+    default void tick(long now) {
+        // nothing to do by default
+    }
     boolean isExpired();
 }

@@ -41,8 +41,12 @@ public abstract class AbstractConnection implements Connection {
         client.getRouter().remove(this);
     }
 
-    protected void consume(PacketSource source) {
-        client.consume(source);
+    protected boolean sendStreamDataToClient(IPv4Packet packet) {
+        return client.sendStreamDataToClient(packet);
+    }
+
+    protected void registerPendingPacketSource(PacketSource source) {
+        client.registerPendingPacketSource(source);
     }
 
     protected boolean sendToClient(IPv4Packet packet) {
