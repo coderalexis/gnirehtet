@@ -148,9 +148,30 @@ The Windows archive contains:
  - `gnirehtet.exe`
  - `gnirehtet-run.cmd`
 
-The MacOS binary is built for Apple Silicon (arm64) only, and it has not been
-tested on a real Mac. There is no binary for Intel Macs: use the _Java_ version
-or [build the Rust version from sources](#build-this-fork).
+##### MacOS
+
+This fork is developed and tested on Windows only: **nothing is tested on
+MacOS**. If something does not work, please report it.
+
+The MacOS binary above is built for Apple Silicon (arm64) by GitHub, and it has
+never been run on a real Mac. Since it is not signed by an identified
+developer, MacOS refuses to open a downloaded copy until its quarantine
+attribute is removed:
+
+    xattr -d com.apple.quarantine gnirehtet
+
+On an Intel Mac, or if this binary does not work, there are two alternatives:
+
+ - use the _Java_ version (it only requires Java 21 or later, for instance
+   `brew install openjdk@21`);
+ - build the Rust version on your Mac (`brew install rust`), then copy
+   `gnirehtet.apk` from one of the archives above next to the binary:
+
+       cd relay-rust
+       cargo build --release
+       # the binary is target/release/gnirehtet
+
+You also need `adb` (`brew install android-platform-tools`).
 
 
 #### Java
