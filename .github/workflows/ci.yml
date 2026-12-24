@@ -5,10 +5,12 @@ on:
     branches:
       - '**'
   pull_request:
-  # macOS is only tested by the weekly and the manual runs (see below)
-  schedule:
-    - cron: '0 6 * * 1'
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also test the Rust relay on macOS (runners are often unavailable)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,15 +23,14 @@ jobs:
   relay-rust:
     name: Rust relay (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # macOS is optional: hosted macOS runners are often unavailable, which must not fail the run
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
         # The relay uses a different polling backend on each OS (epoll, kqueue, Windows AFD).
-        # macOS is not tested on push and pull_request, only by the weekly and the manual runs.
+        # macOS is only tested on demand, by a manual run: hosted macOS runners are often
+        # unavailable, and a job cancelled for this reason marks the whole run as failed.
         os: >-
-          ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          ${{ fromJSON(inputs.macos
           && '["ubuntu-latest", "windows-latest", "macos-latest"]'
           || '["ubuntu-latest", "windows-latest"]') }}
     defaults:
