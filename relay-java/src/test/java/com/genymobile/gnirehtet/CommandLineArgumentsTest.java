@@ -149,4 +149,46 @@ public class CommandLineArgumentsTest {
         Assert.assertEquals("10.0.0.0/8,1.2.3.4", args.getRoutes());
         Assert.assertEquals("8.8.8.8,1.1.1.1", args.getDnsServers());
     }
+
+    private static void assertRejected(int acceptedParameters, String... args) {
+        try {
+            CommandLineArguments.parse(acceptedParameters, args);
+        } catch (IllegalArgumentException e) {
+            return;
+        }
+        Assert.fail("Accepted: " + String.join(" ", args));
+    }
+
+    @Test
+    public void testSerialOption() {
+        int parameters = CommandLineArguments.PARAM_SERIAL | CommandLineArguments.PARAM_PORT;
+        CommandLineArguments args = CommandLineArguments.parse(parameters, "-s", "emulator-5554", "-p", "1234");
+        Assert.assertEquals("emulator-5554", args.getSerial());
+        Assert.assertEquals(1234, args.getPort());
+
+        assertRejected(parameters, "-s");
+        assertRejected(parameters, "-s", "a", "-s", "b");
+        assertRejected(parameters, "a", "-s", "b");
+        assertRejected(parameters, "-s", "a", "b");
+        assertRejected(CommandLineArguments.PARAM_PORT, "-s", "a");
+    }
+
+    @Test
+    public void testUnknownOptionIsNotASerial() {
+        for (String option : new String[] {"--jsn", "-6", "--json", "--yes"}) {
+            assertRejected(CommandLineArguments.PARAM_SERIAL, option);
+        }
+    }
+
+    @Test
+    public void testJsonAndYesOptions() {
+        CommandLineArguments args = CommandLineArguments.parse(CommandLineArguments.PARAM_SERIAL | CommandLineArguments.PARAM_JSON,
+                "--json", "a");
+        Assert.assertTrue(args.isJson());
+        Assert.assertFalse(args.isYes());
+        Assert.assertEquals("a", args.getSerial());
+        Assert.assertTrue(CommandLineArguments.parse(CommandLineArguments.PARAM_YES, "-y").isYes());
+        Assert.assertTrue(CommandLineArguments.parse(CommandLineArguments.PARAM_YES, "--yes").isYes());
+        Assert.assertFalse(CommandLineArguments.parse(CommandLineArguments.PARAM_JSON).isJson());
+    }
 }

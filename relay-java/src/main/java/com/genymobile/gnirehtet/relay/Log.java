@@ -38,6 +38,7 @@ public final class Log {
     }
 
     private static volatile Level threshold = Level.INFO;
+    private static volatile boolean onlyStderr;
 
     private static final DateFormat FORMAT = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS");
     private static final Date DATE = new Date();
@@ -52,6 +53,13 @@ public final class Log {
 
     public static void setThreshold(Level threshold) {
         Log.threshold = threshold;
+    }
+
+    /**
+     * Print all the logs on the standard error, so that they are not mixed with the output of a command intended to be parsed.
+     */
+    public static void useOnlyStderr() {
+        onlyStderr = true;
     }
 
     public static boolean isEnabled(Level level) {
@@ -90,7 +98,7 @@ public final class Log {
 
     private static void l(Level level, PrintStream stream, String tag, String message, Throwable e) {
         if (isEnabled(level)) {
-            stream.println(format(level, tag, message));
+            (onlyStderr ? System.err : stream).println(format(level, tag, message));
             if (e != null) {
                 e.printStackTrace();
             }

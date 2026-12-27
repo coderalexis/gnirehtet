@@ -1,0 +1,57 @@
+Activity Resolver Table:
+  Non-Data Actions:
+      com.genymobile.gnirehtet.STOP:
+        7d81669 com.genymobile.gnirehtet/.GnirehtetActivity filter c0bb8ee
+          Action: "com.genymobile.gnirehtet.START"
+          Action: "com.genymobile.gnirehtet.STOP"
+      com.genymobile.gnirehtet.START:
+        7d81669 com.genymobile.gnirehtet/.GnirehtetActivity filter c0bb8ee
+          Action: "com.genymobile.gnirehtet.START"
+          Action: "com.genymobile.gnirehtet.STOP"
+
+Service Resolver Table:
+  Non-Data Actions:
+      android.net.VpnService:
+        96a718f com.genymobile.gnirehtet/.GnirehtetService filter 4861c1c permission android.permission.BIND_VPN_SERVICE
+          Action: "android.net.VpnService"
+
+Domain verification status:
+
+Key Set Manager:
+  [com.genymobile.gnirehtet]
+      Signing KeySets: 598
+
+Packages:
+  Package [com.genymobile.gnirehtet] (ede9753):
+    userId=10347
+    pkg=Package{413e890 com.genymobile.gnirehtet}
+    codePath=/data/app/~~z_0VVAaz4iOpmnn4lt0s6g==/com.genymobile.gnirehtet-hm3dn_hmGjvGVlSJu3BcWA==
+    resourcePath=/data/app/~~z_0VVAaz4iOpmnn4lt0s6g==/com.genymobile.gnirehtet-hm3dn_hmGjvGVlSJu3BcWA==
+    legacyNativeLibraryDir=/data/app/~~z_0VVAaz4iOpmnn4lt0s6g==/com.genymobile.gnirehtet-hm3dn_hmGjvGVlSJu3BcWA==/lib
+    extractNativeLibs=true
+    primaryCpuAbi=null
+    secondaryCpuAbi=null
+    cpuAbiOverride=null
+    versionCode=15 minSdk=21 targetSdk=35
+    minExtensionVersions=[]
+    versionName=2.7.0
+    usesNonSdkApi=false
+    splits=[base]
+    apkSigningVersion=2
+    flags=[ DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    privateFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION ALLOW_AUDIO_PLAYBACK_CAPTURE PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
+    forceQueryable=false
+    dataDir=/data/user/0/com.genymobile.gnirehtet
+    supportsScreens=[small, medium, large, xlarge, resizeable, anyDensity]
+    timeStamp=2026-12-27 09:54:24
+    lastUpdateTime=2026-12-27 09:54:27
+    packageSource=0
+    signatures=PackageSignatures{b046dfc version:2, signatures:[3f19ed3e], past signatures:[]}
+    installPermissionsFixed=true
+    pkgFlags=[ DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    requested permissions:
+      android.permission.ACCESS_NETWORK_STATE
+      android.permission.FOREGROUND_SERVICE
+      android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED
+      android.permission.INTERNET
+      android.permission.POST_NOTIFICATIONS

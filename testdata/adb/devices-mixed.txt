@@ -1,0 +1,6 @@
+List of devices attached
+R58M00000AB	unauthorized
+emulator-5554	device
+0123456789ABCDEF	no permissions (missing udev rules? user is in the plugdev group); see [http://developer.android.com/tools/device.html]
+adb-R58M00000AB-x1y2z3 (2)._adb-tls-connect._tcp	offline
+

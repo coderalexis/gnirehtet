@@ -1,0 +1,46 @@
+Activity Resolver Table:
+  Non-Data Actions:
+      com.genymobile.gnirehtet.STOP:
+        9050138 com.genymobile.gnirehtet/.GnirehtetActivity filter 6d0c511
+          Action: "com.genymobile.gnirehtet.STOP"
+          Action: "com.genymobile.gnirehtet.START"
+      com.genymobile.gnirehtet.START:
+        9050138 com.genymobile.gnirehtet/.GnirehtetActivity filter 6d0c511
+          Action: "com.genymobile.gnirehtet.STOP"
+          Action: "com.genymobile.gnirehtet.START"
+
+Service Resolver Table:
+  Non-Data Actions:
+      android.net.VpnService:
+        f154676 com.genymobile.gnirehtet/.GnirehtetService filter ccb2477 permission android.permission.BIND_VPN_SERVICE
+          Action: "android.net.VpnService"
+
+Domain verification status:
+
+Key Set Manager:
+  [com.genymobile.gnirehtet]
+      Signing KeySets: 65
+
+Packages:
+  Package [com.genymobile.gnirehtet] (cf3fe98):
+    appId=10251
+    pkg=Package{6b1d906 com.genymobile.gnirehtet}
+    codePath=/data/app/~~YgVaqtXYGimpV8CiawZU7Q==/com.genymobile.gnirehtet-wR4O-xUAn28rS37lL9sMvg==
+    resourcePath=/data/app/~~YgVaqtXYGimpV8CiawZU7Q==/com.genymobile.gnirehtet-wR4O-xUAn28rS37lL9sMvg==
+    legacyNativeLibraryDir=/data/app/~~YgVaqtXYGimpV8CiawZU7Q==/com.genymobile.gnirehtet-wR4O-xUAn28rS37lL9sMvg==/lib
+    extractNativeLibs=true
+    primaryCpuAbi=null
+    secondaryCpuAbi=null
+    cpuAbiOverride=null
+    versionCode=15 minSdk=21 targetSdk=35
+    minExtensionVersions=[]
+    versionName=2.7.0
+    hiddenApiEnforcementPolicy=2
+    usesNonSdkApi=false
+    splits=[base]
+    apkSigningVersion=2
+    flags=[ DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    privateFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION ALLOW_AUDIO_PLAYBACK_CAPTURE PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
+    forceQueryable=false
+    scannedAsStoppedSystemApp=false
+    supportsScreens=[small, medium, large, xlarge, resizeable, anyDensity]

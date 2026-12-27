@@ -20,6 +20,7 @@ extern crate ctrlc;
 extern crate log;
 extern crate relaylib;
 
+mod adb;
 mod adb_monitor;
 mod cli_args;
 mod execution_error;
@@ -28,27 +29,27 @@ mod logger;
 mod routes;
 mod status;
 mod system_dns;
+#[cfg(test)]
+mod test_utils;
 
 use crate::adb_monitor::AdbMonitor;
 use crate::cli_args::CommandLineArguments;
 use crate::execution_error::{Cmd, CommandExecutionError, ProcessIoError, ProcessStatusError};
+use crate::status::Device;
 use std::env;
-use std::net::{IpAddr, Ipv4Addr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::process::{self, exit};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TAG: &str = "Main";
 const REQUIRED_APK_VERSION_CODE: &str = "15";
 
-#[inline]
-fn get_adb_path() -> String {
-    if let Some(env_adb) = std::env::var_os("ADB") {
-        env_adb.into_string().expect("invalid ADB value")
-    } else {
-        "adb".to_string()
-    }
-}
+// exit codes (same values as the Java version)
+const EXIT_UNKNOWN_COMMAND: i32 = 1;
+const EXIT_INVALID_ARGUMENTS: i32 = 2;
+const EXIT_EXECUTION_ERROR: i32 = 3;
 
 #[inline]
 fn get_apk_path() -> String {
@@ -407,6 +408,15 @@ fn cmd_reinstall(serial: Option<&str>) -> Result<(), CommandExecutionError> {
 }
 
 fn cmd_run(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandExecutionError> {
+    check_port_available(options.port)?;
+
+    // another device may be connected later: always use the same one until the end
+    let serial = match serial {
+        Some(serial) => Some(serial.to_string()),
+        None => get_default_serial(),
+    };
+    let serial = serial.as_deref();
+
     // start in parallel so that the relay server is ready when the client connects
     async_start(serial, options);
     async_keep_tunnel(serial, options.port);
@@ -428,6 +438,8 @@ fn cmd_run(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandEx
 }
 
 fn cmd_autorun(options: &StartOptions) -> Result<(), CommandExecutionError> {
+    check_port_available(options.port)?;
+
     {
         let options = options.clone();
         thread::spawn(move || {
@@ -513,9 +525,62 @@ fn select_dns_servers(options: &StartOptions, routes: Option<&str>) -> Option<St
 fn cmd_autostart(options: &StartOptions) -> Result<(), CommandExecutionError> {
     let options = options.clone();
     let mut adb_monitor = AdbMonitor::new(Box::new(move |serial: &str| {
-        async_start(Some(serial), &options)
+        let serial = serial.to_string();
+        let options = options.clone();
+        thread::spawn(move || {
+            let result =
+                wait_until_booted(&serial).and_then(|_| cmd_start(Some(&serial), &options));
+            if let Err(err) = result {
+                error!(target: TAG, "Cannot start client on device {}: {}", serial, err);
+            }
+        });
     }));
     adb_monitor.monitor();
+    Ok(())
+}
+
+/// Wait until Android has started: a device is available via adb several seconds before the
+/// application can be installed or started.
+fn wait_until_booted(serial: &str) -> Result<(), CommandExecutionError> {
+    const TIMEOUT: Duration = Duration::from_secs(180);
+    const INTERVAL: Duration = Duration::from_secs(1);
+
+    let deadline = Instant::now() + TIMEOUT;
+    let mut waiting = false;
+    // if the device is disconnected, then this is an error: it will be detected again
+    while adb_output(Some(serial), vec!["shell", "getprop", "sys.boot_completed"])?.trim() != "1" {
+        if !waiting {
+            info!(target: TAG, "Device {} is starting, waiting...", serial);
+            waiting = true;
+        }
+        if Instant::now() > deadline {
+            warn!(target: TAG, "Device {} is still starting, trying anyway", serial);
+            break;
+        }
+        thread::sleep(INTERVAL);
+    }
+    Ok(())
+}
+
+/// Return the serial of the device used by adb by default (`None` if there is not exactly one).
+fn get_default_serial() -> Option<String> {
+    let output = adb_output(None, vec!["get-serialno"]).ok()?;
+    let serial = output.trim();
+    if serial.is_empty() || serial == "unknown" {
+        return None;
+    }
+    Some(serial.to_string())
+}
+
+/// Fail before changing anything on the device if the relay server cannot be started.
+fn check_port_available(port: u16) -> Result<(), CommandExecutionError> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|err| {
+        let message = format!(
+            "cannot listen on port {} (is another relay server already started?): {}",
+            port, err
+        );
+        io::Error::new(err.kind(), message)
+    })?;
     Ok(())
 }
 
@@ -579,18 +644,22 @@ fn join_addresses(addresses: &[IpAddr]) -> String {
 ///
 /// The tunnel is lost when the device is unplugged. The client keeps trying to connect to the
 /// relay server, so restoring the tunnel is sufficient to get the connection back.
+///
+/// If `serial` is `None`, then the device is selected by adb, which fails if there are several ones:
+/// the tunnel of another device must never be changed.
 fn async_keep_tunnel(serial: Option<&str>, port: u16) {
     let expected_serial = serial.map(String::from);
     thread::spawn(move || {
         let mut adb_monitor = AdbMonitor::new(Box::new(move |serial: &str| {
-            if let Some(ref expected_serial) = expected_serial {
-                if expected_serial != serial {
-                    // not the device we are reverse tethering
-                    return;
-                }
+            if expected_serial
+                .as_ref()
+                .is_some_and(|expected| expected != serial)
+            {
+                // not the device we are reverse tethering
+                return;
             }
             debug!(target: TAG, "Device {} detected, setting up the tunnel", serial);
-            if let Err(err) = cmd_tunnel(Some(serial), port) {
+            if let Err(err) = cmd_tunnel(expected_serial.as_deref(), port) {
                 warn!(target: TAG, "Cannot set up the tunnel: {}", err);
             }
         }));
@@ -705,21 +774,7 @@ fn cmd_status(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
     }
 
     // DNS servers
-    let servers: Vec<IpAddr> = match dns_servers {
-        Some(dns_servers) => dns_servers
-            .split(',')
-            .filter_map(|server| server.trim().parse().ok())
-            .collect(),
-        None => {
-            // the IPv6 servers are usable by the device only if they are reachable from this computer
-            let detected = system_dns::servers(|_| ipv6::check_connectivity().is_ok());
-            if detected.is_empty() {
-                vec![Ipv4Addr::new(8, 8, 8, 8).into()]
-            } else {
-                detected
-            }
-        }
-    };
+    let (servers, _) = get_dns_servers(dns_servers);
     for server in servers {
         let answers = status::dns_server_answers(server).unwrap_or(false);
         print_status(
@@ -743,6 +798,61 @@ fn cmd_status(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
             "[INFO] This computer has no IPv6 connectivity, so -6 cannot be used ({})",
             err
         ),
+    }
+
+    // Nothing more is printed for a single device which is available
+    if let Err(err) = adb::find() {
+        println!("[INFO] {}", err);
+    } else if let Ok(output) = adb_output(None, vec!["devices"]) {
+        print!(
+            "{}",
+            describe_devices(&status::parse_devices(&output), serial)
+        );
+    }
+}
+
+/// Describe the devices which are not usable, and indicate if there are several ones.
+fn describe_devices(devices: &[Device], serial: Option<&str>) -> String {
+    let mut text = String::new();
+    for device in devices {
+        if serial.is_some_and(|serial| serial != device.serial) {
+            continue;
+        }
+        let hint = match device.state.as_str() {
+            status::DEVICE_READY => continue,
+            "unauthorized" => " (accept the USB debugging request on the device)",
+            "offline" => " (unplug it and plug it back)",
+            _ => "",
+        };
+        text.push_str(&format!(
+            "[INFO] The state of the device {} is '{}'{}\n",
+            device.serial, device.state, hint
+        ));
+    }
+    if serial.is_none() && devices.len() > 1 {
+        text.push_str(&format!(
+            "[INFO] {} devices are connected via adb: pass a serial\n",
+            devices.len()
+        ));
+    }
+    text
+}
+
+/// Return the DNS servers to check and the identifier of their source, used by `status --json`.
+fn get_dns_servers(dns_servers: Option<&str>) -> (Vec<IpAddr>, &'static str) {
+    if let Some(dns_servers) = dns_servers {
+        let servers = dns_servers
+            .split(',')
+            .filter_map(|server| server.trim().parse().ok())
+            .collect();
+        return (servers, "option");
+    }
+    // the IPv6 servers are usable by the device only if they are reachable from this computer
+    let detected = system_dns::servers(|_| ipv6::check_connectivity().is_ok());
+    if detected.is_empty() {
+        (vec![Ipv4Addr::new(8, 8, 8, 8).into()], "default")
+    } else {
+        (detected, "detected")
     }
 }
 
@@ -779,7 +889,7 @@ fn exec_adb<S: Into<String>>(
     args: Vec<S>,
 ) -> Result<(), CommandExecutionError> {
     let adb_args = create_adb_args(serial, args);
-    let adb = get_adb_path();
+    let adb = adb::find()?.path.display().to_string();
     debug!(target: TAG, "Execute: {:?} {:?}", adb, adb_args);
     match process::Command::new(&adb).args(&adb_args[..]).status() {
         Ok(exit_status) => {
@@ -813,7 +923,7 @@ fn adb_output<S: Into<String>>(
     args: Vec<S>,
 ) -> Result<String, CommandExecutionError> {
     let args = create_adb_args(serial, args);
-    let adb = get_adb_path();
+    let adb = adb::find()?.path.display().to_string();
     debug!(target: TAG, "Execute: {:?} {:?}", adb, args);
     match process::Command::new(&adb).args(&args[..]).output() {
         Ok(output) => {
@@ -856,7 +966,7 @@ fn append_command_usage(msg: &mut String, command: &dyn Command) {
     msg.push_str(command.command());
     let accepted_parameters = command.accepted_parameters();
     if (accepted_parameters & cli_args::PARAM_SERIAL) != 0 {
-        msg.push_str(" [serial]");
+        msg.push_str(" [[-s] SERIAL]");
     }
     if (accepted_parameters & cli_args::PARAM_DNS_SERVERS) != 0 {
         msg.push_str(" [-d DNS[,DNS2,...]]");
@@ -910,13 +1020,13 @@ fn main() {
                     Ok(arguments) => {
                         if let Err(err) = command.execute(&arguments) {
                             error!(target: TAG, "Execution error: {}", err);
-                            exit(3);
+                            exit(EXIT_EXECUTION_ERROR);
                         }
                     }
                     Err(err) => {
                         error!(target: TAG, "{}", err);
                         print_command_usage(command);
-                        exit(2);
+                        exit(EXIT_INVALID_ARGUMENTS);
                     }
                 }
             }
@@ -931,10 +1041,43 @@ fn main() {
                     error!(target: TAG, "Unknown command: {}", command_name);
                     print_usage();
                 }
-                exit(1);
+                exit(EXIT_UNKNOWN_COMMAND);
             }
         }
     } else {
         print_usage();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devices_description() {
+        let devices = status::parse_devices(status::testdata!("adb/devices-mixed.txt"));
+        let all = describe_devices(&devices, None);
+        let expected =
+            "[INFO] The state of the device R58M00000AB is 'unauthorized' (accept the USB \
+                        debugging request on the device)\n";
+        assert!(all.starts_with(expected));
+        assert!(!all.contains("emulator-5554"));
+        assert!(all.contains("4 devices are connected"));
+        assert_eq!(expected, describe_devices(&devices, Some("R58M00000AB")));
+
+        // the output must not change if everything is fine
+        assert_eq!("", describe_devices(&devices, Some("emulator-5554")));
+        assert_eq!("", describe_devices(&devices[1..2], None));
+        assert_eq!("", describe_devices(&[], None));
+    }
+
+    #[test]
+    fn port_not_available() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let err = check_port_available(port).unwrap_err().to_string();
+        assert!(err.contains(&format!("cannot listen on port {}", port)));
+        drop(listener);
+        assert!(check_port_available(port).is_ok());
     }
 }

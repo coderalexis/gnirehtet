@@ -21,6 +21,8 @@ import com.genymobile.gnirehtet.relay.CommandExecutionException;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.net.Inet4Address;
+import java.net.ServerSocket;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -97,5 +99,42 @@ public class MainTest {
         } catch (CommandExecutionException e) {
             Assert.assertEquals(3, e.getExitCode());
         }
+    }
+
+    // An error during the execution of a valid command
+    @Test(timeout = 60000)
+    public void testExitCodeOnExecutionError() throws Exception {
+        ProcessBuilder processBuilder = new ProcessBuilder(createJavaCommand(Main.class, "stop", "-s", "serial"));
+        processBuilder.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectErrorStream(false);
+        processBuilder.environment().put("ADB", "gnirehtet-missing-adb");
+        Process process = processBuilder.start();
+        String error = SystemDns.readAll(process.getErrorStream());
+        Assert.assertEquals(3, process.waitFor());
+        Assert.assertTrue(error, error.contains("Execution error: adb not found: the environment variable ADB is set to"));
+
+        try (ServerSocket socket = new ServerSocket(0, 1, Inet4Address.getLoopbackAddress())) {
+            String port = String.valueOf(socket.getLocalPort());
+            assertExitCode(3, "relay", "-p", port);
+            // nothing is executed on the devices in that case
+            assertExitCode(3, "run", "-p", port, "-s", "serial");
+            assertExitCode(3, "autorun", "-p", port);
+        }
+    }
+
+    @Test
+    public void testDescribeDevices() {
+        List<Status.Device> devices = Status.parseDevices(TestData.read("adb/devices-mixed.txt"));
+        String all = Main.describeDevices(devices, null);
+        String expected = "[INFO] The state of the device R58M00000AB is 'unauthorized' (accept the USB debugging request on the device)"
+                + System.lineSeparator();
+        Assert.assertTrue(all, all.startsWith(expected));
+        Assert.assertFalse(all, all.contains("emulator-5554"));
+        Assert.assertTrue(all, all.contains("4 devices are connected"));
+        Assert.assertEquals(expected, Main.describeDevices(devices, "R58M00000AB"));
+
+        // the output must not change if everything is fine
+        Assert.assertEquals("", Main.describeDevices(devices, "emulator-5554"));
+        Assert.assertEquals("", Main.describeDevices(devices.subList(1, 2), null));
+        Assert.assertEquals("", Main.describeDevices(new ArrayList<>(), null));
     }
 }

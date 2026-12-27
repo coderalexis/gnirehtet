@@ -19,8 +19,14 @@ package com.genymobile.gnirehtet;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 public class AdbMonitorTest {
 
@@ -110,5 +116,104 @@ public class AdbMonitorTest {
         Assert.assertEquals("0123456789ABCDEF", pSerials[0]);
         Assert.assertEquals("FEDCBA9876543210", pSerials[1]);
         Assert.assertEquals("FEDCBA9876543210", pSerials[2]);
+    }
+
+    @Test
+    @SuppressWarnings("checkstyle:MagicNumber")
+    public void testSplitPackets() {
+        // several devices, more than what the initial buffer (1024 bytes) could contain
+        StringBuilder devices = new StringBuilder();
+        for (int i = 0; i < 100; ++i) {
+            devices.append(String.format("emulator-%04d\tdevice\n", i));
+        }
+        ByteBuffer buffer = toByteBuffer(String.format("%04x", devices.length()) + devices + "0004abc");
+        Assert.assertEquals(devices.toString(), AdbMonitor.readPacket(buffer));
+        // the last one is not complete: the previous one must not be read again
+        Assert.assertNull(AdbMonitor.readPacket(buffer));
+        Assert.assertEquals("0004abc".length(), buffer.remaining());
+    }
+
+    /**
+     * State of the monitor after the end of a connection.
+     */
+    private record Result(String error, int failures, List<String> serials) {
+    }
+
+    /**
+     * Execute a fake adb daemon, which sends one of the responses to each client then closes the connection.
+     */
+    private static List<Result> trackDevicesOnFakeDaemon(String... responses) throws Exception {
+        List<Result> results = new ArrayList<>();
+        try (ServerSocket server = new ServerSocket(0, 1, Inet4Address.getLoopbackAddress())) {
+            Thread thread = new Thread(() -> {
+                try {
+                    for (String response : responses) {
+                        try (Socket socket = server.accept()) {
+                            socket.getInputStream().readNBytes("0012host:track-devices".length());
+                            socket.getOutputStream().write(response.getBytes(StandardCharsets.US_ASCII));
+                        }
+                    }
+                } catch (IOException e) {
+                    // the test will fail
+                    e.printStackTrace();
+                }
+            });
+            thread.start();
+
+            List<String> serials = new ArrayList<>();
+            AdbMonitor monitor = new AdbMonitor(serials::add, server.getLocalPort());
+            for (int i = 0; i < responses.length; ++i) {
+                String error = monitor.trackDevices().toString();
+                results.add(new Result(error, monitor.getFailures(), new ArrayList<>(serials)));
+                serials.clear();
+            }
+            thread.join();
+        }
+        return results;
+    }
+
+    @Test(timeout = 10000)
+    public void testConnectionClosedBeforeOkay() throws Exception {
+        List<Result> results = trackDevicesOnFakeDaemon("", "OK", "OKAY", "");
+        for (int i = 0; i < results.size(); ++i) {
+            Result result = results.get(i);
+            Assert.assertTrue(result.error(), result.error().contains("EOFException"));
+            // it is used to compute the delay before the next attempt
+            Assert.assertEquals(i + 1, result.failures());
+            Assert.assertTrue(result.serials().isEmpty());
+        }
+    }
+
+    @Test(timeout = 10000)
+    public void testRequestRefused() throws Exception {
+        List<Result> results = trackDevicesOnFakeDaemon("FAIL0007unknown", "garbage");
+        Assert.assertTrue(results.get(0).error(), results.get(0).error().endsWith("devices: unknown"));
+        Assert.assertTrue(results.get(1).error(), results.get(1).error().contains("Unexpected response"));
+        Assert.assertEquals(2, results.get(1).failures());
+    }
+
+    @Test(timeout = 10000)
+    public void testDaemonRestarted() throws Exception {
+        // the last packet of each connection is truncated: it must not be read by the next one
+        List<Result> results = trackDevicesOnFakeDaemon(
+                "OKAY0009A\tdevice\n0012A\tdevice\nB\tdev",
+                "",
+                "OKAY0012A\tdevice\nB\tdevice\n00",
+                "OKAYzzzz",
+                "OKAY0009A\tdevice\n");
+        // The tunnels are lost when the daemon is restarted, so the devices which are still connected are new ones for each connection
+        List<String> serials = results.stream().map((result) -> String.join(",", result.serials())).toList();
+        Assert.assertEquals(List.of("A", "", "A,B", "", "A"), serials);
+        // reset once the daemon works
+        Assert.assertEquals(List.of(1, 2, 1, 2, 1), results.stream().map(Result::failures).toList());
+    }
+
+    @Test
+    @SuppressWarnings("checkstyle:MagicNumber")
+    public void testRetryDelay() {
+        Assert.assertEquals(1000, AdbMonitor.computeRetryDelay(1000, 1));
+        Assert.assertEquals(2000, AdbMonitor.computeRetryDelay(1000, 2));
+        Assert.assertEquals(30000, AdbMonitor.computeRetryDelay(1000, 100));
+        Assert.assertEquals(30000, AdbMonitor.computeRetryDelay(5000, 100));
     }
 }

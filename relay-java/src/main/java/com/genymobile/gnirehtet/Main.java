@@ -22,10 +22,13 @@ import com.genymobile.gnirehtet.relay.Relay;
 
 import java.io.IOException;
 import java.net.Inet4Address;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 public final class Main {
     private static final String TAG = "Gnirehtet";
@@ -35,14 +38,13 @@ public final class Main {
     // exit codes (same values as the Rust version)
     private static final int EXIT_UNKNOWN_COMMAND = 1;
     private static final int EXIT_INVALID_ARGUMENTS = 2;
+    private static final int EXIT_EXECUTION_ERROR = 3;
+
+    private static final int BOOT_TIMEOUT_MS = 180000;
+    private static final int BOOT_POLL_INTERVAL_MS = 1000;
 
     private Main() {
         // not instantiable
-    }
-
-    static String getAdbPath() {
-        String adb = System.getenv("ADB");
-        return adb != null ? adb : "adb";
     }
 
     private static String getApkPath() {
@@ -248,7 +250,13 @@ public final class Main {
         cmdInstall(serial);
     }
 
-    private static void cmdRun(String serial, String dnsServers, String routes, int port) throws IOException {
+    private static void cmdRun(String requestedSerial, String dnsServers, String routes, int port) throws IOException {
+        // before registering the shutdown hook, which stops the client
+        checkPortAvailable(port);
+
+        // another device may be connected later: always use the same one until the end
+        String serial = requestedSerial != null ? requestedSerial : getDefaultSerial();
+
         // start in parallel so that the relay server is ready when the client connects
         asyncStart(serial, dnsServers, routes, port);
         asyncKeepTunnel(serial, port);
@@ -266,6 +274,8 @@ public final class Main {
     }
 
     private static void cmdAutorun(final String dnsServers, final String routes, int port) throws IOException {
+        checkPortAvailable(port);
+
         new Thread(() -> {
             try {
                 cmdAutostart(dnsServers, routes, port);
@@ -307,9 +317,51 @@ public final class Main {
 
     private static void cmdAutostart(final String dnsServers, final String routes, int port) {
         AdbMonitor adbMonitor = new AdbMonitor((serial) -> {
-            asyncStart(serial, dnsServers, routes, port);
+            new Thread(() -> {
+                try {
+                    waitUntilBooted(serial);
+                    cmdStart(serial, dnsServers, routes, port);
+                } catch (Exception e) {
+                    Log.e(TAG, "Cannot start client on device " + serial + ": " + e.getMessage());
+                }
+            }).start();
         });
         adbMonitor.monitor();
+    }
+
+    /**
+     * Wait until Android has started: a device is available via adb several seconds before the application can be installed or started.
+     */
+    private static void waitUntilBooted(String serial) throws InterruptedException, IOException, CommandExecutionException {
+        long start = System.nanoTime();
+        boolean waiting = false;
+        // if the device is disconnected, then this is an error: it will be detected again
+        while (!"1".equals(execOutput(createAdbCommand(serial, "shell", "getprop", "sys.boot_completed")).trim())) {
+            if (!waiting) {
+                Log.i(TAG, "Device " + serial + " is starting, waiting...");
+                waiting = true;
+            }
+            if (System.nanoTime() - start > TimeUnit.MILLISECONDS.toNanos(BOOT_TIMEOUT_MS)) {
+                Log.w(TAG, "Device " + serial + " is still starting, trying anyway");
+                break;
+            }
+            Thread.sleep(BOOT_POLL_INTERVAL_MS);
+        }
+    }
+
+    // Return the serial of the device used by adb by default (null if there is not exactly one).
+    private static String getDefaultSerial() {
+        String output = adbOutput(null, "get-serialno").trim();
+        return output.isEmpty() || "unknown".equals(output) ? null : output;
+    }
+
+    // Fail before changing anything on the device if the relay server cannot be started.
+    static void checkPortAvailable(int port) throws IOException {
+        try (ServerSocket socket = new ServerSocket()) {
+            socket.bind(new InetSocketAddress(Inet4Address.getLoopbackAddress(), port));
+        } catch (IOException e) {
+            throw new IOException("cannot listen on port " + port + " (is another relay server already started?): " + e.getMessage(), e);
+        }
     }
 
     private static void cmdStop(String serial) throws InterruptedException, IOException, CommandExecutionException {
@@ -345,6 +397,9 @@ public final class Main {
      * <p>
      * The tunnel is lost when the device is unplugged. The client keeps trying to connect to the relay server, so restoring the tunnel is
      * sufficient to get the connection back.
+     * <p>
+     * If the expected serial is {@code null}, then the device is selected by adb, which fails if there are several ones: the tunnel of
+     * another device must never be changed.
      */
     private static void asyncKeepTunnel(String expectedSerial, int port) {
         Thread thread = new Thread(() -> {
@@ -355,7 +410,7 @@ public final class Main {
                 }
                 Log.d(TAG, "Device " + serial + " detected, setting up the tunnel");
                 try {
-                    cmdTunnel(serial, port);
+                    cmdTunnel(expectedSerial, port);
                 } catch (Exception e) {
                     Log.w(TAG, "Cannot set up the tunnel: " + e.getMessage());
                 }
@@ -421,27 +476,62 @@ public final class Main {
         }
 
         // DNS servers
-        List<Inet4Address> servers = new ArrayList<>();
-        if (dnsServers != null) {
-            for (String dnsServer : dnsServers.split(",")) {
-                Inet4Address server = SystemDns.parseIpv4(dnsServer.trim());
-                if (server != null) {
-                    servers.add(server);
-                }
-            }
-        } else {
-            servers.addAll(SystemDns.getServers());
-            if (servers.isEmpty()) {
-                servers.add(SystemDns.parseIpv4("8.8.8.8"));
-            }
-        }
-        for (Inet4Address server : servers) {
+        for (Inet4Address server : selectDnsServers(dnsServers, SystemDns.getServers())) {
             boolean answers = Status.dnsServerAnswers(server);
             String address = server.getHostAddress();
             printStatus(answers, answers ? "The DNS server " + address + " answers from this computer"
                             : "The DNS server " + address + " does not answer from this computer",
                     "it may be blocked on this network: pass reachable DNS servers with -d");
         }
+
+        // nothing more is printed for a single device which is available
+        try {
+            AdbFinder.getAdb();
+            System.out.print(describeDevices(Status.parseDevices(adbOutput(null, "devices")), serial));
+        } catch (AdbFinder.AdbNotFoundException e) {
+            System.out.println("[INFO] " + e.getMessage());
+        }
+    }
+
+    // Describe the devices which are not usable, and indicate if there are several ones.
+    static String describeDevices(List<Status.Device> devices, String serial) {
+        StringBuilder builder = new StringBuilder();
+        for (Status.Device device : devices) {
+            if (Status.DEVICE_READY.equals(device.state()) || serial != null && !serial.equals(device.serial())) {
+                continue;
+            }
+            builder.append("[INFO] The state of the device ").append(device.serial()).append(" is '").append(device.state()).append('\'');
+            if ("unauthorized".equals(device.state())) {
+                builder.append(" (accept the USB debugging request on the device)");
+            } else if ("offline".equals(device.state())) {
+                builder.append(" (unplug it and plug it back)");
+            }
+            builder.append(NL);
+        }
+        if (serial == null && devices.size() > 1) {
+            builder.append("[INFO] ").append(devices.size())
+                    .append(" devices are connected via adb: pass a serial").append(NL);
+        }
+        return builder.toString();
+    }
+
+    // Return the DNS servers to check: the requested ones, or the detected ones.
+    private static List<Inet4Address> selectDnsServers(String requested, List<Inet4Address> detected) {
+        List<Inet4Address> servers = new ArrayList<>();
+        if (requested != null) {
+            for (String dnsServer : requested.split(",")) {
+                Inet4Address server = SystemDns.parseIpv4(dnsServer.trim());
+                if (server != null) {
+                    servers.add(server);
+                }
+            }
+        } else {
+            servers.addAll(detected);
+            if (servers.isEmpty()) {
+                servers.add(SystemDns.parseIpv4("8.8.8.8"));
+            }
+        }
+        return servers;
     }
 
     // Execute adb and return what it printed on its standard output (or an empty string on error).
@@ -486,7 +576,7 @@ public final class Main {
             try {
                 cmdStart(serial, dnsServers, routes, port);
             } catch (Exception e) {
-                Log.e(TAG, "Cannot start client", e);
+                Log.e(TAG, "Cannot start client: " + e.getMessage());
             }
         }).start();
     }
@@ -495,9 +585,9 @@ public final class Main {
         execSync(createAdbCommand(serial, adbArgs));
     }
 
-    private static List<String> createAdbCommand(String serial, String... adbArgs) {
+    private static List<String> createAdbCommand(String serial, String... adbArgs) throws AdbFinder.AdbNotFoundException {
         List<String> command = new ArrayList<>();
-        command.add(getAdbPath());
+        command.add(AdbFinder.getAdb().path().toString());
         if (serial != null) {
             command.add("-s");
             command.add(serial);
@@ -555,7 +645,7 @@ public final class Main {
     private static void appendCommandUsage(StringBuilder builder, Command command) {
         builder.append("  gnirehtet ").append(command.command);
         if ((command.acceptedParameters & CommandLineArguments.PARAM_SERIAL) != 0) {
-            builder.append(" [serial]");
+            builder.append(" [[-s] SERIAL]");
         }
         if ((command.acceptedParameters & CommandLineArguments.PARAM_DNS_SERVER) != 0) {
             builder.append(" [-d DNS[,DNS2,...]]");
@@ -625,7 +715,12 @@ public final class Main {
                     return EXIT_INVALID_ARGUMENTS;
                 }
 
-                command.execute(arguments);
+                try {
+                    command.execute(arguments);
+                } catch (IOException | CommandExecutionException | InterruptedException e) {
+                    Log.e(TAG, "Execution error: " + e.getMessage());
+                    return EXIT_EXECUTION_ERROR;
+                }
                 return 0;
             }
         }

@@ -17,9 +17,11 @@
 use chrono::prelude::Local;
 use log::*;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 static LOGGER: SimpleLogger = SimpleLogger;
 const DEFAULT_LEVEL: LevelFilter = LevelFilter::Info;
+static ONLY_STDERR: AtomicBool = AtomicBool::new(false);
 
 pub struct SimpleLogger;
 
@@ -39,7 +41,7 @@ impl Log for SimpleLogger {
                 record.target(),
                 record.args()
             );
-            if record.level() == Level::Error {
+            if record.level() == Level::Error || ONLY_STDERR.load(Ordering::Relaxed) {
                 eprintln!("{}", msg);
             } else {
                 println!("{}", msg);
@@ -56,6 +58,12 @@ impl Log for SimpleLogger {
 pub fn init() -> Result<(), SetLoggerError> {
     set_max_level(DEFAULT_LEVEL);
     set_logger(&LOGGER)
+}
+
+/// Print all the logs on the standard error, so that they are not mixed with the output of a command
+/// intended to be parsed.
+pub fn use_only_stderr() {
+    ONLY_STDERR.store(true, Ordering::Relaxed);
 }
 
 /// Change the log level (for all the threads).

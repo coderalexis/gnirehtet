@@ -5,3 +5,9 @@ scripts/e2e-test text eol=lf
 relay-java/scripts/gnirehtet text eol=lf
 *.sh text eol=lf
 *.py text eol=lf
+
+# Outputs of adb used by the tests: the line endings matter
+testdata/adb/** -text
+testdata/status/** text eol=lf
+testdata/*.zip binary
+scripts/e2e-multi-device text eol=lf

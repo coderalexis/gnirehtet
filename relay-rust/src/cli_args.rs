@@ -22,12 +22,15 @@ pub const PARAM_DNS_SERVERS: u8 = 1 << 1;
 pub const PARAM_ROUTES: u8 = 1 << 2;
 pub const PARAM_PORT: u8 = 1 << 3;
 pub const PARAM_IPV6: u8 = 1 << 4;
+pub const PARAM_JSON: u8 = 1 << 5;
+pub const PARAM_YES: u8 = 1 << 6;
 
 pub const DEFAULT_PORT: u16 = 31416;
 const ERROR_DUPLICATE_DNS: &str = "Duplicate option: -d";
 const ERROR_DUPLICATE_ROUTES: &str = "Duplicate option: -r";
 const ERROR_DUPLICATE_PORT: &str = "Duplicate option: -p";
 const ERROR_DUPLICATE_IPV6: &str = "Duplicate option: -6";
+const ERROR_DUPLICATE_SERIAL: &str = "Duplicate option: -s";
 
 pub struct CommandLineArguments {
     serial: Option<String>,
@@ -35,6 +38,8 @@ pub struct CommandLineArguments {
     routes: Option<String>,
     port: u16,
     ipv6: bool,
+    json: bool,
+    yes: bool,
 }
 
 impl CommandLineArguments {
@@ -45,6 +50,8 @@ impl CommandLineArguments {
         let mut routes = None;
         let mut port = 0;
         let mut ipv6 = false;
+        let mut json = false;
+        let mut yes = false;
 
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
@@ -98,6 +105,26 @@ impl CommandLineArguments {
                     return Err(String::from(ERROR_DUPLICATE_IPV6));
                 }
                 ipv6 = true;
+            } else if (accepted_parameters & PARAM_JSON) != 0 && "--json" == arg {
+                json = true;
+            } else if (accepted_parameters & PARAM_YES) != 0 && ("-y" == arg || "--yes" == arg) {
+                yes = true;
+            } else if (accepted_parameters & PARAM_SERIAL) != 0 && "-s" == arg {
+                // same as passing the serial without "-s", but with the same syntax as adb
+                if serial.is_some() {
+                    return Err(String::from(ERROR_DUPLICATE_SERIAL));
+                }
+                match iter.next() {
+                    Some(value) => {
+                        serial = Some(value.into());
+                    }
+                    _ => {
+                        return Err(String::from("Missing parameter for -s"));
+                    }
+                }
+            } else if arg.starts_with('-') {
+                // do not consider it as a serial
+                return Err(format!("Unexpected option: \"{}\"", arg));
             } else if (accepted_parameters & PARAM_SERIAL) != 0 && serial.is_none() {
                 serial = Some(arg);
             } else {
@@ -113,6 +140,8 @@ impl CommandLineArguments {
             routes,
             port,
             ipv6,
+            json,
+            yes,
         })
     }
 
@@ -134,6 +163,14 @@ impl CommandLineArguments {
 
     pub fn ipv6(&self) -> bool {
         self.ipv6
+    }
+
+    pub fn json(&self) -> bool {
+        self.json
+    }
+
+    pub fn yes(&self) -> bool {
+        self.yes
     }
 }
 
@@ -297,5 +334,44 @@ mod tests {
         for routes in ["fd00::/129", "::ffff:10.0.0.1/128"] {
             assert!(CommandLineArguments::parse(ACCEPT_ALL, vec!["-r", routes]).is_err());
         }
+    }
+
+    #[test]
+    fn serial_option() {
+        let parse = |args: Vec<&str>| CommandLineArguments::parse(PARAM_SERIAL | PARAM_PORT, args);
+        let args = parse(vec!["-s", "emulator-5554", "-p", "1234"]).unwrap();
+        assert_eq!(Some("emulator-5554"), args.serial());
+        assert_eq!(1234, args.port());
+
+        assert!(parse(vec!["-s"]).is_err());
+        assert!(parse(vec!["-s", "a", "-s", "b"]).is_err());
+        assert!(parse(vec!["a", "-s", "b"]).is_err());
+        assert!(parse(vec!["-s", "a", "b"]).is_err());
+        assert!(CommandLineArguments::parse(PARAM_PORT, vec!["-s", "a"]).is_err());
+    }
+
+    #[test]
+    fn unknown_option_is_not_a_serial() {
+        for option in ["--jsn", "-6", "--json", "--yes"] {
+            assert!(CommandLineArguments::parse(PARAM_SERIAL, vec![option]).is_err());
+        }
+    }
+
+    #[test]
+    fn json_and_yes_options() {
+        let args = CommandLineArguments::parse(PARAM_SERIAL | PARAM_JSON, vec!["--json", "a"]);
+        let args = args.unwrap();
+        assert!(args.json());
+        assert!(!args.yes());
+        assert_eq!(Some("a"), args.serial());
+        for option in ["-y", "--yes"] {
+            let args = CommandLineArguments::parse(PARAM_YES, vec![option]).unwrap();
+            assert!(args.yes());
+        }
+        assert!(
+            !CommandLineArguments::parse(PARAM_JSON, Vec::<String>::new())
+                .unwrap()
+                .json()
+        );
     }
 }

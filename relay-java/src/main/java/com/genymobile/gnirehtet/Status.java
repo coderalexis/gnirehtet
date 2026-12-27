@@ -25,6 +25,8 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -41,6 +43,40 @@ public final class Status {
     private static final Pattern VERSION_CODE_PATTERN = Pattern.compile("^    versionCode=(\\p{Digit}+)", Pattern.MULTILINE);
     private static final Pattern REVERSE_PORT_PATTERN = Pattern.compile("\\slocalabstract:gnirehtet\\s+tcp:(\\p{Digit}+)\\s*$",
             Pattern.MULTILINE);
+
+    // state of a device which is usable via adb
+    public static final String DEVICE_READY = "device";
+    private static final String DEVICE_NO_PERMISSIONS = "no permissions";
+
+    private static final Pattern ADB_VERSION_PATTERN = Pattern.compile("^Android Debug Bridge version (\\S+)", Pattern.MULTILINE);
+    private static final Pattern PLATFORM_TOOLS_VERSION_PATTERN = Pattern.compile("^Version (\\S+)", Pattern.MULTILINE);
+
+    /**
+     * A device listed by adb.
+     *
+     * @param serial the serial
+     * @param state  {@code device}, {@code unauthorized}, {@code offline}, {@code no permissions}...
+     */
+    public record Device(String serial, String state) {
+    }
+
+    /**
+     * Version of adb.
+     *
+     * @param version       like {@code 1.0.41}
+     * @param platformTools like {@code 36.0.2-14143358}, or {@code null} (it is not printed by the old versions)
+     */
+    public record AdbVersion(String version, String platformTools) {
+    }
+
+    /**
+     * The VPN started by the client.
+     *
+     * @param interfaceName the network interface
+     * @param ipv6          {@code true} if IPv6 is enabled
+     */
+    public record Vpn(String interfaceName, boolean ipv6) {
+    }
 
     private Status() {
         // not instantiable
@@ -138,5 +174,103 @@ public final class Status {
     public static String parseVersionCode(String dumpsys) {
         Matcher matcher = VERSION_CODE_PATTERN.matcher(dumpsys);
         return matcher.find() ? matcher.group(1) : null;
+    }
+
+    /**
+     * Parse the output of {@code adb devices}, or the list of devices sent by the adb server.
+     * <p>
+     * Each line contains the serial and the state, separated by a tab. Any other line is ignored.
+     *
+     * @param output the list of devices
+     * @return the devices
+     */
+    public static List<Device> parseDevices(String output) {
+        List<Device> devices = new ArrayList<>();
+        for (String line : output.split("\n")) {
+            int tab = line.indexOf('\t');
+            if (tab != -1) {
+                String state = line.substring(tab + 1).trim();
+                if (state.startsWith(DEVICE_NO_PERMISSIONS)) {
+                    // it is followed by an explanation
+                    state = DEVICE_NO_PERMISSIONS;
+                }
+                devices.add(new Device(line.substring(0, tab).trim(), state));
+            }
+        }
+        return devices;
+    }
+
+    /**
+     * Parse the output of {@code adb version}.
+     *
+     * @param output the output
+     * @return the version, or {@code null} if it is not found
+     */
+    public static AdbVersion parseAdbVersion(String output) {
+        Matcher version = ADB_VERSION_PATTERN.matcher(output);
+        if (!version.find()) {
+            return null;
+        }
+        Matcher platformTools = PLATFORM_TOOLS_VERSION_PATTERN.matcher(output);
+        return new AdbVersion(version.group(1), platformTools.find() ? platformTools.group(1) : null);
+    }
+
+    /**
+     * Find the interface of the VPN in the output of {@code ip addr}.
+     *
+     * @param ipAddr the output of {@code ip addr}
+     * @return the VPN, or {@code null} if it is not active
+     */
+    public static Vpn parseVpn(String ipAddr) {
+        String current = "";
+        Vpn vpn = null;
+        for (String line : ipAddr.split("\\r?\\n")) {
+            if (line.isEmpty()) {
+                continue;
+            }
+            if (!Character.isWhitespace(line.charAt(0))) {
+                // "20: tun0: <POINTOPOINT,UP,LOWER_UP> mtu 16384 ..."
+                String[] parts = line.split(":", 3);
+                current = parts.length > 1 ? parts[1].trim() : "";
+                continue;
+            }
+            String[] tokens = line.trim().split("\\s+");
+            if (tokens.length < 2) {
+                continue;
+            }
+            if ("inet".equals(tokens[0]) && "10.0.0.2/32".equals(tokens[1]) && current.startsWith("tun")) {
+                vpn = new Vpn(current, false);
+            } else if ("inet6".equals(tokens[0]) && "fd00::2/128".equals(tokens[1]) && vpn != null && vpn.interfaceName().equals(current)) {
+                vpn = new Vpn(current, true);
+            }
+        }
+        return vpn;
+    }
+
+    /**
+     * Find the DNS servers of an interface in the output of {@code dumpsys connectivity}.
+     * <p>
+     * This output is not intended to be parsed, so they may not be found on some versions of Android.
+     *
+     * @param dumpsys       the output of {@code dumpsys connectivity}
+     * @param interfaceName the name of the interface
+     * @return the DNS servers, or {@code null} if they are not found
+     */
+    public static List<String> parseDnsServers(String dumpsys, String interfaceName) {
+        Pattern pattern = Pattern.compile("InterfaceName: " + Pattern.quote(interfaceName)
+                + "\\s(?:(?!InterfaceName: ).)*?DnsAddresses: \\[([^\\]\\n]*)\\]");
+        Matcher matcher = pattern.matcher(dumpsys);
+        if (!matcher.find()) {
+            return null;
+        }
+        List<String> servers = new ArrayList<>();
+        for (String address : matcher.group(1).split("[,\\s]+")) {
+            // an address is written "/8.8.8.8" by most of the versions
+            String server = address.startsWith("/") ? address.substring(1) : address;
+            if (SystemDns.parseIpv4(server) != null || SystemDns.isIpv6(server)) {
+                servers.add(server);
+            }
+        }
+        return servers;
     }
 }

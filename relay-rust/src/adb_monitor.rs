@@ -14,10 +14,13 @@
  * limitations under the License.
  */
 
-use crate::get_adb_path;
+use crate::adb;
+use crate::status;
 use log::*;
 use relaylib::byte_buffer::ByteBuffer;
-use std::io::{self, Write};
+use std::convert::Infallible;
+use std::env;
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process;
 use std::str;
@@ -38,15 +41,23 @@ where
         self(serial);
     }
 }
+
 pub struct AdbMonitor {
     callback: Box<dyn AdbMonitorCallback>,
+    server_address: SocketAddr,
     buf: ByteBuffer,
     connected_devices: Vec<String>,
+    // number of consecutive failures
+    failures: u32,
 }
 
 impl AdbMonitor {
     const TRACK_DEVICES_REQUEST: &'static [u8] = b"0012host:track-devices";
-    const BUFFER_SIZE: usize = 1024;
+    const DEFAULT_ADB_SERVER_PORT: u16 = 5037;
+    const LENGTH_FIELD_SIZE: usize = 4;
+    // the length is written with 4 hexadecimal digits
+    const MAX_PACKET_SIZE: usize = 0xffff;
+    const BUFFER_SIZE: usize = Self::LENGTH_FIELD_SIZE + Self::MAX_PACKET_SIZE;
     const RETRY_DELAY_ADB_DAEMON_OK: u64 = 1000;
     const RETRY_DELAY_ADB_DAEMON_KO: u64 = 5000;
     const RETRY_DELAY_MAX_MS: u64 = 30000;
@@ -54,48 +65,84 @@ impl AdbMonitor {
     pub fn new(callback: Box<dyn AdbMonitorCallback>) -> Self {
         Self {
             callback,
+            server_address: SocketAddr::from(([127, 0, 0, 1], Self::adb_server_port())),
             buf: ByteBuffer::new(Self::BUFFER_SIZE),
             connected_devices: Vec::new(),
+            failures: 0,
         }
+    }
+
+    /// The port may be changed by the same environment variable as for adb.
+    fn adb_server_port() -> u16 {
+        env::var("ANDROID_ADB_SERVER_PORT")
+            .ok()
+            .and_then(|port| port.parse().ok())
+            .unwrap_or(Self::DEFAULT_ADB_SERVER_PORT)
     }
 
     pub fn monitor(&mut self) {
-        let mut failures = 0u32;
         loop {
-            if let Err(err) = self.track_devices() {
-                error!(target: TAG, "Failed to monitor adb devices: {}", err);
-                failures += 1;
-                Self::repair_adb_daemon(failures);
-            } else {
-                failures = 0;
-            }
+            let err = self.track_devices();
+            error!(target: TAG, "Failed to monitor adb devices: {}", err);
+            // always wait before a new attempt, whatever the error is
+            Self::repair_adb_daemon(self.failures);
         }
     }
 
-    fn track_devices(&mut self) -> io::Result<()> {
-        let adbd_addr = SocketAddr::from(([127, 0, 0, 1], 5037));
-        let mut stream = TcpStream::connect(adbd_addr)?;
-        self.track_devices_on_stream(&mut stream)
+    /// Track the devices until the connection to the adb daemon is lost: this always ends with an
+    /// error.
+    fn track_devices(&mut self) -> io::Error {
+        // Forget everything about the previous connection. In particular, if the adb daemon has been
+        // restarted, then all the tunnels are lost, so all the devices must be considered as new ones,
+        // even if they have never been unplugged.
+        self.buf = ByteBuffer::new(Self::BUFFER_SIZE);
+        self.connected_devices.clear();
+
+        let result = TcpStream::connect(self.server_address)
+            .and_then(|mut stream| self.track_devices_on_stream(&mut stream));
+        self.failures += 1;
+        match result {
+            Ok(never) => match never {},
+            Err(err) => err,
+        }
     }
 
-    fn track_devices_on_stream(&mut self, stream: &mut TcpStream) -> io::Result<()> {
+    fn track_devices_on_stream<S: Read + Write>(
+        &mut self,
+        stream: &mut S,
+    ) -> io::Result<Infallible> {
         stream.write_all(Self::TRACK_DEVICES_REQUEST)?;
-        if self.consume_okay(stream)? {
-            loop {
-                let packet = self.next_packet(stream)?;
-                self.handle_packet(packet.as_str());
-            }
+        self.consume_okay(stream)?;
+        loop {
+            let packet = self.next_packet(stream)?;
+            // the adb daemon works
+            self.failures = 0;
+            self.handle_packet(packet.as_str());
         }
-        Ok(())
     }
 
-    fn consume_okay(&mut self, stream: &mut TcpStream) -> io::Result<bool> {
-        while self.buf.peek().len() < 4 {
-            self.buf.read_from(stream)?;
+    /// The daemon initially sends "OKAY" if it accepts the request, or "FAIL" followed by a message.
+    fn consume_okay<R: Read>(&mut self, stream: &mut R) -> io::Result<()> {
+        const STATUS_SIZE: usize = 4;
+        while self.buf.peek().len() < STATUS_SIZE {
+            self.fill_buffer_from(stream)?;
         }
-        let ok = b"OKAY" == &self.buf.peek()[0..4];
-        self.buf.consume(4);
-        Ok(ok)
+        let status = String::from_utf8_lossy(&self.buf.peek()[..STATUS_SIZE]).into_owned();
+        self.buf.consume(STATUS_SIZE);
+        match status.as_str() {
+            "OKAY" => Ok(()),
+            "FAIL" => {
+                let message = self.next_packet(stream)?;
+                Err(io::Error::other(format!(
+                    "ADB daemon refused to track the devices: {}",
+                    message
+                )))
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unexpected response from ADB daemon: {:?}", status),
+            )),
+        }
     }
 
     fn read_packet(buf: &mut ByteBuffer) -> io::Result<Option<String>> {
@@ -110,7 +157,7 @@ impl AdbMonitor {
         }
     }
 
-    fn next_packet(&mut self, stream: &mut TcpStream) -> io::Result<String> {
+    fn next_packet<R: Read>(&mut self, stream: &mut R) -> io::Result<String> {
         loop {
             let packet = Self::read_packet(&mut self.buf)?;
             if let Some(packet) = packet {
@@ -121,7 +168,7 @@ impl AdbMonitor {
         }
     }
 
-    fn fill_buffer_from(&mut self, stream: &mut TcpStream) -> io::Result<()> {
+    fn fill_buffer_from<R: Read>(&mut self, stream: &mut R) -> io::Result<()> {
         match self.buf.read_from(stream) {
             Ok(false) => Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -145,12 +192,6 @@ impl AdbMonitor {
             //  - the device with serial 0123456789abcdef is connected
             //  - the device with serial fedcba9876543210 is unauthorized
             let len = Self::parse_length(&input[0..4])?;
-            if len > Self::BUFFER_SIZE as u32 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("Packet size should not be that big: {}", len),
-                ));
-            }
             if input.len() - 4usize >= len as usize {
                 Ok(Some(4usize + len as usize))
             } else {
@@ -161,7 +202,7 @@ impl AdbMonitor {
     }
 
     fn handle_packet(&mut self, packet: &str) {
-        let current_connected_devices = self.parse_connected_devices(packet);
+        let current_connected_devices = Self::parse_connected_devices(packet);
         for serial in &current_connected_devices {
             if !self.connected_devices.contains(serial) {
                 self.callback.on_new_device_connected(serial.as_str());
@@ -170,20 +211,11 @@ impl AdbMonitor {
         self.connected_devices = current_connected_devices;
     }
 
-    fn parse_connected_devices(&self, packet: &str) -> Vec<String> {
-        packet
-            .lines()
-            .filter_map(|line| {
-                let mut split = line.split_whitespace();
-                if let Some(serial) = split.next() {
-                    if let Some(state) = split.next() {
-                        if state == "device" {
-                            return Some(serial.to_string());
-                        }
-                    }
-                }
-                None
-            })
+    fn parse_connected_devices(packet: &str) -> Vec<String> {
+        status::parse_devices(packet)
+            .into_iter()
+            .filter(|device| device.state == status::DEVICE_READY)
+            .map(|device| device.serial)
             .collect()
     }
 
@@ -225,7 +257,15 @@ impl AdbMonitor {
 
     fn start_adb_daemon() -> bool {
         info!(target: TAG, "Restarting adb daemon");
-        match process::Command::new(get_adb_path())
+        let adb = match adb::find() {
+            Ok(adb) => adb,
+            Err(_) => {
+                // where it has been searched is already explained by the commands
+                error!(target: TAG, "Could not restart adb daemon: adb not found");
+                return false;
+            }
+        };
+        match process::Command::new(&adb.path)
             .args(["start-server"])
             .status()
         {
@@ -265,7 +305,9 @@ impl AdbMonitor {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::net::TcpListener;
     use std::rc::Rc;
+    use std::sync::mpsc;
 
     #[test]
     fn test_read_valid_packet() {
@@ -377,5 +419,113 @@ mod tests {
         assert_eq!("0123456789ABCDEF", vec[0]);
         assert_eq!("FEDCBA9876543210", vec[1]);
         assert_eq!("FEDCBA9876543210", vec[2]);
+    }
+
+    #[test]
+    fn test_split_packets() {
+        // several devices, more than what the initial buffer (1024 bytes) could contain
+        let mut devices = String::new();
+        for i in 0..100 {
+            devices.push_str(&format!("emulator-{:04}\tdevice\n", i));
+        }
+        let raw = format!("{:04x}{}0004abc", devices.len(), devices);
+        let mut buf = ByteBuffer::new(AdbMonitor::BUFFER_SIZE);
+        buf.read_from(&mut io::Cursor::new(raw.as_bytes())).unwrap();
+        assert_eq!(devices, AdbMonitor::read_packet(&mut buf).unwrap().unwrap());
+        // the last one is not complete
+        assert!(AdbMonitor::read_packet(&mut buf).unwrap().is_none());
+        buf.read_from(&mut io::Cursor::new(b"d")).unwrap();
+        assert_eq!("abcd", AdbMonitor::read_packet(&mut buf).unwrap().unwrap());
+    }
+
+    /// Execute a fake adb daemon, which sends one of the responses to each client then closes the
+    /// connection.
+    ///
+    /// Return, for each connection, the error, the number of consecutive failures and the serials
+    /// passed to the callback.
+    fn track_devices_on_fake_daemon(
+        responses: &'static [&'static [u8]],
+    ) -> Vec<(io::Error, u32, Vec<String>)> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let server_address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; AdbMonitor::TRACK_DEVICES_REQUEST.len()];
+                stream.read_exact(&mut request).unwrap();
+                assert_eq!(AdbMonitor::TRACK_DEVICES_REQUEST, request);
+                stream.write_all(response).unwrap();
+            }
+        });
+
+        // in a separate thread, so that an infinite loop is reported as a failure
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let serials = Rc::new(RefCell::new(Vec::new()));
+            let serials_clone = serials.clone();
+            let mut monitor = AdbMonitor::new(Box::new(move |serial: &str| {
+                serials_clone.borrow_mut().push(serial.to_string());
+            }));
+            monitor.server_address = server_address;
+            for _ in responses {
+                let err = monitor.track_devices();
+                let result = (err, monitor.failures, serials.take());
+                sender.send(result).unwrap();
+            }
+        });
+        responses
+            .iter()
+            .map(|response| {
+                receiver
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap_or_else(|_| panic!("Blocked after {:?}", response))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_connection_closed_before_okay() {
+        let results = track_devices_on_fake_daemon(&[b"", b"OK", b"OKAY", b""]);
+        for (i, (err, failures, serials)) in results.iter().enumerate() {
+            assert_eq!(io::ErrorKind::UnexpectedEof, err.kind());
+            // it is used to compute the delay before the next attempt
+            assert_eq!(i as u32 + 1, *failures);
+            assert!(serials.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_request_refused() {
+        let results = track_devices_on_fake_daemon(&[b"FAIL0007unknown", b"garbage"]);
+        assert!(results[0].0.to_string().ends_with("devices: unknown"));
+        assert_eq!(io::ErrorKind::InvalidData, results[1].0.kind());
+        assert_eq!(2, results[1].1);
+    }
+
+    #[test]
+    fn test_daemon_restarted() {
+        // the last packet of each connection is truncated: it must not be read by the next one
+        let results = track_devices_on_fake_daemon(&[
+            b"OKAY0009A\tdevice\n0012A\tdevice\nB\tdev",
+            b"",
+            b"OKAY0012A\tdevice\nB\tdevice\n00",
+            b"OKAYzzzz",
+            b"OKAY0009A\tdevice\n",
+        ]);
+        // The tunnels are lost when the daemon is restarted, so the devices which are still connected
+        // are new ones for each connection
+        let serials: Vec<_> = results.iter().map(|result| result.2.join(",")).collect();
+        assert_eq!(vec!["A", "", "A,B", "", "A"], serials);
+        // reset once the daemon works
+        let failures: Vec<_> = results.iter().map(|result| result.1).collect();
+        assert_eq!(vec![1, 2, 1, 2, 1], failures);
+    }
+
+    #[test]
+    fn test_retry_delay() {
+        assert_eq!(1000, AdbMonitor::compute_retry_delay(1000, 1));
+        assert_eq!(2000, AdbMonitor::compute_retry_delay(1000, 2));
+        assert_eq!(30000, AdbMonitor::compute_retry_delay(1000, 100));
+        assert_eq!(30000, AdbMonitor::compute_retry_delay(5000, 100));
     }
 }

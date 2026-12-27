@@ -27,17 +27,22 @@ public class CommandLineArguments {
     public static final int PARAM_DNS_SERVER = 1 << 1;
     public static final int PARAM_ROUTES = 1 << 2;
     public static final int PARAM_PORT = 1 << 3;
+    public static final int PARAM_JSON = 1 << 4;
+    public static final int PARAM_YES = 1 << 5;
 
     public static final int DEFAULT_PORT = 31416;
     private static final String ERROR_DUPLICATE_DNS = "Duplicate option: -d";
     private static final String ERROR_DUPLICATE_ROUTES = "Duplicate option: -r";
     private static final String ERROR_DUPLICATE_PORT = "Duplicate option: -p";
+    private static final String ERROR_DUPLICATE_SERIAL = "Duplicate option: -s";
     private static final String ERROR_IPV6 = "IPv6 requires the Rust relay, the Java relay only supports IPv4: ";
 
     private int port;
     private String serial;
     private String dnsServers;
     private String routes;
+    private boolean json;
+    private boolean yes;
 
     public static CommandLineArguments parse(int acceptedParameters, String... args) {
         CommandLineArguments arguments = new CommandLineArguments();
@@ -83,6 +88,23 @@ public class CommandLineArguments {
             } else if ((acceptedParameters & PARAM_ROUTES) != 0 && ("-6".equals(arg) || "--ipv6".equals(arg))) {
                 // this option only exists in the Rust relay, do not silently ignore it
                 throw new IllegalArgumentException(ERROR_IPV6 + arg);
+            } else if ((acceptedParameters & PARAM_JSON) != 0 && "--json".equals(arg)) {
+                arguments.json = true;
+            } else if ((acceptedParameters & PARAM_YES) != 0 && ("-y".equals(arg) || "--yes".equals(arg))) {
+                arguments.yes = true;
+            } else if ((acceptedParameters & PARAM_SERIAL) != 0 && "-s".equals(arg)) {
+                // same as passing the serial without "-s", but with the same syntax as adb
+                if (arguments.serial != null) {
+                    throw new IllegalArgumentException(ERROR_DUPLICATE_SERIAL);
+                }
+                if (i == args.length - 1) {
+                    throw new IllegalArgumentException("Missing parameter for -s");
+                }
+                arguments.serial = args[i + 1];
+                ++i; // consume the -s parameter
+            } else if (arg.startsWith("-")) {
+                // do not consider it as a serial
+                throw new IllegalArgumentException("Unexpected option: \"" + arg + "\"");
             } else if ((acceptedParameters & PARAM_SERIAL) != 0 && arguments.serial == null) {
                 arguments.serial = arg;
             } else {
@@ -116,5 +138,13 @@ public class CommandLineArguments {
 
     public int getPort() {
         return port;
+    }
+
+    public boolean isJson() {
+        return json;
+    }
+
+    public boolean isYes() {
+        return yes;
     }
 }

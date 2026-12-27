@@ -1,0 +1,4 @@
+List of devices attached
+R58M00000AB	device
+emulator-5554	device
+

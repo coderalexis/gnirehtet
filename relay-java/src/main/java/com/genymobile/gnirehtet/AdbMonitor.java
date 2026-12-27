@@ -30,6 +30,7 @@ import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 public class AdbMonitor {
 
@@ -38,11 +39,12 @@ public class AdbMonitor {
     }
 
     private static final String TAG = AdbMonitor.class.getSimpleName();
-    private static final int ADBD_PORT = 5037;
+    private static final int DEFAULT_ADB_SERVER_PORT = 5037;
 
     private static final String TRACK_DEVICES_REQUEST = "0012host:track-devices";
-    private static final int BUFFER_SIZE = 1024;
     private static final int LENGTH_FIELD_SIZE = 4;
+    private static final int MAX_PACKET_SIZE = 0xffff; // the length is written with 4 hexadecimal digits
+    private static final int BUFFER_SIZE = LENGTH_FIELD_SIZE + MAX_PACKET_SIZE;
     private static final int OKAY_SIZE = 4;
     private static final long RETRY_DELAY_ADB_DAEMON_OK = 1000;
     private static final long RETRY_DELAY_ADB_DAEMON_KO = 5000;
@@ -50,33 +52,69 @@ public class AdbMonitor {
 
     private List<String> connectedDevices = new ArrayList<>();
 
-    private AdbDevicesCallback callback;
+    private final AdbDevicesCallback callback;
+    private final int adbServerPort;
 
-    private static final byte[] BUFFER = new byte[BUFFER_SIZE]; // used only locally to avoid allocations, so static is ok
+    // always ready to be read
     private final ByteBuffer socketBuffer = ByteBuffer.allocate(BUFFER_SIZE);
 
+    // number of consecutive failures
+    private int failures;
+
     public AdbMonitor(AdbDevicesCallback callback) {
-        this.callback = callback;
+        this(callback, getAdbServerPort());
     }
 
-    public void monitor() {
-        int failures = 0;
-        while (true) {
-            try {
-                trackDevices();
-                failures = 0;
-            } catch (Exception e) {
-                Log.e(TAG, "Failed to monitor adb devices", e);
-                failures++;
-                repairAdbDaemon(failures);
-            }
+    AdbMonitor(AdbDevicesCallback callback, int adbServerPort) {
+        this.callback = callback;
+        this.adbServerPort = adbServerPort;
+    }
+
+    // The port may be changed by the same environment variable as for adb.
+    private static int getAdbServerPort() {
+        try {
+            return Integer.parseInt(System.getenv("ANDROID_ADB_SERVER_PORT"));
+        } catch (NumberFormatException e) {
+            // not defined, or invalid
+            return DEFAULT_ADB_SERVER_PORT;
         }
     }
 
-    private void trackDevices() throws IOException {
+    public void monitor() {
+        while (true) {
+            Exception e = trackDevices();
+            Log.e(TAG, "Failed to monitor adb devices: " + e);
+            // always wait before a new attempt, whatever the error is
+            repairAdbDaemon(failures);
+        }
+    }
+
+    // package-private for tests
+    int getFailures() {
+        return failures;
+    }
+
+    /**
+     * Track the devices until the connection to the adb daemon is lost: this always ends with an error.
+     */
+    Exception trackDevices() {
+        // Forget everything about the previous connection. In particular, if the adb daemon has been restarted, then all the tunnels are
+        // lost, so all the devices must be considered as new ones, even if they have never been unplugged.
+        socketBuffer.clear().flip();
+        connectedDevices = new ArrayList<>();
+        try {
+            connectAndTrackDevices();
+            throw new IllegalStateException("The devices are not tracked anymore");
+        } catch (Exception e) {
+            failures++;
+            return e;
+        }
+    }
+
+    private void connectAndTrackDevices() throws IOException {
         SocketChannel socketChannel = SocketChannel.open();
         try {
-            socketChannel.connect(new InetSocketAddress(Inet4Address.getLoopbackAddress(), ADBD_PORT));
+            socketChannel.connect(new InetSocketAddress(Inet4Address.getLoopbackAddress(), adbServerPort));
             trackDevicesOnChannel(socketChannel);
         } finally {
             socketChannel.close();
@@ -84,14 +122,12 @@ public class AdbMonitor {
     }
 
     private void trackDevicesOnChannel(ByteChannel channel) throws IOException {
-        socketBuffer.clear();
         writeRequest(channel, TRACK_DEVICES_REQUEST);
-        // the daemon initially sends "OKAY" if it understands the request
-        if (!consumeOkay(channel)) {
-            return;
-        }
+        consumeOkay(channel);
         while (true) {
             String packet = nextPacket(channel);
+            // the adb daemon works
+            failures = 0;
             handlePacket(packet);
         }
     }
@@ -101,20 +137,20 @@ public class AdbMonitor {
         channel.write(requestBuffer);
     }
 
-    private boolean consumeOkay(ReadableByteChannel channel) throws IOException {
-        while (channel.read(socketBuffer) != -1) {
-            if (socketBuffer.position() < OKAY_SIZE) {
-                // not enough data
-                continue;
-            }
-            socketBuffer.flip();
-            socketBuffer.get(BUFFER, 0, OKAY_SIZE);
-            socketBuffer.compact();
-            socketBuffer.flip();
-            String text = new String(BUFFER, 0, OKAY_SIZE, StandardCharsets.US_ASCII);
-            return "OKAY".equals(text);
+    // The daemon initially sends "OKAY" if it accepts the request, or "FAIL" followed by a message.
+    private void consumeOkay(ReadableByteChannel channel) throws IOException {
+        while (socketBuffer.remaining() < OKAY_SIZE) {
+            fillBufferFrom(channel);
         }
-        return false;
+        byte[] raw = new byte[OKAY_SIZE];
+        socketBuffer.get(raw);
+        String status = new String(raw, StandardCharsets.US_ASCII);
+        if ("FAIL".equals(status)) {
+            throw new IOException("ADB daemon refused to track the devices: " + nextPacket(channel));
+        }
+        if (!"OKAY".equals(status)) {
+            throw new IOException("Unexpected response from ADB daemon: \"" + status + "\"");
+        }
     }
 
     private String nextPacket(ReadableByteChannel channel) throws IOException {
@@ -128,11 +164,11 @@ public class AdbMonitor {
 
     private void fillBufferFrom(ReadableByteChannel channel) throws IOException {
         socketBuffer.compact();
-        int r;
-        if (channel.read(socketBuffer) == -1) {
+        int r = channel.read(socketBuffer);
+        socketBuffer.flip();
+        if (r == -1) {
             throw new EOFException("ADB daemon closed the track-devices connexion");
         }
-        socketBuffer.flip();
     }
 
     static String readPacket(ByteBuffer input) {
@@ -145,18 +181,18 @@ public class AdbMonitor {
         //  - 0036 indicates that the data is 0x36 (54) bytes length
         //  - the device with serial 0123456789abcdef is connected
         //  - the device with serial fedcba9876543210 is unauthorized
-        input.get(BUFFER, 0, LENGTH_FIELD_SIZE);
-        int length = parseLength(BUFFER);
-        if (length > BUFFER.length) {
-            throw new IllegalArgumentException("Packet size should not be that big: " + length);
-        }
+        int start = input.position();
+        byte[] lengthField = new byte[LENGTH_FIELD_SIZE];
+        input.get(lengthField);
+        int length = parseLength(lengthField);
         if (input.remaining() < length) {
-            // not enough data
-            input.rewind();
+            // not enough data (do not go back to the beginning of the buffer: it may contain previous packets)
+            input.position(start);
             return null;
         }
-        input.get(BUFFER, 0, length);
-        return new String(BUFFER, 0, length, StandardCharsets.UTF_8);
+        byte[] packet = new byte[length];
+        input.get(packet);
+        return new String(packet, StandardCharsets.UTF_8);
     }
 
     void handlePacket(String packet) {
@@ -170,18 +206,10 @@ public class AdbMonitor {
     }
 
     private static List<String> parseConnectedDevices(String packet) {
-        List<String> list = new ArrayList<>();
-        for (String line : packet.split("\\n")) {
-            String[] tokens = line.split("\\s+");
-            if (tokens.length == 2) {
-                String state = tokens[1];
-                if ("device".equals(state)) {
-                    String serial = tokens[0];
-                    list.add(serial);
-                }
-            }
-        }
-        return list;
+        return Status.parseDevices(packet).stream()
+                .filter((device) -> Status.DEVICE_READY.equals(device.state()))
+                .map(Status.Device::serial)
+                .collect(Collectors.toList());
     }
 
     @SuppressWarnings("checkstyle:MagicNumber")
@@ -191,8 +219,11 @@ public class AdbMonitor {
         }
         int result = 0;
         for (int i = 0; i < LENGTH_FIELD_SIZE; ++i) {
-            char c = (char) data[i];
-            result = (result << 4) + Character.digit(c, 0x10);
+            int digit = Character.digit((char) data[i], 0x10);
+            if (digit == -1) {
+                throw new IllegalArgumentException("Cannot parse hexa length: \"" + new String(data, StandardCharsets.US_ASCII) + "\"");
+            }
+            result = (result << 4) + digit;
         }
         return result;
     }
@@ -205,7 +236,8 @@ public class AdbMonitor {
         }
     }
 
-    private static long computeRetryDelay(long baseDelay, int failures) {
+    // package-private for tests
+    static long computeRetryDelay(long baseDelay, int failures) {
         int exponent = Math.min(5, Math.max(0, failures - 1));
         long factor = 1L << exponent;
         return Math.min(RETRY_DELAY_MAX, baseDelay * factor);
@@ -214,7 +246,7 @@ public class AdbMonitor {
     private static boolean startAdbDaemon() {
         Log.i(TAG, "Restarting adb deamon");
         try {
-            Process process = new ProcessBuilder(Main.getAdbPath(), "start-server")
+            Process process = new ProcessBuilder(AdbFinder.getAdb().path().toString(), "start-server")
                     .redirectOutput(ProcessBuilder.Redirect.INHERIT)
                     .redirectError(ProcessBuilder.Redirect.INHERIT).start();
             int exitCode = process.waitFor();
@@ -223,6 +255,10 @@ public class AdbMonitor {
                 return false;
             }
             return true;
+        } catch (AdbFinder.AdbNotFoundException e) {
+            // where it has been searched is already explained by the commands
+            Log.e(TAG, "Could not restart adb daemon: adb not found");
+            return false;
         } catch (InterruptedException | IOException e) {
             Log.e(TAG, "Could not restart adb daemon", e);
             return false;

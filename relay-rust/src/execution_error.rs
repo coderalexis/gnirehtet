@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use crate::adb::AdbNotFound;
 use std::error;
 use std::fmt;
 use std::io;
@@ -26,6 +27,8 @@ pub enum CommandExecutionError {
     ProcessIo(ProcessIoError),
     ProcessStatus(ProcessStatusError),
     Io(io::Error),
+    AdbNotFound(AdbNotFound),
+    Other(String),
 }
 
 #[derive(Debug)]
@@ -133,6 +136,8 @@ impl fmt::Display for CommandExecutionError {
             CommandExecutionError::ProcessIo(ref err) => write!(f, "{}", err),
             CommandExecutionError::ProcessStatus(ref err) => write!(f, "{}", err),
             CommandExecutionError::Io(ref err) => write!(f, "IO error: {}", err),
+            CommandExecutionError::AdbNotFound(ref err) => write!(f, "{}", err),
+            CommandExecutionError::Other(ref err) => write!(f, "{}", err),
         }
     }
 }
@@ -143,6 +148,7 @@ impl error::Error for CommandExecutionError {
             CommandExecutionError::ProcessIo(ref err) => Some(err),
             CommandExecutionError::ProcessStatus(ref err) => Some(err),
             CommandExecutionError::Io(ref err) => Some(err),
+            CommandExecutionError::AdbNotFound(_) | CommandExecutionError::Other(_) => None,
         }
     }
 }
@@ -162,5 +168,11 @@ impl From<ProcessStatusError> for CommandExecutionError {
 impl From<io::Error> for CommandExecutionError {
     fn from(error: io::Error) -> Self {
         CommandExecutionError::Io(error)
+    }
+}
+
+impl From<AdbNotFound> for CommandExecutionError {
+    fn from(error: AdbNotFound) -> Self {
+        CommandExecutionError::AdbNotFound(error)
     }
 }
