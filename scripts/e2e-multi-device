@@ -1,0 +1,338 @@
+#!/bin/bash
+# Test that gnirehtet handles two devices connected at the same time independently.
+#
+# Usage:
+#   scripts/e2e-multi-device <relay command...>
+#
+# Example:
+#   E2E_SERIALS="0123456789abcdef emulator-5554" \
+#       scripts/e2e-multi-device relay-rust/target/release/gnirehtet
+#
+# The application must already be installed and authorized on both devices
+# (scripts/e2e-test does it for the emulators). It is never installed by this
+# script.
+#
+# Each device keeps a connection to a server started on this computer. The script
+# executes the commands on a device, and checks that the connection of the other one
+# is neither closed nor interrupted. Then it restarts the adb server.
+#
+# WARNING: the adb server is stopped twice, so all its other clients are
+# disconnected.
+#
+# Environment variables:
+#   E2E_SERIALS     serials of the two devices (default: the devices listed by adb)
+#   E2E_RECONNECT   if set to 1, also execute "adb reconnect" on the emulators. This is
+#                   only a simulation of a device which is unplugged. It is never executed
+#                   on a physical device, which may refuse the authorization for a while.
+#   ADB             path to adb (default: adb)
+
+set -u
+export MSYS_NO_PATHCONV=1 # do not let Git Bash rewrite the device paths
+
+if [ $# -lt 1 ]; then
+    sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+fi
+
+RELAY=("$@")
+ADB=${ADB:-adb}
+PORT=31416
+OTHER_PORT=31417
+TICKS_PORT=38780
+MAX_GAP=3 # seconds
+PACKAGE=com.genymobile.gnirehtet
+DEVICE_SCRIPT=/data/local/tmp/gnirehtet-e2e.sh
+DEVICE_FLAG=/data/local/tmp/gnirehtet-e2e.ticks
+
+PYTHON=$(command -v python3 || command -v python) || { echo "python3 not found"; exit 2; }
+WORK=$(mktemp -d)
+SCRIPTS=$(dirname "$0")
+if command -v cygpath > /dev/null; then
+    # with Git Bash on Windows, the native programs need a Windows path
+    WORK=$(cygpath -m "$WORK")
+    SCRIPTS=$(cygpath -m "$SCRIPTS")
+fi
+TICKS_LOG=$WORK/ticks.log
+
+read -r -a SERIALS <<< "${E2E_SERIALS:-$("$ADB" devices | tr -d '\r' | sed -n 's/\tdevice$//p' | tr '\n' ' ')}"
+if [ ${#SERIALS[@]} -ne 2 ]; then
+    echo "Exactly two devices are necessary, set E2E_SERIALS:"
+    "$ADB" devices
+    exit 2
+fi
+A=${SERIALS[0]}
+B=${SERIALS[1]}
+
+failures=0
+server_pid=
+relay_pid=
+
+pass() { echo "[ OK ] $1"; }
+fail() { echo "[FAIL] $1"; failures=$((failures + 1)); }
+check() { # check <description> <command...>
+    local description=$1
+    shift
+    if "$@"; then pass "$description"; else fail "$description"; fi
+}
+
+dev() { # dev <serial> <command...>
+    local serial=$1
+    shift
+    "$ADB" -s "$serial" shell "$@" 2> /dev/null | tr -d '\r'
+}
+gnirehtet() { "${RELAY[@]}" "$@" >> "$WORK/commands.log" 2>&1; }
+ticks() { "$PYTHON" "$SCRIPTS/e2e_ticks.py" "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
+tun_up() { dev "$1" ip addr show tun0 | grep -q 'inet 10\.0\.0\.2'; }
+tunnel_port() { "$ADB" -s "$1" reverse --list | tr -d '\r' | sed -n 's/.* localabstract:gnirehtet tcp://p'; }
+
+wait_for() { # wait_for <seconds> <command...>
+    local i count=$(($1 * 2))
+    shift
+    for ((i = 0; i < count; i++)); do
+        "$@" && return 0
+        sleep 0.5
+    done
+    return 1
+}
+vpn_down() { ! tun_up "$1"; }
+is_ready() { [ "$("$ADB" -s "$1" get-state 2> /dev/null | tr -d '\r')" = device ]; }
+
+stop_process() { # stop a process started in the background (and its children)
+    local pid=$1
+    [ -n "$pid" ] || return 0
+    if [ -r "/proc/$pid/winpid" ]; then
+        # Git Bash on Windows: kill does not reliably stop native processes
+        taskkill /F /T /PID "$(cat "/proc/$pid/winpid")" > /dev/null 2>&1
+    fi
+    kill "$pid" 2> /dev/null
+    wait "$pid" 2> /dev/null
+}
+
+start_relay() { # start_relay <relay arguments...>: in the background
+    "${RELAY[@]}" "$@" > "$WORK/relay-$1.log" 2>&1 &
+    relay_pid=$!
+}
+stop_relay() {
+    stop_process "$relay_pid"
+    relay_pid=
+}
+
+cleanup() {
+    local serial
+    stop_relay
+    for serial in "$A" "$B"; do
+        wait_for 90 is_ready "$serial" || echo "WARNING: $serial is not available anymore, its VPN may still be active"
+        dev "$serial" "rm -f $DEVICE_FLAG $DEVICE_SCRIPT; pkill -x nc" > /dev/null
+        dev "$serial" am start -a $PACKAGE.STOP -n $PACKAGE/.GnirehtetActivity > /dev/null
+        "$ADB" -s "$serial" reverse --remove localabstract:gnirehtet > /dev/null 2>&1
+        wait_for 10 vpn_down "$serial" || echo "WARNING: the VPN of $serial is still active"
+    done
+    stop_process "$server_pid"
+    if [ "$failures" -ne 0 ]; then
+        for log in "$WORK"/relay-*.log "$WORK/commands.log"; do
+            echo "--- last lines of $(basename "$log"):"
+            grep -v -E 'TCPConnection|TcpConnection|UDPConnection|UdpConnection' "$log" | tail -n 30
+        done
+    fi
+    rm -rf "$WORK"
+}
+
+# Check that the connection of a device is not disturbed by commands executed on the other one
+undisturbed() { # undisturbed <serial> <since> <description>
+    local result
+    result=$(ticks undisturbed --log "$TICKS_LOG" --name "$1" --since "$2" --max-gap $MAX_GAP)
+    check "$3: $1 is not disturbed ($result)" [ $? -eq 0 ]
+}
+recovered() { # recovered <serial> <since> <description>
+    local result
+    result=$(ticks recovered --log "$TICKS_LOG" --name "$1" --since "$2" --timeout 90)
+    check "$3: the traffic of $1 works ($result)" [ $? -eq 0 ]
+    # an emulator can access this computer without gnirehtet
+    check "$3: the VPN of $1 is active" tun_up "$1"
+}
+
+# --- setup -----------------------------------------------------------------
+
+for serial in "$A" "$B"; do
+    is_ready "$serial" || { echo "$serial is not available via adb"; exit 2; }
+    [ -n "$(dev "$serial" pm path $PACKAGE)" ] || { echo "The application is not installed on $serial"; exit 2; }
+done
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+"$PYTHON" "$SCRIPTS/e2e_ticks.py" serve --port $TICKS_PORT --log "$TICKS_LOG" > "$WORK/server.log" &
+server_pid=$!
+wait_for 15 grep -q ready "$WORK/server.log" || { echo "Cannot start the test server"; exit 2; }
+
+for serial in "$A" "$B"; do
+    echo "Device: $serial, $(dev "$serial" getprop ro.product.model), Android $(dev "$serial" getprop ro.build.version.release)"
+    "$ADB" -s "$serial" push "$SCRIPTS/e2e_device.sh" $DEVICE_SCRIPT > /dev/null 2>&1 || exit 2
+done
+
+start_ticks() {
+    # it must survive to a restart of the adb server
+    dev "$1" "touch $DEVICE_FLAG; nohup sh $DEVICE_SCRIPT ticks $DEVICE_FLAG 10.0.2.2 $TICKS_PORT $1 > /dev/null 2>&1 &"
+}
+stop_ticks() { dev "$1" "rm -f $DEVICE_FLAG; pkill -x nc"; }
+
+# --- commands executed on one device ---------------------------------------
+
+start_relay relay
+sleep 2
+for serial in "$A" "$B"; do
+    gnirehtet start "$serial"
+    wait_for 15 tun_up "$serial" || fail "the VPN of $serial is not active after 'start'"
+    since=$(ticks mark)
+    start_ticks "$serial"
+    recovered "$serial" "$since" start
+done
+
+for pair in "$A $B" "$B $A"; do
+    read -r target other <<< "$pair"
+
+    since=$(ticks mark)
+    gnirehtet tunnel -s "$target"
+    sleep 3
+    undisturbed "$other" "$since" "tunnel -s $target"
+    undisturbed "$target" "$since" "tunnel -s $target"
+
+    since=$(ticks mark)
+    gnirehtet restart -s "$target"
+    wait_for 15 tun_up "$target"
+    recovered "$target" "$since" "restart -s $target"
+    undisturbed "$other" "$since" "restart -s $target"
+
+    since=$(ticks mark)
+    gnirehtet stop -s "$target"
+    check "stop -s $target: its VPN is closed" wait_for 10 vpn_down "$target"
+    check "stop -s $target: the VPN of $other is still active" tun_up "$other"
+    undisturbed "$other" "$since" "stop -s $target"
+
+    since=$(ticks mark)
+    gnirehtet start -s "$target"
+    wait_for 15 tun_up "$target"
+    recovered "$target" "$since" "start -s $target"
+    undisturbed "$other" "$since" "start -s $target"
+
+    # the port is already used by the relay server
+    since=$(ticks mark)
+    gnirehtet run -s "$target"
+    check "run -s $target on the same port fails" [ $? -eq 3 ]
+    sleep 3
+    undisturbed "$other" "$since" "run -s $target on the same port"
+    undisturbed "$target" "$since" "run -s $target on the same port"
+
+    # with its own relay server
+    since=$(ticks mark)
+    gnirehtet stop -s "$target"
+    wait_for 10 vpn_down "$target"
+    main_relay_pid=$relay_pid
+    start_relay run -s "$target" -p $OTHER_PORT
+    wait_for 15 tun_up "$target"
+    recovered "$target" "$since" "run -s $target -p $OTHER_PORT"
+    check "run -s $target -p $OTHER_PORT: its tunnel is set up" [ "$(tunnel_port "$target")" = $OTHER_PORT ]
+    check "run -s $target -p $OTHER_PORT: the tunnel of $other is not changed" [ "$(tunnel_port "$other")" = $PORT ]
+    undisturbed "$other" "$since" "run -s $target -p $OTHER_PORT"
+    stop_relay
+    relay_pid=$main_relay_pid
+    gnirehtet stop -s "$target"
+    wait_for 10 vpn_down "$target"
+    gnirehtet start -s "$target"
+    wait_for 15 tun_up "$target"
+    recovered "$target" "$(ticks mark)" "start -s $target after run"
+done
+
+# without any serial, no device must be selected
+since=$(ticks mark)
+main_relay_pid=$relay_pid
+start_relay run -p $OTHER_PORT
+sleep 5
+for serial in "$A" "$B"; do
+    check "run without any serial: the tunnel of $serial is not changed" [ "$(tunnel_port "$serial")" = $PORT ]
+    undisturbed "$serial" "$since" "run without any serial"
+done
+stop_relay
+relay_pid=$main_relay_pid
+
+"${RELAY[@]}" status --json > "$WORK/status.json" 2> /dev/null
+"$PYTHON" - "$WORK/status.json" "$A" "$B" << 'END'
+import json, sys
+with open(sys.argv[1]) as f:
+    report = json.load(f)
+sys.exit(not (report["ok"] and {device["serial"] for device in report["devices"]} >= set(sys.argv[2:])))
+END
+check "status --json reports that both devices work" [ $? -eq 0 ]
+
+# --- autorun ---------------------------------------------------------------
+
+for serial in "$A" "$B"; do
+    gnirehtet stop -s "$serial"
+    wait_for 10 vpn_down "$serial"
+    "$ADB" -s "$serial" reverse --remove localabstract:gnirehtet
+done
+stop_relay
+
+since=$(ticks mark)
+start_relay autorun
+for serial in "$A" "$B"; do
+    wait_for 15 tun_up "$serial"
+    recovered "$serial" "$since" autorun
+done
+since=$(ticks mark)
+gnirehtet stop -s "$B"
+wait_for 10 vpn_down "$B"
+undisturbed "$A" "$since" "stop -s $B during autorun"
+gnirehtet start -s "$B"
+wait_for 15 tun_up "$B"
+recovered "$B" "$since" "start -s $B during autorun"
+undisturbed "$A" "$since" "start -s $B during autorun"
+
+if [ "${E2E_RECONNECT:-}" = 1 ]; then
+    for pair in "$A $B" "$B $A"; do
+        read -r target other <<< "$pair"
+        [[ $target == emulator-* ]] || continue
+        since=$(ticks mark)
+        "$ADB" -s "$target" reconnect > /dev/null
+        recovered "$target" "$since" "adb reconnect (simulation) during autorun"
+        undisturbed "$other" "$since" "adb reconnect (simulation) of $target during autorun"
+    done
+fi
+
+# all the tunnels are lost, even if the devices are not unplugged
+since=$(ticks mark)
+"$ADB" kill-server
+for serial in "$A" "$B"; do
+    recovered "$serial" "$since" "adb kill-server during autorun"
+    check "adb kill-server during autorun: the tunnel of $serial is set up again" [ "$(tunnel_port "$serial")" = $PORT ]
+done
+for serial in "$A" "$B"; do
+    gnirehtet stop -s "$serial"
+    wait_for 10 vpn_down "$serial"
+    "$ADB" -s "$serial" reverse --remove localabstract:gnirehtet
+done
+stop_relay
+
+# --- run -------------------------------------------------------------------
+
+since=$(ticks mark)
+start_relay run -s "$A"
+wait_for 15 tun_up "$A"
+recovered "$A" "$since" "run -s $A"
+since=$(ticks mark)
+"$ADB" kill-server
+recovered "$A" "$since" "adb kill-server during run -s $A"
+check "run -s $A does not set up any tunnel on $B" [ -z "$(tunnel_port "$B")" ]
+check "run -s $A does not start the VPN of $B" vpn_down "$B"
+check "the relay server does not report any panic" [ "$(cat "$WORK"/relay-*.log | grep -c -i -E 'panicked|Exception in thread')" -eq 0 ]
+
+for serial in "$A" "$B"; do
+    stop_ticks "$serial"
+done
+
+echo
+if [ "$failures" -eq 0 ]; then
+    echo "All the tests passed."
+else
+    echo "$failures test(s) failed."
+fi
+exit "$failures"

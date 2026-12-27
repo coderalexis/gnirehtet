@@ -125,4 +125,21 @@ resolve() { # <domain> <count>
     wait
 }
 
+send_ticks() { # <flag file> <name>
+    echo "$2"
+    while [ -e "$1" ]; do
+        echo tick
+        sleep 0.2
+    done
+}
+
+# Keep a connection open and send a line regularly, until the flag file is
+# deleted. If the connection is closed, then open another one.
+ticks() { # <flag file> <host> <port> <name>
+    while [ -e "$1" ]; do
+        send_ticks "$1" "$4" | nc "$2" "$3" > /dev/null
+        sleep 0.5
+    done
+}
+
 "$@"
