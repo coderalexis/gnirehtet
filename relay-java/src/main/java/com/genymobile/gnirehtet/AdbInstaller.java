@@ -69,7 +69,7 @@ final class AdbInstaller {
         if (programDirectory == null) {
             throw new IOException("the directory of gnirehtet is unknown");
         }
-        String testUrl = System.getenv(TEST_URL_VARIABLE);
+        String testUrl = getTestUrl(System.getenv(TEST_URL_VARIABLE));
         String url = (testUrl == null ? BASE_URL : testUrl) + "/" + archive;
         Path destination = programDirectory.resolve(AdbFinder.PLATFORM_TOOLS);
 
@@ -108,6 +108,11 @@ final class AdbInstaller {
         } else {
             System.out.println("gnirehtet will find it there, there is nothing to configure.");
         }
+    }
+
+    // An empty variable is considered as not defined.
+    static String getTestUrl(String variable) {
+        return variable == null || variable.isEmpty() ? null : variable;
     }
 
     private boolean isWindows() {

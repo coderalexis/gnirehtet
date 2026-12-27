@@ -413,7 +413,7 @@ for example `./gnirehtet run -s 0123456789abcdef` and
 | 0 | success (also after _Ctrl+C_ with the Rust version) |
 | 1 | the command does not exist |
 | 2 | the arguments are invalid |
-| 3 | the execution failed (`adb` is not found or fails, the port is not available, `install-adb` is cancelled...) |
+| 3 | the execution failed (`adb` is not found or fails, the port is not available, `install-adb` is cancelled...), or an unexpected error occurred |
 
 `status` and `status --json` return 0 whenever they have printed their report, even
 if something does not work: read the report to know it.

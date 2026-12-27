@@ -47,9 +47,9 @@ pub fn install(yes: bool) -> Result<(), String> {
     let archive = archive_name()?;
     let program_directory = adb::program_directory()
         .ok_or_else(|| String::from("the directory of gnirehtet is unknown"))?;
-    let (base_url, https_only) = match env::var(TEST_URL_VARIABLE) {
-        Ok(url) => (url, false),
-        Err(_) => (BASE_URL.to_string(), true),
+    let (base_url, https_only) = match test_url(env::var(TEST_URL_VARIABLE).ok()) {
+        Some(url) => (url, false),
+        None => (BASE_URL.to_string(), true),
     };
     let url = format!("{}/{}", base_url, archive);
     let destination = program_directory.join(PLATFORM_TOOLS);
@@ -85,6 +85,11 @@ pub fn install(yes: bool) -> Result<(), String> {
         println!("gnirehtet will find it there, there is nothing to configure.");
     }
     Ok(())
+}
+
+/// An empty variable is considered as not defined.
+fn test_url(variable: Option<String>) -> Option<String> {
+    variable.filter(|url| !url.is_empty())
 }
 
 /// The name of the archive for this platform.
@@ -304,6 +309,14 @@ mod tests {
             let _ = stream.read(&mut [0u8; 1]);
         });
         url
+    }
+
+    #[test]
+    fn test_url_variable() {
+        assert_eq!(None, test_url(None));
+        assert_eq!(None, test_url(Some(String::new())));
+        let url = String::from("http://localhost");
+        assert_eq!(Some(url.clone()), test_url(Some(url)));
     }
 
     #[test]

@@ -123,6 +123,22 @@ public class MainTest {
         }
     }
 
+    // An exception which is not expected by the program is an execution error too: 1 means that the command does not exist.
+    @Test(timeout = 60000)
+    public void testExitCodeOnUnexpectedError() throws Exception {
+        for (boolean verbose : new boolean[] {false, true}) {
+            ProcessBuilder processBuilder = new ProcessBuilder(createJavaCommand(Main.class, "install-adb", "-y", verbose ? "-vv" : "-v"));
+            processBuilder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+            // without any protocol
+            processBuilder.environment().put("GNIREHTET_TEST_ADB_URL", "invalid");
+            Process process = processBuilder.start();
+            String error = SystemDns.readAll(process.getErrorStream());
+            Assert.assertEquals(3, process.waitFor());
+            Assert.assertTrue(error, error.contains("Execution error: java.lang.IllegalArgumentException"));
+            Assert.assertEquals(error, verbose, error.contains("\tat com.genymobile.gnirehtet"));
+        }
+    }
+
     @Test
     public void testSingleDevice() throws IOException {
         List<Status.Device> devices = Status.parseDevices(TestData.read("adb/devices.txt"));

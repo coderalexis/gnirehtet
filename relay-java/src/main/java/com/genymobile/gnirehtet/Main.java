@@ -846,6 +846,12 @@ public final class Main {
                 } catch (IOException | CommandExecutionException | InterruptedException e) {
                     Log.e(TAG, "Execution error: " + e.getMessage());
                     return EXIT_EXECUTION_ERROR;
+                } catch (Exception | Error e) {
+                    // This is a bug, or an environment which is not supported. Without this block, the JVM would return the exit code 1,
+                    // which means that the command does not exist.
+                    Log.e(TAG, "Execution error: " + e + " (execute the command again with -vv for more details)");
+                    Log.v(TAG, "Unexpected error", e);
+                    return EXIT_EXECUTION_ERROR;
                 }
                 return 0;
             }

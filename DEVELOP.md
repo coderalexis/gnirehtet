@@ -560,8 +560,8 @@ is no common tool to extract a ZIP file on every system. All of this adds about 
 executable.
 
 For the tests, `GNIREHTET_TEST_ADB_URL` replaces the URL of the directory containing the
-archives, so that nothing is downloaded from the Internet. Do not use it for anything else: it
-also allows HTTP.
+archives, so that nothing is downloaded from the Internet (an empty value is ignored). Do not use
+it for anything else: it also allows HTTP.
 
 [java/AdbInstaller]: relay-java/src/main/java/com/genymobile/gnirehtet/AdbInstaller.java
 [rust/install-adb]: relay-rust/src/install_adb.rs

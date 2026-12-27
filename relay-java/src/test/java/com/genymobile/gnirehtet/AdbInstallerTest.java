@@ -70,6 +70,13 @@ public class AdbInstallerTest {
     }
 
     @Test
+    public void testUrlVariable() {
+        Assert.assertNull(AdbInstaller.getTestUrl(null));
+        Assert.assertNull(AdbInstaller.getTestUrl(""));
+        Assert.assertEquals("http://localhost", AdbInstaller.getTestUrl("http://localhost"));
+    }
+
+    @Test
     public void testInstallFiles() throws IOException {
         windows.installArchive(ARCHIVE, temp, destination);
         Assert.assertEquals(Arrays.asList("AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt", "adb.exe"), list(destination));
