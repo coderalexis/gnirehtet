@@ -89,13 +89,15 @@ environment variables change what is tested, for example:
         scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
         relay-rust/target/release/gnirehtet
 
-    # make the relay server lose 2% of the packets
-    GNIREHTET_TEST_DROP_EVERY=50 scripts/e2e-test ...
+    # make the relay server lose 2% of the packets, and check that it retransmits
+    # some of them, for each IP version
+    GNIREHTET_TEST_DROP_EVERY=50 E2E_VERBOSE=1 E2E_FAMILY=both scripts/e2e-test ...
 
 Execute `scripts/e2e-test` without any argument to list them. `E2E_FAMILY`
 selects the IP version (`4`, `6` or `both`): IPv6 requires the Rust relay server.
 It does not require any IPv6 connectivity, because the device only exchanges data
-with the computer (`fd00::1` is mapped to `::1`).
+with the computer (`fd00::1` is mapped to `::1`). The expected result of `-6`
+depends on the relay server and on the IPv6 connectivity of the computer.
 
 To compare the performance of two versions, use release builds, the same device,
 the same cable and the same USB port, and repeat the tests to know the variation

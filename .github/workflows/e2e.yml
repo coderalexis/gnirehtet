@@ -1,6 +1,11 @@
 name: End-to-end tests
 
-# Run scripts/e2e-test with an Android emulator, for both relay servers.
+# Run scripts/e2e-test with an Android emulator, for both relay servers, without
+# then with forced packet losses.
+#
+# IPv6 is tested with the Rust relay server. It does not require any IPv6 access to
+# the Internet, which the runners do not have: the device exchanges data with a
+# server listening on ::1.
 #
 # This workflow is only started manually ("Run workflow" in the Actions tab):
 # it takes several minutes of a runner. The same script can be executed locally
@@ -56,7 +61,10 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
             E2E_REPORT=e2e-rust.json scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk relay-rust/target/release/gnirehtet
+            E2E_FAMILY=both E2E_DOWNLOADS=5 E2E_REPORT=e2e-rust-both.json scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk relay-rust/target/release/gnirehtet
+            E2E_FAMILY=both E2E_DOWNLOADS=3 E2E_SIZE_MB=20 E2E_VERBOSE=1 GNIREHTET_TEST_DROP_EVERY=50 E2E_REPORT=e2e-rust-loss.json scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk relay-rust/target/release/gnirehtet
             E2E_REPORT=e2e-java.json scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk java -jar relay-java/build/libs/gnirehtet.jar
+            E2E_DOWNLOADS=3 E2E_SIZE_MB=20 E2E_VERBOSE=1 GNIREHTET_TEST_DROP_EVERY=50 E2E_REPORT=e2e-java-loss.json scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk java -jar relay-java/build/libs/gnirehtet.jar
 
       - name: Upload the results
         if: ${{ !cancelled() }}

@@ -68,6 +68,7 @@ ECHO_PORT=38770
 DNS_PORT=38771
 HOST_4=10.0.2.2
 HOST_6=fd00::1
+UNREACHABLE_6=fd00::dead:beef
 PACKAGE=com.genymobile.gnirehtet
 DEVICE_FILE=/data/local/tmp/gnirehtet-e2e.bin
 DEVICE_SCRIPT=/data/local/tmp/gnirehtet-e2e.sh
@@ -267,6 +268,12 @@ else
 fi
 
 status=$(relay status 2>&1)
+# only reported by the relay servers supporting IPv6
+case $status in
+    *"has IPv6 connectivity"*) ipv6_connectivity=yes ;;
+    *"has no IPv6 connectivity"*) ipv6_connectivity=no ;;
+    *) ipv6_connectivity= ;;
+esac
 if echo "$status" | grep -q '^\[ OK \]' && ! echo "$status" | grep -v 'DNS server' | grep -q '^\[FAIL\]'; then
     pass "'status' reports that everything is fine"
 else
@@ -431,6 +438,13 @@ run_tests() { # run_tests <IP version> <address mapped to localhost>
 
     refused=$(dev "nc -w 8 $host $CLOSED_PORT < /dev/null 2>&1")
     check "${prefix}a refused connection is reported immediately" sh -c "echo '$refused' | grep -qi refused"
+
+    if [ "$family" = 6 ] && [ "$ipv6_connectivity" = no ]; then
+        # The packets to this address are redirected (see start_args), but this computer has no route to it. Only the
+        # delay matters: the application must be able to use IPv4 without waiting for a timeout.
+        unreachable=$(dev "nc -w 8 $UNREACHABLE_6 80 < /dev/null 2>&1")
+        check "${prefix}an unreachable destination is reported immediately" sh -c "echo '$unreachable' | grep -qi refused"
+    fi
 }
 
 kernel_counters suite-before
@@ -463,17 +477,55 @@ relay stop > /dev/null 2>&1
 sleep 4
 if [ "${E2E_VERBOSE:-}" = 1 ]; then
     # logged for every connection when it is closed
-    retransmitted=$(sed -n 's/.* data packets sent to client, including \([0-9]*\) retransmitted.*/\1/p' "$RELAY_LOG" |
-        awk '{ sum += $1 } END { print sum + 0 }')
-    if [ -n "${GNIREHTET_TEST_DROP_EVERY:-}" ]; then
-        check "the relay server retransmitted some packets ($retransmitted)" [ "$retransmitted" -gt 0 ]
-    else
-        echo "[INFO] the relay server retransmitted $retransmitted packets"
-    fi
+    for version in $families; do
+        address=HOST_$version
+        retransmitted=$(tr -d '[]' < "$RELAY_LOG" | grep -F -e "-> ${!address}:" |
+            sed -n 's/.* data packets sent to client, including \([0-9]*\) retransmitted.*/\1/p' |
+            awk '{ sum += $1 } END { print sum + 0 }')
+        if [ -n "${GNIREHTET_TEST_DROP_EVERY:-}" ]; then
+            check "IPv$version: the relay server retransmitted some packets ($retransmitted)" [ "$retransmitted" -gt 0 ]
+        else
+            echo "[INFO] IPv$version: the relay server retransmitted $retransmitted packets"
+        fi
+    done
 fi
 tun_up
 check "the VPN is closed after 'stop'" [ $? -ne 0 ]
 relay stop > /dev/null 2>&1
+
+# --- option -6
+
+option_6=$(relay start -6 2>&1)
+option_6_exit=$?
+for ((i = 0; i < 20; i++)); do
+    tun_up && break
+    [ $option_6_exit -eq 0 ] || [ $i -lt 6 ] || break
+    sleep 0.5
+done
+tun_up
+option_6_tun=$?
+dev ip addr show tun0 | grep -q 'inet6 fd00::2'
+option_6_address=$?
+if [ -z "$ipv6_connectivity" ]; then
+    check "-6 is rejected (IPv6 is not supported by this relay server)" [ $option_6_exit -ne 0 ]
+    [[ $option_6 == *"IPv6 requires the Rust relay"* ]]
+    check "the error of -6 is explicit" [ $? -eq 0 ]
+    check "the client is not started by the rejected command" [ $option_6_tun -ne 0 ]
+elif [ "$ipv6_connectivity" = no ]; then
+    [[ $option_6 == *"no IPv6 connectivity"* ]]
+    check "-6 reports that this computer has no IPv6 connectivity" [ $? -eq 0 ]
+    check "-6 without IPv6 connectivity starts the VPN anyway" [ $option_6_tun -eq 0 ]
+    check "-6 without IPv6 connectivity does not enable IPv6 on the device" [ $option_6_address -ne 0 ]
+    [ "$(dev_run download $HOST_4 $DOWNLOAD_PORT | cut -d' ' -f1)" = "$DOWNLOAD_MD5" ]
+    check "-6 without IPv6 connectivity: an IPv4 download is intact" [ $? -eq 0 ]
+else
+    check "-6 enables IPv6 on the device" [ $option_6_tun$option_6_address = 00 ]
+fi
+relay stop > /dev/null 2>&1
+sleep 2
+
+# --- invalid parameters
+
 # The relay server never sends invalid parameters, but another program may start the client. The first two ones are
 # refused by the activity, the last one by the service.
 for extra in "routes 10.0.0.1/8" "dnsServers not-an-address" "dnsServers 127.0.0.1"; do
