@@ -714,6 +714,83 @@ fn partial_reads(network: Network) {
     }
 }
 
+/// Check that packets are still relayed.
+fn assert_relayed(client: &mut Client, network: Network) {
+    let socket = UdpSocket::bind((network.localhost, 0)).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let source = SocketAddr::new(network.device, 40000);
+    let destination = SocketAddr::new(network.host, socket.local_addr().unwrap().port());
+    client.send(&udp_packet(source, destination, b"ping"));
+    let mut buffer = [0u8; 100];
+    let (received, peer) = socket.recv_from(&mut buffer).unwrap();
+    assert_eq!(b"ping", &buffer[..received]);
+    socket.send_to(b"pong", peer).unwrap();
+    assert_eq!(b"pong", client.receive().payload());
+}
+
+/// The boundaries of the packets are lost: the client must connect again.
+fn invalid_stream(network: Network) {
+    let mut other_client = Client::connect();
+    for invalid in [&[0x12, 0x34, 0x56, 0x78][..], &[0x45, 0, 0, 19]] {
+        let mut client = Client::connect();
+        assert_relayed(&mut client, network);
+        client.send(invalid);
+        let err = client.try_receive().err().expect("Unexpected packet");
+        assert!(
+            err.kind() != io::ErrorKind::WouldBlock && err.kind() != io::ErrorKind::TimedOut,
+            "The connection must be closed"
+        );
+
+        assert_relayed(&mut Client::connect(), network);
+    }
+    // nothing changes for the other clients
+    assert_relayed(&mut other_client, network);
+}
+
+/// The headers are malformed, but not the length of the packet: only these packets are dropped.
+fn malformed_packets(network: Network) {
+    let mut client = Client::connect();
+    let source = SocketAddr::new(network.device, 40000);
+    let destination = SocketAddr::new(network.host, 12345);
+    let valid = udp_packet(source, destination, &[0u8; 40]);
+
+    let mut malformed = Vec::new();
+    // too short to contain the transport header
+    for (protocol, header_length) in [(UDP, 8), (TCP, 20)] {
+        for length in 0..header_length {
+            let transport = vec![0u8; length];
+            malformed.push(ip_packet(
+                source.ip(),
+                destination.ip(),
+                protocol,
+                &transport,
+            ));
+        }
+    }
+    // the length of the TCP header is lower than the minimum, or exceeds the packet
+    for data_offset in [0, 4, 6, 15] {
+        let mut transport = vec![0u8; 20];
+        transport[12] = data_offset << 4;
+        transport[13] = SYN;
+        malformed.push(ip_packet(source.ip(), destination.ip(), TCP, &transport));
+    }
+    if network.device.is_ipv4() {
+        // the length of the IPv4 header is lower than the minimum, or exceeds the packet
+        for header_length in [0, 4] {
+            let mut packet = valid.clone();
+            packet[0] = 4 << 4 | header_length;
+            malformed.push(packet);
+        }
+        let mut packet = ip_packet(source.ip(), destination.ip(), UDP, &[0; 8]);
+        packet[0] = 4 << 4 | 15;
+        malformed.push(packet);
+    }
+    for packet in malformed {
+        client.send(&packet);
+    }
+    assert_relayed(&mut client, network);
+}
+
 macro_rules! tests {
     ($module:ident, $network:expr, $($name:ident),+ $(,)?) => {
         mod $module {
@@ -739,4 +816,6 @@ tests!(
     tcp_retransmission_after_timeout,
     udp_echo,
     partial_reads,
+    invalid_stream,
+    malformed_packets,
 );

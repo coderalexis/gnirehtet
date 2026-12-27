@@ -27,8 +27,9 @@ use std::time::Instant;
 
 use super::binary;
 use super::close_listener::CloseListener;
-use super::ipv4_packet::{Ipv4Packet, MAX_PACKET_LENGTH};
-use super::ipv4_packet_buffer::Ipv4PacketBuffer;
+use super::ip_packet::MAX_PACKET_LENGTH;
+use super::ip_packet_buffer::IpPacketBuffer;
+use super::ipv4_packet::Ipv4Packet;
 use super::packet_source::PacketSource;
 use super::router::Router;
 use super::selector::Selector;
@@ -59,7 +60,7 @@ pub struct Client {
     stream: TcpStream,
     interests: Interest,
     token: Token,
-    client_to_network: Ipv4PacketBuffer,
+    client_to_network: IpPacketBuffer,
     network_to_client: StreamBuffer,
     router: Router,
     close_listener: Box<dyn CloseListener<Client>>,
@@ -198,7 +199,7 @@ impl Client {
             stream,
             interests,
             token: Token(0), // default value, will be set afterwards
-            client_to_network: Ipv4PacketBuffer::new(),
+            client_to_network: IpPacketBuffer::new(),
             network_to_client: StreamBuffer::new(NETWORK_TO_CLIENT_CAPACITY),
             router: Router::new(),
             closed: false,
@@ -374,13 +375,26 @@ impl Client {
     }
 
     fn push_to_network(&mut self, selector: &mut Selector) {
-        while self.push_one_packet_to_network(selector) {
-            self.client_to_network.next();
+        loop {
+            match self.push_one_packet_to_network(selector) {
+                Ok(true) => self.client_to_network.next(),
+                Ok(false) => break,
+                Err(err) => {
+                    // The start of the next packet is unknown. The client will connect again, and
+                    // start from a packet boundary.
+                    error!(
+                        target: TAG,
+                        "Invalid data received from client #{}, disconnecting it: {}", self.id, err
+                    );
+                    self.close(selector);
+                    break;
+                }
+            }
         }
     }
 
-    fn push_one_packet_to_network(&mut self, selector: &mut Selector) -> bool {
-        match self.client_to_network.as_ipv4_packet() {
+    fn push_one_packet_to_network(&mut self, selector: &mut Selector) -> io::Result<bool> {
+        match self.client_to_network.as_ip_packet()? {
             Some(ref packet) => {
                 let mut client_channel = ClientChannel::new(
                     &mut self.network_to_client,
@@ -391,9 +405,9 @@ impl Client {
                 );
                 self.router
                     .send_to_network(selector, &mut client_channel, packet);
-                true
+                Ok(true)
             }
-            None => false,
+            None => Ok(false),
         }
     }
 

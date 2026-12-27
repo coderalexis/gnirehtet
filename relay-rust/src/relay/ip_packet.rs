@@ -15,9 +15,11 @@
  * limitations under the License.
  */
 
+use super::ipv4_header::{self, IPV4_MIN_HEADER_LENGTH};
 use super::ipv4_packet::Ipv4Packet;
-use super::ipv6_header::IPV6_HEADER_LENGTH;
+use super::ipv6_header::{self, IPV6_HEADER_LENGTH};
 use super::ipv6_packet::Ipv6Packet;
+use std::io;
 
 /// Maximum length of an IPv4 packet, including its header.
 pub const MAX_IPV4_PACKET_LENGTH: usize = 65535;
@@ -83,5 +85,32 @@ impl<'a> IpPacket<'a> {
             IpPacket::V4(_) => 4,
             IpPacket::V6(_) => 6,
         }
+    }
+}
+
+/// Read the total length of the packet of any version stored at the beginning of `raw`.
+///
+/// Return `None` if there are not enough bytes. It fails if they are not the start of an IP packet.
+pub fn peek_length(raw: &[u8]) -> io::Result<Option<usize>> {
+    let version = match raw.first() {
+        Some(byte) => byte >> 4,
+        None => return Ok(None),
+    };
+    let (length, min_length) = match version {
+        4 => (ipv4_header::peek_length(raw), IPV4_MIN_HEADER_LENGTH),
+        6 => (ipv6_header::peek_length(raw), IPV6_HEADER_LENGTH),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unsupported IP version: {}", version),
+            ));
+        }
+    };
+    match length {
+        Some(length) if length < min_length => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Invalid IPv{} packet length: {}", version, length),
+        )),
+        length => Ok(length),
     }
 }

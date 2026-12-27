@@ -24,6 +24,7 @@ use std::time::Instant;
 use super::binary;
 use super::client::{Client, ClientChannel};
 use super::connection::{Connection, ConnectionId};
+use super::ip_packet::IpPacket;
 use super::ipv4_header::Protocol;
 use super::ipv4_packet::Ipv4Packet;
 use super::selector::Selector;
@@ -57,8 +58,15 @@ impl Router {
         &mut self,
         selector: &mut Selector,
         client_channel: &mut ClientChannel,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) {
+        let ipv4_packet = match *ip_packet {
+            IpPacket::V4(ref ipv4_packet) => ipv4_packet,
+            IpPacket::V6(_) => {
+                debug!(target: TAG, "Dropping IPv6 packet (not supported yet)");
+                return;
+            }
+        };
         if ipv4_packet.is_valid() {
             if self.is_stray_tcp_packet(ipv4_packet) {
                 debug!(

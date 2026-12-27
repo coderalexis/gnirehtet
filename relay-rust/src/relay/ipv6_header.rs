@@ -100,17 +100,11 @@ impl Ipv6HeaderData {
     }
 }
 
-pub fn peek_version_length(raw: &[u8]) -> Option<(u8, usize)> {
-    if raw.len() < 6 {
-        // not enough data to know the payload length
-        return None;
-    }
-    let version = raw[0] >> 4;
-    if version != 6 {
-        return None;
-    }
-    let payload_length = BigEndian::read_u16(&raw[4..6]);
-    Some((version, IPV6_HEADER_LENGTH + usize::from(payload_length)))
+/// Read the total length of an IPv6 packet, or `None` if there are not enough bytes.
+pub fn peek_length(raw: &[u8]) -> Option<usize> {
+    // payload length (without the header) is 16 bits starting at offset 4
+    raw.get(4..6)
+        .map(|length| IPV6_HEADER_LENGTH + BigEndian::read_u16(length) as usize)
 }
 
 // shared definition for Ipv6Header and Ipv6HeaderMut
@@ -258,14 +252,15 @@ mod tests {
     }
 
     #[test]
-    fn peek_length() {
-        let raw = create_header();
-        let (version, length) = peek_version_length(&raw).unwrap();
-        assert_eq!(6, version);
-        assert_eq!(52, length);
-        let empty: [u8; 0] = [];
-        assert!(peek_version_length(&empty).is_none());
-        let short = [0x60u8, 0, 0];
-        assert!(peek_version_length(&short).is_none());
+    fn peek_length_unavailable() {
+        assert!(peek_length(&[]).is_none());
+        assert!(peek_length(&[0x60, 0, 0, 0, 1]).is_none());
+    }
+
+    #[test]
+    fn peek_length_available() {
+        assert_eq!(Some(52), peek_length(&create_header()));
+        assert_eq!(Some(40), peek_length(&[0x60, 0, 0, 0, 0, 0]));
+        assert_eq!(Some(65575), peek_length(&[0x60, 0, 0, 0, 0xff, 0xff]));
     }
 }

@@ -106,16 +106,11 @@ impl Ipv4HeaderData {
     }
 }
 
-pub fn peek_version_length(raw: &[u8]) -> Option<(u8, u16)> {
-    if raw.len() >= 4 {
-        // version is stored in the 4 first bits
-        let version = raw[0] >> 4;
-        // packet length is 16 bits starting at offset 2
-        let length = BigEndian::read_u16(&raw[2..4]);
-        Some((version, length))
-    } else {
-        None
-    }
+/// Read the total length of an IPv4 packet, or `None` if there are not enough bytes.
+pub fn peek_length(raw: &[u8]) -> Option<usize> {
+    // packet length is 16 bits starting at offset 2
+    raw.get(2..4)
+        .map(|length| BigEndian::read_u16(length) as usize)
 }
 
 // shared definition for Ipv4Header and Ipv4HeaderMut
@@ -328,18 +323,14 @@ mod tests {
     }
 
     #[test]
-    fn peek_version_length_unavailable() {
-        let raw: [u8; 0] = [];
-        assert!(peek_version_length(&raw).is_none());
-        let raw = [0x40, 2];
-        assert!(peek_version_length(&raw).is_none());
+    fn peek_length_unavailable() {
+        assert!(peek_length(&[]).is_none());
+        assert!(peek_length(&[0x45, 0, 1]).is_none());
     }
 
     #[test]
-    fn peek_version_length_available() {
-        let raw = [4u8 << 4 | 5, 0, 0x01, 0x23];
-        let (version, length) = peek_version_length(&raw).unwrap();
-        assert_eq!(4, version);
-        assert_eq!(0x123, length);
+    fn peek_length_available() {
+        assert_eq!(Some(0x123), peek_length(&[0x45, 0, 0x01, 0x23]));
+        assert_eq!(Some(65535), peek_length(&[0x45, 0, 0xff, 0xff, 0]));
     }
 }
