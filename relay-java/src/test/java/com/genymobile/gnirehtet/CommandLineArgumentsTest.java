@@ -153,7 +153,7 @@ public class CommandLineArgumentsTest {
     @Test
     public void testInvalidDnsServersAreRejected() {
         String[] invalid = {"", "dns.google", "8.8.8.8,foo", "8.8.8.8, 1.1.1.1", " 8.8.8.8", "8.8.8.8,", ",8.8.8.8", "8.8.8.8,,1.1.1.1",
-                "8.8.8", "8.8.8.256", "8.8.8.8:53", "8.8.8.8/32"};
+                "8.8.8", "8.8.8.256", "08.8.8.8", "8.8.8.8:53", "8.8.8.8/32"};
         for (String dnsServers : invalid) {
             assertInvalidValue(ACCEPT_ALL, "expected an IP address", "-d", dnsServers);
         }

@@ -36,20 +36,22 @@ public class RoutesTest {
         Routes.check("0.0.0.0/0");
         Routes.check("10.0.0.0/8");
         Routes.check("1.2.3.4");
+        Routes.check("10.0.0.0/08");
         Routes.check("1.2.3.4/32,1.2.3.4/31,128.0.0.0/1,192.168.128.0/17,255.255.255.255");
     }
 
     @Test
     public void testInvalidAddresses() {
         for (String routes : new String[] {"", "/0", "abc", "example.com", "10.0.0/8", "10.0.0.0.0/8", "10.0.0.256", "0.0.0.0/0,",
-            "0.0.0.0/0, 10.0.0.0/8"}) {
+            "0.0.0.0/0, 10.0.0.0/8", "010.0.0.0/8", "10.00.0.0/8", "0.0.0.00/0", "1.2.3.04", "0x0a.0.0.0/8", "10.0.0.\u0660/8"}) {
             assertInvalid(routes, "Invalid address in route");
         }
     }
 
     @Test
     public void testInvalidPrefixLengths() {
-        for (String routes : new String[] {"0.0.0.0/33", "0.0.0.0/", "0.0.0.0/-1", "0.0.0.0/a", "0.0.0.0/255.0.0.0", "1.2.3.4,0.0.0.0/0/0"}) {
+        for (String routes : new String[] {"0.0.0.0/33", "0.0.0.0/", "0.0.0.0/-1", "0.0.0.0/a", "0.0.0.0/255.0.0.0", "10.0.0.0/\u0668",
+            "1.2.3.4,0.0.0.0/0/0"}) {
             assertInvalid(routes, "Invalid prefix length in route");
         }
     }

@@ -65,6 +65,10 @@ public final class Routes {
 
     // Return -1 if the prefix length is invalid.
     private static int parsePrefixLength(String value) {
+        if (!value.matches("\\+?\\d+")) {
+            // parseInt() also accepts the digits of other alphabets
+            return -1;
+        }
         try {
             int prefixLength = Integer.parseInt(value);
             return prefixLength >= 0 && prefixLength <= MAX_PREFIX_LENGTH ? prefixLength : -1;

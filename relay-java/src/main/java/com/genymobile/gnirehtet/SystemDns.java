@@ -110,7 +110,8 @@ public final class SystemDns {
         }
         byte[] raw = new byte[4];
         for (int i = 0; i < 4; ++i) {
-            if (!parts[i].matches("\\d{1,3}")) {
+            // no leading zero: the other programs do not all agree on its meaning (it may be an octal number)
+            if (!parts[i].matches("0|[1-9]\\d{0,2}")) {
                 return null;
             }
             int part = Integer.parseInt(parts[i]);
