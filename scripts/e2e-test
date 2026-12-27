@@ -104,7 +104,8 @@ check() { # check <description> <command...>
 }
 
 dev() { "$ADB" shell "$@" 2>/dev/null | tr -d '\r'; }
-dev_run() { dev sh $DEVICE_SCRIPT "$@"; } # run a command of e2e_device.sh
+# run a command of e2e_device.sh (a stalled connection would never complete)
+dev_run() { dev "timeout 180 sh $DEVICE_SCRIPT $*; [ \$? -eq 124 ] && pkill -x nc && pkill -x sleep"; }
 relay() { "${RELAY[@]}" "$@"; }
 
 stop_process() { # stop a process started in the background (and its children)
@@ -292,13 +293,22 @@ record_transfers() {
 start_load() { # start_load <downloads> <uploads>
     dev touch $DEVICE_FLAG
     load_lines=$(server_lines)
-    dev_run load $DEVICE_FLAG "$1" "$2" "$host" $DOWNLOAD_PORT $UPLOAD_PORT $DEVICE_FILE > /dev/null &
+    dev sh $DEVICE_SCRIPT load $DEVICE_FLAG "$1" "$2" "$host" $DOWNLOAD_PORT $UPLOAD_PORT $DEVICE_FILE > /dev/null &
     load_pid=$!
     sleep 1
 }
 
 stop_load() { # stop_load <name>
+    local i
     dev rm -f $DEVICE_FLAG
+    for ((i = 0; i < 240; i++)); do
+        kill -0 "$load_pid" 2> /dev/null || break
+        sleep 0.5
+    done
+    if kill -0 "$load_pid" 2> /dev/null; then
+        fail "${prefix}$1: some transfers are stalled"
+        dev "pkill -x nc; pkill -x sleep" > /dev/null
+    fi
     wait "$load_pid"
     sleep 1
     record_transfers "$1" "$load_lines" --simultaneous
