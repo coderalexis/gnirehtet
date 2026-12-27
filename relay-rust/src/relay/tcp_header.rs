@@ -349,7 +349,7 @@ impl<'a> TcpHeaderMut<'a> {
     }
 
     #[inline]
-    fn set_data_offset(&mut self, data_offset: u8) {
+    pub fn set_data_offset(&mut self, data_offset: u8) {
         let mut data_offset_and_flags = BigEndian::read_u16(&self.raw[12..14]);
         data_offset_and_flags = data_offset_and_flags & 0x0FFF | (u16::from(data_offset) << 12);
         BigEndian::write_u16(&mut self.raw[12..14], data_offset_and_flags);

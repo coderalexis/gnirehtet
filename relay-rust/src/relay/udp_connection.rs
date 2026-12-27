@@ -28,8 +28,8 @@ use super::binary;
 use super::client::{Client, ClientChannel};
 use super::connection::{Connection, ConnectionId};
 use super::datagram_buffer::DatagramBuffer;
+use super::ip_header::IpHeader;
 use super::ip_packet::MAX_PACKET_LENGTH;
-use super::ipv4_header::Ipv4Header;
 use super::ipv4_packet::Ipv4Packet;
 use super::packetizer::Packetizer;
 use super::selector::Selector;
@@ -57,12 +57,12 @@ impl UdpConnection {
         selector: &mut Selector,
         id: ConnectionId,
         client: Weak<RefCell<Client>>,
-        ipv4_header: Ipv4Header,
+        ip_header: IpHeader,
         transport_header: TransportHeader,
     ) -> io::Result<Rc<RefCell<Self>>> {
         cx_info!(target: TAG, id, "Open");
         let socket = Self::create_socket(&id)?;
-        let packetizer = Packetizer::new(&ipv4_header, &transport_header);
+        let packetizer = Packetizer::new(&ip_header, &transport_header);
         let interests = Interest::READABLE;
         let rc = Rc::new(RefCell::new(Self {
             id,
@@ -191,25 +191,25 @@ impl UdpConnection {
     }
 
     fn read(&mut self, selector: &mut Selector) -> io::Result<()> {
-        let ipv4_packet = self.network_to_client.packetize(&mut self.socket)?;
+        let ip_packet = self.network_to_client.packetize(&mut self.socket)?;
         let client_rc = self.client.upgrade().expect("Expected client not found");
         match client_rc
             .borrow_mut()
-            .send_datagram_to_client(selector, &ipv4_packet)
+            .send_datagram_to_client(selector, &ip_packet)
         {
             Ok(_) => {
                 cx_debug!(
                     target: TAG,
                     self.id,
                     "Packet ({} bytes) sent to client",
-                    ipv4_packet.length()
+                    ip_packet.length()
                 );
                 if log_enabled!(target: TAG, Level::Trace) {
                     cx_trace!(
                         target: TAG,
                         self.id,
                         "{}",
-                        binary::build_packet_string(ipv4_packet.raw())
+                        binary::build_packet_string(ip_packet.raw())
                     );
                 }
             }

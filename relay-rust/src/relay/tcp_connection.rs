@@ -31,8 +31,8 @@ use super::binary;
 use super::client::{Client, ClientChannel};
 use super::connection::{Connection, ConnectionId};
 use super::forced_loss::ForcedLoss;
-use super::ip_packet::MAX_PACKET_LENGTH;
-use super::ipv4_header::Ipv4Header;
+use super::ip_header::IpHeader;
+use super::ip_packet::{IpPacket, MAX_PACKET_LENGTH};
 use super::ipv4_packet::Ipv4Packet;
 use super::packet_source::PacketSource;
 use super::packetizer::Packetizer;
@@ -45,9 +45,7 @@ use super::transport_header::{TransportHeader, TransportHeaderMut};
 const TAG: &str = "TcpConnection";
 
 // same value as GnirehtetService.MTU in the client
-const MTU: u16 = 0x4000;
-// 20 bytes for IP headers, 20 bytes for TCP headers
-const MAX_PAYLOAD_LENGTH: u16 = MTU - 20 - 20_u16;
+const MTU: usize = 0x4000;
 
 // Capacity of the buffer storing the data received from the client until they are written to the
 // network socket
@@ -246,14 +244,14 @@ impl TcpConnection {
         selector: &mut Selector,
         id: ConnectionId,
         client: Weak<RefCell<Client>>,
-        ipv4_header: Ipv4Header,
+        ip_header: IpHeader,
         transport_header: TransportHeader,
     ) -> io::Result<Rc<RefCell<Self>>> {
         cx_info!(target: TAG, id, "Open");
         let stream = Self::create_stream(&id)?;
 
         let tcp_header = Self::tcp_header_of_transport(transport_header);
-        let packetizer = Self::create_packetizer(&ipv4_header, &tcp_header);
+        let packetizer = Self::create_packetizer(&ip_header, &tcp_header);
 
         // interests will be set on the first packet received
         // set the initial value now so that they won't need to be updated
@@ -300,7 +298,7 @@ impl TcpConnection {
 
     /// Create the packetizer building the packets to send to the client, in response to the
     /// packets having the headers passed as parameters.
-    fn create_packetizer(ipv4_header: &Ipv4Header, tcp_header: &TcpHeader) -> Packetizer {
+    fn create_packetizer(ip_header: &IpHeader, tcp_header: &TcpHeader) -> Packetizer {
         // shrink the TCP options to pass a minimal refrence header to the packetizer
         let mut shrinked_tcp_header_raw = [0u8; 20];
         shrinked_tcp_header_raw.copy_from_slice(&tcp_header.raw()[..20]);
@@ -317,7 +315,7 @@ impl TcpConnection {
             .bind(&shrinked_tcp_header_raw)
             .into();
 
-        Packetizer::new(ipv4_header, &shrinked_transport_header)
+        Packetizer::new(ip_header, &shrinked_transport_header)
     }
 
     /// Reject a packet which does not belong to any connection and does not open one (typically a
@@ -328,12 +326,13 @@ impl TcpConnection {
         ipv4_packet: &Ipv4Packet,
     ) {
         let (ipv4_header, transport_header) = ipv4_packet.headers();
+        let ip_header = IpHeader::V4(ipv4_header);
         let tcp_header = Self::tcp_header_of_transport(transport_header.expect("No transport"));
         if tcp_header.is_rst() {
             // never reply to a RST
             return;
         }
-        let mut packetizer = Self::create_packetizer(&ipv4_header, &tcp_header);
+        let mut packetizer = Self::create_packetizer(&ip_header, &tcp_header);
         {
             let mut response_header =
                 Self::tcp_header_of_transport_mut(packetizer.transport_header_mut());
@@ -528,11 +527,11 @@ impl TcpConnection {
     fn send_to_client(
         client: &Weak<RefCell<Client>>,
         selector: &mut Selector,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) -> io::Result<()> {
         let client_rc = client.upgrade().expect("Expected client not found");
         let mut client = client_rc.borrow_mut();
-        client.send_to_client(selector, ipv4_packet)
+        client.send_to_client(selector, ip_packet)
     }
 
     /// Borrow self.client and send empty packet to it
@@ -553,30 +552,23 @@ impl TcpConnection {
     /// option, which enables it in both directions.
     fn send_syn_ack_to_client(&mut self, selector: &mut Selector) {
         let flags = tcp_header::FLAG_SYN | tcp_header::FLAG_ACK;
+        Self::update_headers(&mut self.network_to_client, &self.tcb, flags);
 
-        // the packetizer only builds packets without TCP options, so append them manually
-        let mut raw = Self::create_empty_response_packet(
-            &self.id,
-            &mut self.network_to_client,
-            &self.tcb,
-            flags,
-        )
-        .raw()
-        .to_vec();
-        // the packet has no payload and its TCP header has no options (20 bytes)
-        let tcp_index = raw.len() - 20;
-        raw.extend_from_slice(&tcp_header::mss_option(MAX_PAYLOAD_LENGTH));
+        let mut options = tcp_header::mss_option(self.max_payload_length() as u16).to_vec();
         if self.tcb.client_window_shift.is_some() {
-            raw.extend_from_slice(&tcp_header::window_scale_option(WINDOW_SHIFT));
+            options.extend_from_slice(&tcp_header::window_scale_option(WINDOW_SHIFT));
         }
-        let total_length = raw.len() as u16;
-        raw[2..4].copy_from_slice(&total_length.to_be_bytes());
-        let data_offset = ((raw.len() - tcp_index) / 4) as u8;
-        raw[tcp_index + 12] = (raw[tcp_index + 12] & 0x0F) | (data_offset << 4);
-
-        let mut ipv4_packet = Ipv4Packet::parse(&mut raw).expect("Invalid SYN/ACK packet");
-        ipv4_packet.compute_checksums();
-        if let Err(err) = Self::send_to_client(&self.client, selector, &ipv4_packet) {
+        cx_debug!(
+            target: TAG,
+            self.id,
+            "Sending SYN/ACK to client {}",
+            self.tcb.numbers()
+        );
+        let mut raw = Vec::new();
+        let ip_packet = self
+            .network_to_client
+            .packetize_tcp_options(&options, &mut raw);
+        if let Err(err) = Self::send_to_client(&self.client, selector, &ip_packet) {
             // the client will retransmit its SYN
             cx_warn!(
                 target: TAG,
@@ -597,13 +589,13 @@ impl TcpConnection {
         client_channel: &mut ClientChannel,
         flags: u16,
     ) {
-        let ipv4_packet = Self::create_empty_response_packet(
+        let ip_packet = Self::create_empty_response_packet(
             &self.id,
             &mut self.network_to_client,
             &self.tcb,
             flags,
         );
-        if let Err(err) = client_channel.send_to_client(selector, &ipv4_packet) {
+        if let Err(err) = client_channel.send_to_client(selector, &ip_packet) {
             // losing such an empty packet will not break the TCP connection
             cx_warn!(
                 target: TAG,
@@ -634,7 +626,7 @@ impl TcpConnection {
             let offset = self.sent_len();
             let unsent = self.send_buffer.len().saturating_sub(offset);
             let window = self.tcb.remaining_client_window() as usize;
-            let len = cmp::min(cmp::min(unsent, window), MAX_PAYLOAD_LENGTH as usize);
+            let len = cmp::min(cmp::min(unsent, window), self.max_payload_length());
             if len == 0 {
                 break;
             }
@@ -653,13 +645,13 @@ impl TcpConnection {
                 true
             } else {
                 let mut source = &self.send_buffer.slice_from(offset)[..len];
-                let ipv4_packet = self
+                let ip_packet = self
                     .network_to_client
                     .packetize_read(&mut source, Some(len))
                     .expect("Reading from memory cannot fail")
                     .expect("The payload is not empty");
                 client_channel
-                    .send_stream_data_to_client(selector, &ipv4_packet)
+                    .send_stream_data_to_client(selector, &ip_packet)
                     .is_ok()
             };
             if !sent {
@@ -689,6 +681,11 @@ impl TcpConnection {
                 self.resend_fin(selector, client_channel);
             }
         }
+    }
+
+    /// Maximum number of bytes of data per packet, in both directions (it depends on the IP version).
+    fn max_payload_length(&self) -> usize {
+        MTU - self.network_to_client.headers_length()
     }
 
     /// Number of bytes of the send buffer which are already sent (the sequence number also counts
@@ -1095,7 +1092,7 @@ impl TcpConnection {
         packetizer: &'a mut Packetizer,
         tcb: &Tcb,
         flags: u16,
-    ) -> Ipv4Packet<'a> {
+    ) -> IpPacket<'a> {
         Self::update_headers(packetizer, tcb, flags);
         cx_debug!(
             target: TAG,
@@ -1107,16 +1104,16 @@ impl TcpConnection {
         if (flags & tcp_header::FLAG_ACK) != 0 {
             cx_debug!(target: TAG, id, "Acking {}", tcb.numbers());
         }
-        let ipv4_packet = packetizer.packetize_empty_payload();
+        let ip_packet = packetizer.packetize_empty_payload();
         if log_enabled!(target: TAG, Level::Trace) {
             cx_trace!(
                 target: TAG,
                 id,
                 "{}",
-                binary::build_packet_string(ipv4_packet.raw())
+                binary::build_packet_string(ip_packet.raw())
             );
         }
-        ipv4_packet
+        ip_packet
     }
 
     fn expected_interests(&self) -> Option<Interest> {

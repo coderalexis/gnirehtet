@@ -27,14 +27,13 @@ mod datagram_buffer;
 mod forced_loss;
 #[macro_use]
 mod interrupt;
+mod ip_header;
 #[allow(dead_code)] // not entirely used yet
 mod ip_packet;
 mod ip_packet_buffer;
 mod ipv4_header;
 mod ipv4_packet;
-#[allow(dead_code)] // not used yet
 mod ipv6_header;
-#[allow(dead_code)] // not used yet
 mod ipv6_packet;
 mod packet_source;
 mod packetizer;

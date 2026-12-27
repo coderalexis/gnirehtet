@@ -15,11 +15,12 @@
  * limitations under the License.
  */
 
+use super::ip_header::{IpHeader, IpHeaderData};
 use super::ipv4_header::{self, Protocol, IPV4_MIN_HEADER_LENGTH};
 use super::ipv4_packet::Ipv4Packet;
 use super::ipv6_header::{self, IPV6_HEADER_LENGTH};
 use super::ipv6_packet::Ipv6Packet;
-use super::transport_header::TransportHeaderData;
+use super::transport_header::{TransportHeader, TransportHeaderData};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -49,6 +50,41 @@ impl<'a> IpPacket<'a> {
         }
     }
 
+    pub fn new(
+        raw: &'a mut [u8],
+        ip_header_data: IpHeaderData,
+        transport_header_data: TransportHeaderData,
+    ) -> Self {
+        match ip_header_data {
+            IpHeaderData::V4(data) => {
+                IpPacket::V4(Ipv4Packet::new(raw, data, transport_header_data))
+            }
+            IpHeaderData::V6(data) => {
+                IpPacket::V6(Ipv6Packet::new(raw, data, transport_header_data))
+            }
+        }
+    }
+
+    pub fn headers(&self) -> (IpHeader<'_>, Option<TransportHeader<'_>>) {
+        match *self {
+            IpPacket::V4(ref p) => {
+                let (ipv4_header, transport_header) = p.headers();
+                (IpHeader::V4(ipv4_header), transport_header)
+            }
+            IpPacket::V6(ref p) => {
+                let (ipv6_header, transport_header) = p.headers();
+                (IpHeader::V6(ipv6_header), transport_header)
+            }
+        }
+    }
+
+    pub fn compute_checksums(&mut self) {
+        match *self {
+            IpPacket::V4(ref mut p) => p.compute_checksums(),
+            IpPacket::V6(ref mut p) => p.compute_checksums(),
+        }
+    }
+
     #[inline]
     pub fn raw(&self) -> &[u8] {
         match *self {
@@ -70,6 +106,14 @@ impl<'a> IpPacket<'a> {
         match *self {
             IpPacket::V4(ref p) => p.payload(),
             IpPacket::V6(ref p) => p.payload(),
+        }
+    }
+
+    #[inline]
+    pub fn transport_header(&self) -> Option<TransportHeader<'_>> {
+        match *self {
+            IpPacket::V4(ref p) => p.transport_header(),
+            IpPacket::V6(ref p) => p.transport_header(),
         }
     }
 

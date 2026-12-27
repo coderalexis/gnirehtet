@@ -24,6 +24,7 @@ use std::time::Instant;
 use super::binary;
 use super::client::{Client, ClientChannel};
 use super::connection::{Connection, ConnectionId};
+use super::ip_header::IpHeader;
 use super::ip_packet::IpPacket;
 use super::ipv4_header::Protocol;
 use super::ipv4_packet::Ipv4Packet;
@@ -148,20 +149,21 @@ impl Router {
         ipv4_packet: &Ipv4Packet,
     ) -> io::Result<Rc<RefCell<dyn Connection>>> {
         let (ipv4_header, transport_header) = ipv4_packet.headers();
+        let ip_header = IpHeader::V4(ipv4_header);
         let transport_header = transport_header.expect("No transport");
         match id.protocol() {
             Protocol::Tcp => Ok(TcpConnection::create(
                 selector,
                 id,
                 client,
-                ipv4_header,
+                ip_header,
                 transport_header,
             )?),
             Protocol::Udp => Ok(UdpConnection::create(
                 selector,
                 id,
                 client,
-                ipv4_header,
+                ip_header,
                 transport_header,
             )?),
             p => Err(io::Error::other(format!("Unsupported protocol: {:?}", p))),

@@ -27,9 +27,8 @@ use std::time::Instant;
 
 use super::binary;
 use super::close_listener::CloseListener;
-use super::ip_packet::MAX_PACKET_LENGTH;
+use super::ip_packet::{IpPacket, MAX_PACKET_LENGTH};
 use super::ip_packet_buffer::IpPacketBuffer;
-use super::ipv4_packet::Ipv4Packet;
 use super::packet_source::PacketSource;
 use super::router::Router;
 use super::selector::Selector;
@@ -106,9 +105,9 @@ impl<'a> ClientChannel<'a> {
     pub fn send_to_client(
         &mut self,
         selector: &mut Selector,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) -> io::Result<()> {
-        self.send(selector, ipv4_packet, 0)
+        self.send(selector, ip_packet, 0)
     }
 
     // Functionally equivalent to Client::send_stream_data_to_client(), except that it does not
@@ -116,11 +115,11 @@ impl<'a> ClientChannel<'a> {
     pub fn send_stream_data_to_client(
         &mut self,
         selector: &mut Selector,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) -> io::Result<()> {
         self.send(
             selector,
-            ipv4_packet,
+            ip_packet,
             CONTROL_PACKETS_RESERVE + DATAGRAMS_RESERVE,
         )
     }
@@ -130,20 +129,20 @@ impl<'a> ClientChannel<'a> {
     pub fn send_datagram_to_client(
         &mut self,
         selector: &mut Selector,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) -> io::Result<()> {
-        self.send(selector, ipv4_packet, CONTROL_PACKETS_RESERVE)
+        self.send(selector, ip_packet, CONTROL_PACKETS_RESERVE)
     }
 
     // Send a packet only if it would leave at least "reserve" bytes available in the buffer
     fn send(
         &mut self,
         selector: &mut Selector,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
         reserve: usize,
     ) -> io::Result<()> {
-        if ipv4_packet.length() + reserve <= self.network_to_client.remaining() {
-            self.network_to_client.read_from(ipv4_packet.raw());
+        if ip_packet.length() + reserve <= self.network_to_client.remaining() {
+            self.network_to_client.read_from(ip_packet.raw());
             self.update_interests(selector);
             Ok(())
         } else {
@@ -339,9 +338,9 @@ impl Client {
     pub fn send_to_client(
         &mut self,
         selector: &mut Selector,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) -> io::Result<()> {
-        self.channel().send_to_client(selector, ipv4_packet)
+        self.channel().send_to_client(selector, ip_packet)
     }
 
     /// Send a datagram (UDP) packet to the client.
@@ -351,10 +350,9 @@ impl Client {
     pub fn send_datagram_to_client(
         &mut self,
         selector: &mut Selector,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) -> io::Result<()> {
-        self.channel()
-            .send_datagram_to_client(selector, ipv4_packet)
+        self.channel().send_datagram_to_client(selector, ip_packet)
     }
 
     fn send_id(&mut self) -> io::Result<()> {
