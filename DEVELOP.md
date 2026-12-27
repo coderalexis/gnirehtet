@@ -93,8 +93,9 @@ environment variables change what is tested, for example:
     GNIREHTET_TEST_DROP_EVERY=50 scripts/e2e-test ...
 
 Execute `scripts/e2e-test` without any argument to list them. `E2E_FAMILY`
-selects the IP version (`4`, `6` or `both`): IPv6 requires a relay server
-supporting it.
+selects the IP version (`4`, `6` or `both`): IPv6 requires the Rust relay server.
+It does not require any IPv6 connectivity, because the device only exchanges data
+with the computer (`fd00::1` is mapped to `::1`).
 
 To compare the performance of two versions, use release builds, the same device,
 the same cable and the same USB port, and repeat the tests to know the variation
@@ -181,7 +182,8 @@ results.
 The client registers itself as a [VPN], in order to intercept the whole device
 network traffic.
 
-It exchanges raw [IPv4 packets] as `byte[]` with the device:
+It exchanges raw IP packets ([IPv4][IPv4 packets] and, optionally,
+[IPv6][IPv6 packets]) as `byte[]` with the device:
  - it receives packets from the Android applications or system;
  - it must forge response packets.
 
@@ -211,6 +213,7 @@ communicates with the clients (the private peers), by using a very specific
 
 [VPN]: https://developer.android.com/reference/android/net/VpnService.html
 [IPv4 packets]: https://en.wikipedia.org/wiki/IPv4#Packet_structure
+[IPv6 packets]: https://en.wikipedia.org/wiki/IPv6_packet
 [OSI model]: https://en.wikipedia.org/wiki/OSI_model
 [berkeley]: https://en.wikipedia.org/wiki/Berkeley_sockets
 [NAT]: https://en.wikipedia.org/wiki/Network_address_translation
@@ -227,7 +230,13 @@ We control the application through intents to [`GnirehtetActivity`].
 
 Some configuration options may be passed as extra parameters, converted to a
 [`VpnConfiguration`] instance. Currently, the user can configure the DNS servers
-to use.
+and the routes to use.
+
+The VPN always has the IPv4 address `10.0.0.2`. If at least one of the routes is
+an IPv6 route, then it also has the address `fd00::2`, and the IPv6 packets are
+forwarded to the relay server. Otherwise, they are dropped: the system sends some
+IPv6 packets on the VPN interface even if it has no IPv6 address, but the relay
+server may not support them.
 
 The very first time, Android requests to the user the permission to enable the
 VPN. In that case, the API requires to call [`startActivityForResult`]. This
@@ -242,7 +251,8 @@ running.
 To send response packets to the system, we must write one packet at a time to
 the VPN interface. Since we receive packets from the relay server over a TCP
 connection, we have to split writes at packet boundaries: this is the purpose
-of [`IPPacketOutputStream`].
+of [`IPPacketOutputStream`]. If the tunnel is reconnected, or if the data are
+invalid, the boundaries are lost, so it starts again from a new connection.
 
 [`VpnService`]: https://developer.android.com/reference/android/net/VpnService.html
 [`GnirehtetService`]: app/src/main/java/com/genymobile/gnirehtet/GnirehtetService.java
@@ -329,6 +339,21 @@ by a client succeeds whenever a port redirection is enabled (typically through
 first _read_ will fail.
 
 
+The raw packets are sent one after the other, in both directions, without any
+delimiter or additional header: the length of every packet is read from its IP
+header. The packets of both IP versions may be interleaved, the version is stored
+in the first 4 bits.
+
+In **Rust**, this is implemented by [`IpPacketBuffer`][rust/ip-packet-buffer]. If
+the version or the length is invalid, then the start of the next packet is
+unknown. In that case, the relay server disconnects the client, which connects
+again a few seconds later. It does not search for the next valid header, because a
+part of a payload may look like a header. If only the content of a packet is
+malformed, then this packet is dropped.
+
+[rust/ip-packet-buffer]: relay-rust/src/relay/ip\_packet\_buffer.rs
+
+
 ### Packets
 
 A class representing an _IPv4 packet_
@@ -361,6 +386,10 @@ the raw array and the _header data_:
    - data: `Ipv4HeaderData`
    - view: `Ipv4Header<'a>`
    - mutable view: `Ipv4HeaderMut<'a>`
+ - [`ipv6_header`][rust/ipv6-header]:
+   - data: `Ipv6HeaderData`
+   - view: `Ipv6Header<'a>`
+   - mutable view: `Ipv6HeaderMut<'a>`
  - [`tcp_header`][rust/tcp-header]:
    - data: `TcpHeaderData`
    - view: `TcpHeader<'a>`
@@ -378,7 +407,14 @@ dispatch calls to _UDP_ and _TCP_ header classes:
    - view: `TransportHeader<'a>`
    - mutable view: `TransportHeaderMut<'a>`
 
+In the same way, [`IpPacket`][rust/ip-packet] and [`IpHeader`][rust/ip-header]
+are either an IPv4 or an IPv6 packet or header. The router and the connections only
+use them, so they do not depend on the IP version.
+
+[rust/ip-packet]: relay-rust/src/relay/ip\_packet.rs
+[rust/ip-header]: relay-rust/src/relay/ip\_header.rs
 [rust/ipv4-header]: relay-rust/src/relay/ipv4\_header.rs
+[rust/ipv6-header]: relay-rust/src/relay/ipv6\_header.rs
 [rust/tcp-header]: relay-rust/src/relay/tcp\_header.rs
 [rust/udp-header]: relay-rust/src/relay/udp\_header.rs
 [rust/transport-header]: relay-rust/src/relay/transport\_header.rs
@@ -510,6 +546,74 @@ sources_ ([`PacketSource`][java/PacketSource] |
 [mio/reregister]: https://docs.rs/mio/0.6.10/mio/struct.Poll.html#method.reregister
 [java/PacketSource]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/PacketSource.java
 [rust/packet-source]: relay-rust/src/relay/packet\_source.rs
+
+
+### IPv6
+
+Only the **Rust** relay server supports IPv6. The **Java** one rejects the options
+which would enable it on the client.
+
+The client enables IPv6 only if it receives an IPv6 route, so the protocol between
+the client and the relay server is the same as before, and nothing changes if IPv6
+is not requested. The option `-6` adds `::/0` to the routes, unless this computer
+has no route to the IPv6 Internet. This is checked by connecting a UDP socket, which
+does not send anything (see [`ipv6.rs`][rust/ipv6]).
+
+[rust/ipv6]: relay-rust/src/ipv6.rs
+
+The differences with IPv4 are:
+
+ - The length field does not include the header, so a packet may contain
+   40 + 65535 = 65575 bytes: its length must not be stored on 16 bits, and every
+   buffer containing packets must take it into account (`MAX_PACKET_LENGTH`).
+ - The maximum segment size of TCP is the MTU minus 60 bytes, instead of 40.
+ - The IP header has no checksum. The checksum of UDP, which is optional over IPv4
+   (the relay server does not compute it), is mandatory.
+ - `fd00::1` is mapped to `::1`, like `10.0.2.2` to `127.0.0.1`.
+ - If the connection to the destination fails immediately (typically because there
+   is no route), then the relay server replies with a RST, so that the applications
+   fall back to IPv4 without waiting for a timeout. With IPv4, it drops the packet,
+   and the client tries again.
+
+The scope is the same as for IPv4: TCP and UDP connections initiated by the device,
+through the sockets of the computer. The following packets are dropped, and logged
+at the debug level (`-v`):
+
+ - everything which is neither TCP nor UDP, in particular ICMPv6, that the system
+   regularly sends on the VPN interface;
+ - the packets having an extension header, which includes the fragments. The MTU of
+   the VPN is large, so the applications have no reason to send any;
+ - the packets to multicast, link-local or unspecified addresses.
+
+
+#### Origin of the IPv6 support
+
+It reuses a part of [Gnirehtet Community Edition][ce] v2.7.1, by David MANZI, which
+integrates the pull request [Genymobile/gnirehtet#609][pr609], by Jelson Rodrigues,
+and a fix by André Stein. All of them are published under the same license. The
+files keep their copyright notices.
+
+| File | Original commits | Changes |
+|---|---|---|
+| `relay-rust/src/relay/ipv6_packet.rs` | `571244c`, `9ab3922` | almost none |
+| `relay-rust/src/relay/ipv6_header.rs` | `571244c`, `9ab3922` | addresses as `Ipv6Addr` |
+| `relay-rust/src/relay/ip_packet.rs` | `d6b3ce8`, `a67e6f1`, `9ab3922` | more methods, so that the callers do not depend on the version |
+| `relay-rust/src/relay/ip_packet_buffer.rs` | `d6b3ce8`, `9ab3922` | invalid data are an error, instead of skipping bytes |
+| checksums in `tcp_header.rs`, `udp_header.rs` and `transport_header.rs` | `571244c` | small adaptations |
+| `relay-rust/src/relay/connection.rs`, `udp_connection.rs` | `a67e6f1` | only the idea and a few lines; `fd00::1` added |
+| `app/…/IPPacketOutputStream.java` and its test | `72c456a`, `9ab3922` | invalid data are an error |
+| `app/…/Forwarder.java`, `TestForwarder.java` | `72c456a`, `c6e1b3e`, `5585623` | IPv6 packets forwarded only if IPv6 is enabled |
+| `app/…/GnirehtetService.java`, `CIDR.java` | `3395fd8`, `ac8fe20` | no hard-coded IPv6 DNS server |
+
+`3395fd8`, `72c456a`, `571244c`, `d6b3ce8` and `a67e6f1` are by Jelson Rodrigues,
+`9ab3922`, `ac8fe20` and `5585623` by David MANZI, `c6e1b3e` by André Stein.
+
+The packetizer, the TCP connections and the command line have been written again.
+The Community Edition has two packetizers, and its TCP connections do not support
+the retransmission of the lost packets; here, both IP versions share the same code.
+
+[ce]: https://github.com/DavidMANZI-093/gnirehtet
+[pr609]: https://github.com/Genymobile/gnirehtet/pull/609
 
 
 ## Hack

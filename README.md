@@ -26,8 +26,8 @@ allows devices to use the internet connection of the computer they are plugged
 on. It does not require any _root_ access (neither on the device nor on the
 computer). It works on _GNU/Linux_, _Windows_ and _Mac OS_.
 
-Currently, it relays [TCP] and [UDP] over [IPv4] traffic, but it does not
-support [IPv6] (yet?).
+It relays [TCP] and [UDP] traffic over [IPv4] and, with the Rust version, over
+[IPv6] (on demand, see [IPv6](#ipv6)).
 
 [TCP]: https://en.wikipedia.org/wiki/Transmission_Control_Protocol
 [UDP]: https://fr.wikipedia.org/wiki/User_Datagram_Protocol
@@ -49,7 +49,8 @@ Two implementations of _Gnirehtet_ are available:
 ### Which one to choose?
 
 Use the **Rust** implementation. The native binary consumes less CPU and memory,
-and does not require a _Java_ runtime environment.
+and does not require a _Java_ runtime environment. It is also the only one which
+supports [IPv6](#ipv6).
 
 The relay server of _Gnirehtet_ was initially only implemented in Java. As a
 benefit, the same "binary" runs on every platform having _Java 21_ runtime
@@ -103,9 +104,9 @@ Make sure you [enabled adb debugging][enable-adb] on your device(s).
 
 Download the [latest release][latest] of this fork in the flavor you want.
 
-_The `master` branch contains changes which are not released yet (v2.7.0:
-retransmission of lost packets, `status` command, automatic DNS servers...). To
-use them, [build the project from sources](#build-this-fork)._
+_The source code contains changes which are not released yet (retransmission of
+lost packets, `status` command, automatic DNS servers, IPv6...). To use them,
+[build the project from sources](#build-this-fork)._
 
 [latest]: https://github.com/coderalexis/gnirehtet/releases/latest
 
@@ -315,6 +316,48 @@ device.
 For advanced options, call `./gnirehtet` without arguments to get more details.
 
 
+### IPv6
+
+By default, only the IPv4 traffic of the device is redirected. To also redirect
+its IPv6 traffic, add `-6` (or `--ipv6`) to `run`, `autorun`, `start`,
+`autostart` or `restart`:
+
+    ./gnirehtet run -6
+
+This requires:
+ - the **Rust** version of _Gnirehtet_ (the Java version only supports IPv4, so it
+   reports an error);
+ - **IPv6 connectivity on the computer**. Otherwise, the applications of the
+   device would try to use IPv6 and wait for timeouts, so an error is printed,
+   and only the IPv4 traffic is redirected. `./gnirehtet status` indicates
+   whether the computer has IPv6 connectivity.
+
+`-6` redirects everything: it adds the route `::/0` to the ones sent to the
+device. To redirect only some IPv6 networks, use `-r` instead (it replaces the
+default route, so repeat it to keep the IPv4 traffic). This does not require any
+IPv6 connectivity:
+
+    ./gnirehtet run -r 0.0.0.0/0,2001:db8::/32
+
+In the same way as `10.0.2.2`, the address `fd00::1` is mapped to the computer:
+the device can access a server listening on `[::1]:8080` on the computer at
+`[fd00::1]:8080`, with `-6` or with the route `fd00::/64`.
+
+IPv6 DNS servers may be passed by `-d`, but they are only used if there is an
+IPv6 route to them. They are not necessary: the IPv4 ones resolve IPv6 addresses
+too.
+
+What works is the same as for IPv4: TCP and UDP connections initiated by the
+device, without any public address on the device (it has the private address
+`fd00::2`). In particular, the following packets are dropped (they are logged
+with `-v`):
+ - ICMPv6 (so `ping` does not work, as with IPv4);
+ - fragmented packets, and any packet having an extension header;
+ - packets to multicast and link-local addresses.
+
+The computer cannot initiate a connection to the device.
+
+
 ## Run manually
 
 The `gnirehtet` program exposes a simple command-line interface that executes
@@ -367,6 +410,25 @@ GNIREHTET_APK=/usr/share/gnirehtet/gnirehtet.apk ./gnirehtet run
 Read the [developers page].
 
 [developers page]: DEVELOP.md
+
+
+## Credits
+
+_Gnirehtet_ was created by [Romain Vimont] at [Genymobile].
+
+The support of IPv6 reuses the work of several people, published under the same
+license:
+ - the pull request [Genymobile/gnirehtet#609], by Jelson Rodrigues;
+ - [Gnirehtet Community Edition][community-edition] (v2.7.1), by David MANZI, who
+   integrated and completed it;
+ - a fix of the buffer used by the Android application to read from the tunnel, by
+   André Stein, also in the Community Edition.
+
+The [developers page](DEVELOP.md#origin-of-the-ipv6-support) lists what comes from
+each of them.
+
+[Genymobile/gnirehtet#609]: https://github.com/Genymobile/gnirehtet/pull/609
+[community-edition]: https://github.com/DavidMANZI-093/gnirehtet
 
 
 ## Licence
