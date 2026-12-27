@@ -1,32 +1,83 @@
 name: Release
 
-# Build every artifact, package them, and create a draft release.
+# Build every artifact, check them, and package them (see "Releases" in DEVELOP.md).
 #
-# Started when a tag "v*" is pushed (it can also be started manually: the
-# archives are then only attached to the workflow run).
+# - When a tag "v*" is pushed, the application is signed with the release key, and
+#   a draft release is created.
+# - When it is started manually, nothing is published: the archives are only
+#   attached to the workflow run.
+#     - unsigned-test: the release key is not used. The archives contain a debug
+#       application, and they must not be distributed.
+#     - signed-test: same as for a tag, but without any release.
 #
-# The application is signed with the release key stored in the secrets of the
-# repository (see "Releases" in DEVELOP.md):
+# The release key is stored in the secrets of the environment "release":
 #   RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS,
 #   RELEASE_KEY_PASSWORD
+# Only the job "sign" can read them, after the approval required by the environment.
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: What to build (nothing is published in any case)
+        type: choice
+        options:
+          - unsigned-test
+          - signed-test
+        default: unsigned-test
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    # on every OS, and with "pipefail" (which is not enabled if the shell is not specified)
+    shell: bash
+
 jobs:
+  prepare:
+    name: Check the versions
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.prepare.outputs.mode }}
+      version: ${{ steps.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the versions
+        id: prepare
+        env:
+          MODE: ${{ inputs.mode || 'unsigned-test' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
+            MODE=release
+            python3 scripts/release_info.py --tag "$GITHUB_REF_NAME"
+            version="$GITHUB_REF_NAME"
+          else
+            name="$(python3 scripts/release_info.py)"
+            version="v$name-$MODE-${GITHUB_SHA::7}"
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "## $version ($MODE)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$MODE" != release ]; then
+            echo "**Not for distribution.** No release is created." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   relay-rust:
     name: Rust relay (${{ matrix.name }})
+    needs: prepare
     runs-on: ${{ matrix.os }}
     # the macOS builds are optional: hosted macOS runners are often unavailable
     continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     strategy:
       fail-fast: false
       matrix:
+        # "run" must be true only if the runner can execute the target: otherwise, the
+        # binary is reported as built but not executed.
+        # The tests are executed here for the architectures not covered by ci.yml.
         include:
           # statically linked, so that it does not depend on the libc of the distribution
           - name: linux64
@@ -34,6 +85,16 @@ jobs:
             target: x86_64-unknown-linux-musl
             binary: gnirehtet
             rustflags: ""
+            built: native
+            run: true
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            binary: gnirehtet
+            rustflags: ""
+            built: native
+            run: true
+            test: true
           # the C runtime is linked statically, so that the executable does not
           # depend on the Visual C++ redistributable DLLs
           - name: win64
@@ -41,16 +102,34 @@ jobs:
             target: x86_64-pc-windows-msvc
             binary: gnirehtet.exe
             rustflags: "-C target-feature=+crt-static"
+            built: native
+            run: true
+          - name: win-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            binary: gnirehtet.exe
+            rustflags: "-C target-feature=+crt-static"
+            built: native
+            run: true
+            test: true
           - name: macos-arm64
             os: macos-latest
             target: aarch64-apple-darwin
             binary: gnirehtet
             rustflags: ""
+            built: native
+            run: true
+            test: true
+          # Intel, built from Apple Silicon
           - name: macos-x86_64
             os: macos-latest
             target: x86_64-apple-darwin
             binary: gnirehtet
             rustflags: ""
+            built: cross
+            run: false
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@v7
 
@@ -60,23 +139,35 @@ jobs:
           rustup default stable
 
       - name: Install the musl toolchain
-        if: matrix.target == 'x86_64-unknown-linux-musl'
+        if: endsWith(matrix.target, '-linux-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
+      - name: Run tests
+        if: matrix.test
+        run: cargo test --release --target ${{ matrix.target }} --manifest-path relay-rust/Cargo.toml
+
       - name: Build
-        env:
-          RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --target ${{ matrix.target }} --manifest-path relay-rust/Cargo.toml
+
+      - name: Check the binary
+        run: |
+          mkdir out
+          cp relay-rust/target/${{ matrix.target }}/release/${{ matrix.binary }} out/
+          python="$(command -v python3 || command -v python)"
+          "$python" scripts/check-relay.py --name ${{ matrix.name }} --target ${{ matrix.target }} \
+            --built ${{ matrix.built }} ${{ matrix.run && '--run' || '' }} \
+            --info out/build-info.json out/${{ matrix.binary }}
 
       - name: Upload the binary
         uses: actions/upload-artifact@v7
         with:
           name: rust-${{ matrix.name }}
-          path: relay-rust/target/${{ matrix.target }}/release/${{ matrix.binary }}
+          path: out/
           if-no-files-found: error
 
   app-and-relay-java:
     name: Android app and Java relay
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -90,42 +181,93 @@ jobs:
       - name: Set up Gradle (with cache)
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Build and sign
+      # the release key is not available here: the application is signed by the next job
+      - name: Build
+        run: ./gradlew :relay-java:assembleRelease :app:assembleRelease :app:assembleDebug
+
+      - name: Check the Java relay
+        run: |
+          mkdir java
+          cp relay-java/build/libs/gnirehtet.jar java/
+          python3 scripts/check-relay.py --name java --target java --built native --run \
+            --info java/build-info.json java -jar java/gnirehtet.jar
+
+      - name: Upload the Java relay
+        uses: actions/upload-artifact@v7
+        with:
+          name: relay-java
+          path: java/
+          if-no-files-found: error
+
+      - name: Upload the unsigned application
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-unsigned
+          path: app/build/outputs/apk/release/gnirehtet-release-unsigned.apk
+          if-no-files-found: error
+
+      - name: Upload the debug application (not for distribution)
+        if: needs.prepare.outputs.mode == 'unsigned-test'
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/gnirehtet-debug.apk
+          if-no-files-found: error
+
+  # This job does not execute anything from the repository or from its dependencies.
+  sign:
+    name: Sign the application
+    needs: [prepare, app-and-relay-java]
+    if: needs.prepare.outputs.mode != 'unsigned-test'
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Download the unsigned application
+        uses: actions/download-artifact@v8
+        with:
+          name: app-unsigned
+
+      - name: Sign
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
-            echo "::error::The release key is not configured (see 'Releases' in DEVELOP.md)"
-            exit 1
-          fi
-          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-          ./gradlew :relay-java:assembleRelease :app:assembleRelease \
-            -PRELEASE_STORE_FILE="$RUNNER_TEMP/release.keystore" \
-            -PRELEASE_STORE_PASSWORD="$RELEASE_STORE_PASSWORD" \
-            -PRELEASE_KEY_ALIAS="$RELEASE_KEY_ALIAS" \
-            -PRELEASE_KEY_PASSWORD="$RELEASE_KEY_PASSWORD"
-          rm -f "$RUNNER_TEMP/release.keystore"
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not defined in the environment 'release' (see 'Releases' in DEVELOP.md)"
+              exit 1
+            fi
+          done
+          keystore="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$keystore"' EXIT
+          (umask 077 && echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore")
+          build_tools="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
+          # the passwords are read from the environment, they do not appear in the command line
+          "${build_tools}apksigner" sign --ks "$keystore" --ks-key-alias "$RELEASE_KEY_ALIAS" \
+            --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+            --out gnirehtet.apk gnirehtet-release-unsigned.apk
 
-      - name: Upload the application and the Java relay
+      - name: Upload the signed application
         uses: actions/upload-artifact@v7
         with:
-          name: app-and-relay-java
-          path: |
-            app/build/outputs/apk/release/gnirehtet-release.apk
-            relay-java/build/libs/gnirehtet.jar
+          name: app-signed
+          path: gnirehtet.apk
           if-no-files-found: error
 
-  publish:
-    name: Package and publish
-    needs: [relay-rust, app-and-relay-java]
-    # the macOS builds may be missing
-    if: ${{ !cancelled() && needs.app-and-relay-java.result == 'success' }}
+  package:
+    name: Package
+    needs: [prepare, relay-rust, app-and-relay-java, sign]
+    # The macOS builds may be missing, so the result of relay-rust is not checked here:
+    # the presence of the other ones is checked below.
+    if: >-
+      ${{ !cancelled() && needs.app-and-relay-java.result == 'success' &&
+      (needs.sign.result == 'success' || needs.prepare.outputs.mode == 'unsigned-test') }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    env:
+      MODE: ${{ needs.prepare.outputs.mode }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -134,31 +276,107 @@ jobs:
         with:
           path: artifacts
 
+      - name: Verify the signature of the application
+        run: |
+          if [ "$MODE" = unsigned-test ]; then
+            apk=artifacts/app-debug/gnirehtet-debug.apk
+          else
+            apk=artifacts/app-signed/gnirehtet.apk
+          fi
+          echo "APK=$apk" >> "$GITHUB_ENV"
+          build_tools="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
+          "${build_tools}apksigner" verify --print-certs "$apk" | tee certificate.txt
+          if [ "$MODE" != unsigned-test ] && grep -q 'CN=Android Debug' certificate.txt; then
+            echo "::error::The application is signed with a debug key"
+            exit 1
+          fi
+          {
+            echo "### Certificate of the application"
+            [ "$MODE" != unsigned-test ] || echo "Temporary debug key: **not for distribution**."
+            echo '```'
+            grep -E 'certificate (DN|SHA-256 digest)' certificate.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Package
         run: |
-          version="${GITHUB_REF_NAME}"
-          [ "${GITHUB_REF_TYPE}" = tag ] || version="$(git describe --tags --always)"
-          rust_args=()
-          for name in linux64 win64 macos-arm64 macos-x86_64; do
-            for binary in "artifacts/rust-$name/gnirehtet" "artifacts/rust-$name/gnirehtet.exe"; do
-              [ -f "$binary" ] && rust_args+=(--rust "$name=$binary")
-            done
+          args=()
+          for name in linux64 linux-arm64 win64 win-arm64 macos-arm64 macos-x86_64; do
+            binary="artifacts/rust-$name/gnirehtet"
+            case "$name" in win*) binary+=.exe ;; esac
+            if [ -f "$binary" ]; then
+              args+=(--rust "$name=$binary")
+            elif [[ "$name" = macos-* ]]; then
+              echo "::warning::$name is missing, it will not be included"
+            else
+              echo "::error::$name is missing"
+              exit 1
+            fi
           done
-          # the Linux and Windows relay servers are mandatory
-          [ -f artifacts/rust-linux64/gnirehtet ] && [ -f artifacts/rust-win64/gnirehtet.exe ]
-          python3 scripts/package-release.py --version "$version" --out dist \
-            --apk artifacts/app-and-relay-java/app/build/outputs/apk/release/gnirehtet-release.apk \
-            --jar artifacts/app-and-relay-java/relay-java/build/libs/gnirehtet.jar \
-            "${rust_args[@]}"
+          [ "$MODE" != unsigned-test ] || args+=(--unsigned-test)
+          python3 scripts/package-release.py --version "$VERSION" --out dist --report report.md \
+            --apk "$APK" --jar artifacts/relay-java/gnirehtet.jar "${args[@]}"
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          {
+            echo "### Archives"
+            cat report.md
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the archives
         uses: actions/upload-artifact@v7
         with:
-          name: release-archives
+          name: ${{ needs.prepare.outputs.mode == 'release' && 'release-archives' || format('NOT-FOR-DISTRIBUTION-{0}', needs.prepare.outputs.mode) }}
           path: dist/
+          if-no-files-found: error
+
+      - name: Upload the report
+        uses: actions/upload-artifact@v7
+        with:
+          name: report
+          path: report.md
+          if-no-files-found: error
+
+  # The only job which can write to the repository, only for a tag.
+  draft-release:
+    name: Create a draft release
+    needs: [prepare, package]
+    if: >-
+      ${{ !cancelled() && needs.package.result == 'success' &&
+      needs.prepare.outputs.mode == 'release' &&
+      github.event_name == 'push' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the archives
+        uses: actions/download-artifact@v8
+        with:
+          name: release-archives
+          path: dist
+
+      - name: Download the report
+        uses: actions/download-artifact@v8
+        with:
+          name: report
 
       - name: Create a draft release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --title "Gnirehtet ${GITHUB_REF_NAME#v}"
+        run: |
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ -f "$notes" ]; then
+            # the table of the archives replaces a line of the notes
+            sed -e '/^<!-- ARCHIVOS -->$/{r report.md' -e 'd}' "$notes" > notes.md
+            gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+              --title "Gnirehtet ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          else
+            echo "::warning::$notes does not exist, the notes only contain the list of the archives"
+            gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+              --title "Gnirehtet ${GITHUB_REF_NAME#v}" --notes-file report.md
+          fi
