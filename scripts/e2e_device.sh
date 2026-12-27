@@ -77,27 +77,29 @@ udp() { # <host> <port> <count> <temporary file>
     rm -f "$4"
 }
 
-dns_query() { # <host> <port> <sequence>
+dns_query() { # <host> <port> <query file> <sequence>
     local sent=$EPOCHREALTIME
-    # a query of type A for "e2e.test"
-    printf '\022\064\001\000\000\001\000\000\000\000\000\000\003e2e\004test\000\000\001\000\001' \
-        | nc -u -q 3 "$1" "$2" | {
+    nc -u -q 3 "$1" "$2" < "$3" | {
         if [ "$(head -c 12 | wc -c)" -eq 12 ]; then
-            echo "0 $3 $sent $EPOCHREALTIME"
+            echo "0 $4 $sent $EPOCHREALTIME"
         fi
     }
 }
 
 # Send DNS queries, each one on a new connection (like a real resolver).
 # Print one line per reply, like udp().
-dns() { # <host> <port> <count>
+dns() { # <host> <port> <count> <temporary file>
     local i=0
+    # A query of type A for "e2e.test". It must be read from a file: printf may
+    # write it byte by byte, so nc could split it into several datagrams.
+    printf '\022\064\001\000\000\001\000\000\000\000\000\000\003e2e\004test\000\000\001\000\001' > "$4"
     while [ $i -lt "$3" ]; do
-        dns_query "$1" "$2" $i &
+        dns_query "$1" "$2" "$4" $i &
         i=$((i + 1))
         sleep 0.2
     done
     wait
+    rm -f "$4"
 }
 
 resolve_name() { # <name> <sequence>

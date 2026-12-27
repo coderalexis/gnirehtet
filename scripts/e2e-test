@@ -294,7 +294,7 @@ latency_test() {
 }
 
 udp_test() { latency_test "$1" "$DATAGRAMS" "$2" udp "$host" $ECHO_PORT "$DATAGRAMS" $DEVICE_UDP; }
-dns_test() { latency_test "$1" 25 "$2" dns "$host" $DNS_PORT 25; }
+dns_test() { latency_test "$1" 25 "$2" dns "$host" $DNS_PORT 25 $DEVICE_UDP; }
 
 run_tests() { # run_tests <IP version> <address mapped to localhost>
     family=$1
