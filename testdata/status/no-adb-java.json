@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "relay_type": "java",
+  "ok": false,
+  "adb": {
+    "found": false,
+    "path": null,
+    "source": null,
+    "version": null,
+    "platform_tools_version": null,
+    "error": "adb not found: conexi\u00f3n \"\u0009\ud83d\ude00"
+  },
+  "relay": {
+    "port": 31416,
+    "listening": true
+  },
+  "required_apk_version_code": 15,
+  "dns": {
+    "source": "detected",
+    "servers": [
+      {
+        "address": "192.168.0.1",
+        "answers": true
+      }
+    ]
+  },
+  "ipv6": {
+    "supported": false,
+    "connectivity": null,
+    "error": "IPv6 requires the Rust relay"
+  },
+  "devices": []
+}

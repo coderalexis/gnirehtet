@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "relay_type": "rust",
+  "ok": false,
+  "adb": {
+    "found": true,
+    "path": "C:\\Android Sdk\\adb.exe",
+    "source": "path",
+    "version": "1.0.41",
+    "platform_tools_version": "36.0.2-14143358",
+    "error": null
+  },
+  "relay": {
+    "port": 31416,
+    "listening": false
+  },
+  "required_apk_version_code": 15,
+  "dns": {
+    "source": "default",
+    "servers": []
+  },
+  "ipv6": {
+    "supported": true,
+    "connectivity": false,
+    "error": "no \"IPv6\": conexi\u00f3n\u0009\ud83d\ude00"
+  },
+  "devices": [
+    {
+      "serial": "not-installed",
+      "state": "device",
+      "ok": false,
+      "apk": {
+        "installed": false,
+        "version_code": null,
+        "compatible": false
+      },
+      "tunnel": {
+        "present": false,
+        "port": null
+      },
+      "vpn": {
+        "active": false,
+        "families": [],
+        "dns": null
+      }
+    },
+    {
+      "serial": "disconnected",
+      "state": "device",
+      "ok": false,
+      "apk": null,
+      "tunnel": null,
+      "vpn": null
+    },
+    {
+      "serial": "R58M00000AB",
+      "state": "unauthorized",
+      "ok": false,
+      "apk": null,
+      "tunnel": null,
+      "vpn": null
+    },
+    {
+      "serial": "emulator-5554",
+      "state": "offline",
+      "ok": false,
+      "apk": null,
+      "tunnel": null,
+      "vpn": null
+    },
+    {
+      "serial": "missing",
+      "state": "not_found",
+      "ok": false,
+      "apk": null,
+      "tunnel": null,
+      "vpn": null
+    }
+  ]
+}

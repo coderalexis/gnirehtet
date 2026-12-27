@@ -209,16 +209,23 @@ public final class Main {
                 cmdRelay(args.getPort());
             }
         },
-        STATUS("status", CommandLineArguments.PARAM_SERIAL | CommandLineArguments.PARAM_DNS_SERVER | CommandLineArguments.PARAM_PORT) {
+        STATUS("status", CommandLineArguments.PARAM_SERIAL | CommandLineArguments.PARAM_DNS_SERVER | CommandLineArguments.PARAM_PORT
+                | CommandLineArguments.PARAM_JSON) {
             @Override
             String getDescription() {
                 return "Check every link of the chain (device, client, tunnel, relay\n"
-                        + "server, VPN, DNS servers) and report what is wrong, then exit.";
+                        + "server, VPN, DNS servers) and report what is wrong, then exit.\n"
+                        + "If --json is given, then print a report intended to be parsed. It\n"
+                        + "contains all the devices, unless the serial is specified.";
             }
 
             @Override
             void execute(CommandLineArguments args) throws Exception {
-                cmdStatus(args.getSerial(), args.getDnsServers(), args.getPort());
+                if (args.isJson()) {
+                    cmdStatusJson(args.getSerial(), args.getDnsServers(), args.getPort());
+                } else {
+                    cmdStatus(args.getSerial(), args.getDnsServers(), args.getPort());
+                }
             }
         };
 
@@ -510,7 +517,7 @@ public final class Main {
         }
         if (serial == null && devices.size() > 1) {
             builder.append("[INFO] ").append(devices.size())
-                    .append(" devices are connected via adb: pass a serial").append(NL);
+                    .append(" devices are connected via adb: pass a serial, or use --json to check all of them").append(NL);
         }
         return builder.toString();
     }
@@ -532,6 +539,60 @@ public final class Main {
             }
         }
         return servers;
+    }
+
+    private static void cmdStatusJson(String serial, String dnsServers, int port) throws InterruptedException {
+        Log.useOnlyStderr();
+        StatusReport report = new StatusReport();
+        report.requiredVersionCode = Integer.parseInt(REQUIRED_APK_VERSION_CODE);
+        reportAdb(report, serial);
+
+        report.relayPort = port;
+        report.relayListening = Status.isListening(port);
+
+        List<Inet4Address> detected = SystemDns.getServers();
+        report.dnsSource = dnsServers != null ? "option" : detected.isEmpty() ? "default" : "detected";
+        for (Inet4Address server : selectDnsServers(dnsServers, detected)) {
+            report.dnsServers.put(server.getHostAddress(), Status.dnsServerAnswers(server));
+        }
+        System.out.println(report.toJson());
+    }
+
+    // Check adb and the devices (only one if the serial is defined).
+    private static void reportAdb(StatusReport report, String serial) throws InterruptedException {
+        List<Status.Device> devices = new ArrayList<>();
+        try {
+            report.adb = AdbFinder.getAdb();
+            report.adbVersion = Status.parseAdbVersion(adbOutput(null, "version"));
+            devices.addAll(Status.parseDevices(execOutput(createAdbCommand(null, "devices"))));
+        } catch (IOException | CommandExecutionException e) {
+            report.adbError = e.getMessage();
+        }
+        if (serial != null) {
+            devices.removeIf((device) -> !serial.equals(device.serial()));
+            if (devices.isEmpty()) {
+                devices.add(new Status.Device(serial, "not_found"));
+            }
+        }
+        for (Status.Device device : devices) {
+            StatusReport.Device deviceReport = new StatusReport.Device(device.serial(), device.state());
+            if (Status.DEVICE_READY.equals(device.state())) {
+                deviceReport.dumpsysPackage = adbOutputOrNull(device.serial(), "shell", "dumpsys", "package", "com.genymobile.gnirehtet");
+                deviceReport.reverseList = adbOutputOrNull(device.serial(), "reverse", "--list");
+                deviceReport.ipAddr = adbOutputOrNull(device.serial(), "shell", "ip", "addr");
+                deviceReport.dumpsysConnectivity = adbOutputOrNull(device.serial(), "shell", "dumpsys", "connectivity");
+            }
+            report.devices.add(deviceReport);
+        }
+    }
+
+    // Execute adb and return what it printed on its standard output (or null on error).
+    private static String adbOutputOrNull(String serial, String... adbArgs) throws InterruptedException {
+        try {
+            return execOutput(createAdbCommand(serial, adbArgs));
+        } catch (IOException | CommandExecutionException e) {
+            return null;
+        }
     }
 
     // Execute adb and return what it printed on its standard output (or an empty string on error).
@@ -655,6 +716,9 @@ public final class Main {
         }
         if ((command.acceptedParameters & CommandLineArguments.PARAM_ROUTES) != 0) {
             builder.append(" [-r ROUTE[,ROUTE2,...]]");
+        }
+        if ((command.acceptedParameters & CommandLineArguments.PARAM_JSON) != 0) {
+            builder.append(" [--json]");
         }
         builder.append(NL);
         String[] descLines = command.getDescription().split("\n");

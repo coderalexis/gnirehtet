@@ -28,6 +28,7 @@ mod ipv6;
 mod logger;
 mod routes;
 mod status;
+mod status_report;
 mod system_dns;
 #[cfg(test)]
 mod test_utils;
@@ -36,6 +37,7 @@ use crate::adb_monitor::AdbMonitor;
 use crate::cli_args::CommandLineArguments;
 use crate::execution_error::{Cmd, CommandExecutionError, ProcessIoError, ProcessStatusError};
 use crate::status::Device;
+use crate::status_report::{AdbReport, DeviceDetails, DeviceReport, DnsServer, Report};
 use std::env;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
@@ -357,16 +359,25 @@ impl Command for StatusCommand {
     }
 
     fn accepted_parameters(&self) -> u8 {
-        cli_args::PARAM_SERIAL | cli_args::PARAM_DNS_SERVERS | cli_args::PARAM_PORT
+        cli_args::PARAM_SERIAL
+            | cli_args::PARAM_DNS_SERVERS
+            | cli_args::PARAM_PORT
+            | cli_args::PARAM_JSON
     }
 
     fn description(&self) -> &'static str {
         "Check every link of the chain (device, client, tunnel, relay\n\
-         server, VPN, DNS servers) and report what is wrong, then exit."
+         server, VPN, DNS servers) and report what is wrong, then exit.\n\
+         If --json is given, then print a report intended to be parsed. It\n\
+         contains all the devices, unless the serial is specified."
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
-        cmd_status(args.serial(), args.dns_servers(), args.port());
+        if args.json() {
+            cmd_status_json(args.serial(), args.dns_servers(), args.port());
+        } else {
+            cmd_status(args.serial(), args.dns_servers(), args.port());
+        }
         Ok(())
     }
 }
@@ -831,7 +842,8 @@ fn describe_devices(devices: &[Device], serial: Option<&str>) -> String {
     }
     if serial.is_none() && devices.len() > 1 {
         text.push_str(&format!(
-            "[INFO] {} devices are connected via adb: pass a serial\n",
+            "[INFO] {} devices are connected via adb: pass a serial, or use --json to check all of \
+             them\n",
             devices.len()
         ));
     }
@@ -853,6 +865,79 @@ fn get_dns_servers(dns_servers: Option<&str>) -> (Vec<IpAddr>, &'static str) {
         (vec![Ipv4Addr::new(8, 8, 8, 8).into()], "default")
     } else {
         (detected, "detected")
+    }
+}
+
+fn cmd_status_json(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
+    logger::use_only_stderr();
+    let (adb, devices) = report_adb(serial);
+    let (dns_servers, dns_source) = get_dns_servers(dns_servers);
+    let report = Report {
+        required_version_code: REQUIRED_APK_VERSION_CODE
+            .parse()
+            .expect("invalid version code"),
+        adb,
+        relay_port: port,
+        relay_listening: status::is_listening(port),
+        dns_source,
+        dns_servers: dns_servers
+            .into_iter()
+            .map(|server| DnsServer {
+                address: server.to_string(),
+                answers: status::dns_server_answers(server).unwrap_or(false),
+            })
+            .collect(),
+        ipv6_connectivity: ipv6::check_connectivity().map_err(|err| err.to_string()),
+        devices,
+    };
+    println!("{}", report.to_json());
+}
+
+/// Check adb and the devices (only one if `serial` is defined).
+fn report_adb(serial: Option<&str>) -> (AdbReport, Vec<DeviceReport>) {
+    let mut report = AdbReport::default();
+    match adb::find() {
+        Ok(adb) => {
+            report.location = Some((adb.path.display().to_string(), adb.source.id()));
+            report.version = adb_output(None, vec!["version"])
+                .ok()
+                .and_then(|output| status::parse_adb_version(&output));
+        }
+        Err(err) => report.error = Some(err.to_string()),
+    }
+    let mut devices = Vec::new();
+    if report.location.is_some() {
+        match adb_output(None, vec!["devices"]) {
+            Ok(output) => devices = status::parse_devices(&output),
+            Err(err) => report.error = Some(err.to_string()),
+        }
+    }
+    if let Some(serial) = serial {
+        devices.retain(|device| device.serial == serial);
+        if devices.is_empty() {
+            devices.push(Device {
+                serial: serial.to_string(),
+                state: "not_found".to_string(),
+            });
+        }
+    }
+    (report, devices.into_iter().map(report_device).collect())
+}
+
+fn report_device(device: Device) -> DeviceReport {
+    let details = (device.state == status::DEVICE_READY).then(|| {
+        let output = |args: &[&str]| adb_output(Some(&device.serial), args.to_vec()).ok();
+        DeviceDetails::parse(
+            output(&["shell", "dumpsys", "package", "com.genymobile.gnirehtet"]).as_deref(),
+            output(&["reverse", "--list"]).as_deref(),
+            output(&["shell", "ip", "addr"]).as_deref(),
+            output(&["shell", "dumpsys", "connectivity"]).as_deref(),
+        )
+    });
+    DeviceReport {
+        serial: device.serial,
+        state: device.state,
+        details,
     }
 }
 
@@ -979,6 +1064,9 @@ fn append_command_usage(msg: &mut String, command: &dyn Command) {
     }
     if (accepted_parameters & cli_args::PARAM_IPV6) != 0 {
         msg.push_str(" [-6|--ipv6]");
+    }
+    if (accepted_parameters & cli_args::PARAM_JSON) != 0 {
+        msg.push_str(" [--json]");
     }
     msg.push('\n');
     for desc_line in command.description().split('\n') {
