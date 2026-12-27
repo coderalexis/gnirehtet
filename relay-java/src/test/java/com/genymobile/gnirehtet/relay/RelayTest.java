@@ -143,8 +143,12 @@ public class RelayTest {
     }
 
     private static byte[] tcpPacket(byte[] destination, int port, int flags) {
+        return tcpPacket(destination, port, flags, SEQUENCE_NUMBER, 0);
+    }
+
+    private static byte[] tcpPacket(byte[] destination, int port, int flags, int sequenceNumber, int acknowledgementNumber) {
         ByteBuffer transport = ByteBuffer.allocate(20);
-        transport.putShort((short) 40000).putShort((short) port).putInt(SEQUENCE_NUMBER).putInt(0);
+        transport.putShort((short) 40000).putShort((short) port).putInt(sequenceNumber).putInt(acknowledgementNumber);
         transport.put((byte) (5 << 4)).put((byte) flags).putShort((short) 0xffff).putInt(0);
         transport.putShort(16, (short) transportChecksum(DEVICE, destination, TCP, transport.array()));
         return ipv4Packet(destination, TCP, transport.array());
@@ -216,6 +220,69 @@ public class RelayTest {
         assertConnectionFails(HOST, 0);
         assertConnectionFails(BROADCAST, 80);
         assertRelayed();
+    }
+
+    /**
+     * Pretend that some packets are lost, including some retransmitted ones: the client must receive the same data, thanks to the
+     * retransmission.
+     */
+    @Test
+    public void testRetransmission() throws IOException {
+        byte[] data = new byte[1000000];
+        for (int i = 0; i < data.length; ++i) {
+            data[i] = (byte) (i % 251);
+        }
+        byte[] received = new byte[data.length];
+        int lost = 0;
+        int retransmitted = 0;
+
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread thread = new Thread(() -> {
+                try (Socket connection = server.accept()) {
+                    connection.getOutputStream().write(data);
+                    // wait for the end of the test
+                    connection.getInputStream().read();
+                } catch (IOException e) {
+                    // the relay server resets the connection at the end of the test
+                }
+            });
+            thread.setDaemon(true);
+            thread.start();
+
+            int port = server.getLocalPort();
+            send(tcpPacket(HOST, port, SYN));
+            ByteBuffer synAck = receive();
+            Assert.assertEquals(SYN | ACK, synAck.get(33));
+            int start = synAck.getInt(24) + 1;
+            send(tcpPacket(HOST, port, ACK, SEQUENCE_NUMBER + 1, start));
+
+            int expected = 0;
+            int sent = 0;
+            for (int count = 0; expected < data.length; ++count) {
+                ByteBuffer packet = receive();
+                byte[] payload = Arrays.copyOfRange(packet.array(), 40, packet.capacity());
+                int offset = packet.getInt(24) - start;
+                if (offset < sent) {
+                    ++retransmitted;
+                }
+                sent = Math.max(sent, offset + payload.length);
+                if (count % 11 == 5) {
+                    ++lost;
+                    continue;
+                }
+                if (offset == expected) {
+                    System.arraycopy(payload, 0, received, offset, payload.length);
+                    expected += payload.length;
+                }
+                // it is a duplicate ACK if the packet is not the expected one
+                send(tcpPacket(HOST, port, ACK, SEQUENCE_NUMBER + 1, start + expected));
+            }
+            send(tcpPacket(HOST, port, RST, SEQUENCE_NUMBER + 1, start + expected));
+        }
+
+        Assert.assertArrayEquals(data, received);
+        Assert.assertTrue("Lost packets: " + lost, lost > 5);
+        Assert.assertTrue("Retransmitted packets: " + retransmitted, retransmitted >= lost);
     }
 
     /**
