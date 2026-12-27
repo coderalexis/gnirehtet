@@ -21,6 +21,7 @@ import com.genymobile.gnirehtet.relay.CommandExecutionException;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.ServerSocket;
 import java.nio.file.Paths;
@@ -118,6 +119,19 @@ public class MainTest {
             // nothing is executed on the devices in that case
             assertExitCode(3, "run", "-p", port, "-s", "serial");
             assertExitCode(3, "autorun", "-p", port);
+        }
+    }
+
+    @Test
+    public void testSingleDevice() throws IOException {
+        List<Status.Device> devices = Status.parseDevices(TestData.read("adb/devices.txt"));
+        Main.checkSingleDevice(devices.subList(0, 1));
+        Main.checkSingleDevice(new ArrayList<>());
+        try {
+            Main.checkSingleDevice(devices);
+            Assert.fail("There are several devices");
+        } catch (IOException e) {
+            Assert.assertTrue(e.getMessage(), e.getMessage().endsWith("one of them: R58M00000AB, emulator-5554"));
         }
     }
 

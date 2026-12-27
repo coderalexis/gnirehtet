@@ -384,10 +384,21 @@ public final class Main {
         }
     }
 
-    // Return the serial of the device used by adb by default (null if there is not exactly one).
-    private static String getDefaultSerial() {
+    // Return the serial of the device used by adb by default, or null if there is no device yet. If there are several ones, this is an error.
+    private static String getDefaultSerial() throws IOException {
         String output = adbOutput(null, "get-serialno").trim();
-        return output.isEmpty() || "unknown".equals(output) ? null : output;
+        if (!output.isEmpty() && !"unknown".equals(output)) {
+            return output;
+        }
+        checkSingleDevice(Status.parseDevices(adbOutput(null, "devices")));
+        return null;
+    }
+
+    static void checkSingleDevice(List<Status.Device> devices) throws IOException {
+        if (devices.size() > 1) {
+            throw new IOException("several devices are connected via adb, pass the serial of one of them: "
+                    + String.join(", ", devices.stream().map(Status.Device::serial).toList()));
+        }
     }
 
     // Fail before changing anything on the device if the relay server cannot be started.

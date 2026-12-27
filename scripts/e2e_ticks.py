@@ -9,6 +9,7 @@ received for a while.
     scripts/e2e_ticks.py mark
     scripts/e2e_ticks.py undisturbed --log ticks.log --name NAME --since TIME --max-gap 3
     scripts/e2e_ticks.py recovered --log ticks.log --name NAME --since TIME
+    scripts/e2e_ticks.py interruptions --log ticks.log
 
 The log contains a line per event: <time> <connection id> <name> open|tick|close.
 """
@@ -101,6 +102,23 @@ def recovered(args):
     return 1
 
 
+def interruptions(args):
+    """Print all the interruptions of every device longer than --max-gap."""
+    with open(args.log) as f:
+        names = sorted({fields[2] for fields in (line.split() for line in f) if len(fields) == 4})
+    for args.name in names:
+        ticks = read_ticks(args)
+        for (start, before), (end, after) in zip(ticks, ticks[1:]):
+            if end - start > args.max_gap:
+                print("%s: no traffic during %.1f s, from %s to %s, then %s" % (
+                    args.name, end - start, time.strftime("%H:%M:%S", time.localtime(start)),
+                    time.strftime("%H:%M:%S", time.localtime(end)),
+                    "same connection" if before == after else "new connection"))
+        if ticks:
+            print("%s: last traffic %.1f s ago" % (args.name, time.time() - ticks[-1][0]))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -116,11 +134,19 @@ def main():
         command.add_argument("--max-gap", type=float, default=3)
         command.add_argument("--timeout", type=float, default=60)
         command.add_argument("--delay", type=float, default=5)
+    command = commands.add_parser("interruptions")
+    command.add_argument("--log", required=True)
+    command.add_argument("--max-gap", type=float, default=2)
     args = parser.parse_args()
     if args.command == "mark":
         print("%.3f" % time.time())
         return 0
-    return {"serve": serve, "undisturbed": undisturbed, "recovered": recovered}[args.command](args)
+    return {
+        "serve": serve,
+        "undisturbed": undisturbed,
+        "recovered": recovered,
+        "interruptions": interruptions,
+    }[args.command](args)
 
 
 if __name__ == "__main__":

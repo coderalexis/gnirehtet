@@ -449,7 +449,7 @@ fn cmd_run(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandEx
     // another device may be connected later: always use the same one until the end
     let serial = match serial {
         Some(serial) => Some(serial.to_string()),
-        None => get_default_serial(),
+        None => get_default_serial()?,
     };
     let serial = serial.as_deref();
 
@@ -620,14 +620,33 @@ fn wait_until_booted(serial: &str) -> Result<(), CommandExecutionError> {
     Ok(())
 }
 
-/// Return the serial of the device used by adb by default (`None` if there is not exactly one).
-fn get_default_serial() -> Option<String> {
-    let output = adb_output(None, vec!["get-serialno"]).ok()?;
-    let serial = output.trim();
-    if serial.is_empty() || serial == "unknown" {
-        return None;
+/// Return the serial of the device used by adb by default, or `None` if there is no device yet.
+///
+/// If there are several ones, this is an error.
+fn get_default_serial() -> Result<Option<String>, CommandExecutionError> {
+    if let Ok(output) = adb_output(None, vec!["get-serialno"]) {
+        let serial = output.trim();
+        if !serial.is_empty() && serial != "unknown" {
+            return Ok(Some(serial.to_string()));
+        }
     }
-    Some(serial.to_string())
+    let output = adb_output(None, vec!["devices"]).unwrap_or_default();
+    check_single_device(&status::parse_devices(&output))?;
+    Ok(None)
+}
+
+fn check_single_device(devices: &[Device]) -> Result<(), CommandExecutionError> {
+    if devices.len() > 1 {
+        let serials: Vec<_> = devices
+            .iter()
+            .map(|device| device.serial.as_str())
+            .collect();
+        return Err(CommandExecutionError::Other(format!(
+            "several devices are connected via adb, pass the serial of one of them: {}",
+            serials.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 /// Fail before changing anything on the device if the relay server cannot be started.
@@ -1207,6 +1226,15 @@ mod tests {
         assert_eq!("", describe_devices(&devices, Some("emulator-5554")));
         assert_eq!("", describe_devices(&devices[1..2], None));
         assert_eq!("", describe_devices(&[], None));
+    }
+
+    #[test]
+    fn single_device() {
+        let devices = status::parse_devices(status::testdata!("adb/devices.txt"));
+        let err = check_single_device(&devices).unwrap_err().to_string();
+        assert!(err.ends_with("one of them: R58M00000AB, emulator-5554"));
+        assert!(check_single_device(&devices[..1]).is_ok());
+        assert!(check_single_device(&[]).is_ok());
     }
 
     #[test]

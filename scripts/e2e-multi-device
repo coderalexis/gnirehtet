@@ -247,6 +247,7 @@ since=$(ticks mark)
 main_relay_pid=$relay_pid
 start_relay run -p $OTHER_PORT
 sleep 5
+check "run without any serial reports that there are several devices" grep -q "several devices" "$WORK/relay-run.log"
 for serial in "$A" "$B"; do
     check "run without any serial: the tunnel of $serial is not changed" [ "$(tunnel_port "$serial")" = $PORT ]
     undisturbed "$serial" "$since" "run without any serial"
