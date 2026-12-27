@@ -605,7 +605,7 @@ files keep their copyright notices.
 | checksums in `tcp_header.rs`, `udp_header.rs` and `transport_header.rs` | `571244c` | small adaptations |
 | `relay-rust/src/relay/connection.rs`, `udp_connection.rs` | `a67e6f1` | only the idea and a few lines; `fd00::1` added |
 | `app/…/IPPacketOutputStream.java` and its test | `72c456a`, `9ab3922` | invalid data are an error |
-| `app/…/Forwarder.java`, `TestForwarder.java` | `72c456a`, `c6e1b3e`, `5585623` | IPv6 packets forwarded only if IPv6 is enabled |
+| `app/…/Forwarder.java`, `TestForwarder.java` | `3395fd8`, `c6e1b3e`, `5585623` | IPv6 packets forwarded only if IPv6 is enabled |
 | `app/…/GnirehtetService.java`, `CIDR.java` | `3395fd8`, `ac8fe20` | no hard-coded IPv6 DNS server |
 
 `3395fd8`, `72c456a`, `571244c`, `d6b3ce8` and `a67e6f1` are by Jelson Rodrigues,
