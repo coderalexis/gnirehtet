@@ -166,10 +166,16 @@ public class Client {
     }
 
     private void pushToNetwork() {
-        IPv4Packet packet;
-        while ((packet = clientToNetwork.asIPv4Packet()) != null) {
-            router.sendToNetwork(packet);
-            clientToNetwork.next();
+        try {
+            IPv4Packet packet;
+            while ((packet = clientToNetwork.asIPv4Packet()) != null) {
+                router.sendToNetwork(packet);
+                clientToNetwork.next();
+            }
+        } catch (IOException e) {
+            // the client will connect again, and start from a packet boundary
+            Log.e(TAG, "Invalid data received from client #" + id + ", disconnecting it: " + e.getMessage());
+            close();
         }
     }
 

@@ -122,6 +122,41 @@ public class IPv4PacketBufferTest {
         Assert.assertNull(packetBuffer.asIPv4Packet());
     }
 
+    private static void assertInvalidAfterFirstPacket(byte... invalidData) throws IOException {
+        ByteBuffer buffer = ByteBuffer.allocate(32 + invalidData.length);
+        writeMockPacketTo(buffer);
+        buffer.put(invalidData);
+        buffer.flip();
+
+        IPv4PacketBuffer packetBuffer = new IPv4PacketBuffer();
+        packetBuffer.readFrom(contentToChannel(buffer));
+        // the packets preceding the invalid data are valid
+        checkPacketHeaders(packetBuffer.asIPv4Packet());
+        packetBuffer.next();
+        try {
+            packetBuffer.asIPv4Packet();
+            Assert.fail("The data are invalid, so it must throw");
+        } catch (IOException e) {
+            // expected
+        }
+    }
+
+    @Test
+    public void testInvalidVersion() throws IOException {
+        for (int version = 0; version < 16; ++version) {
+            if (version != 4) {
+                assertInvalidAfterFirstPacket((byte) (version << 4));
+            }
+        }
+    }
+
+    @Test
+    public void testInvalidLength() throws IOException {
+        for (int length = 0; length < 20; ++length) {
+            assertInvalidAfterFirstPacket((byte) 0x45, (byte) 0, (byte) 0, (byte) length);
+        }
+    }
+
     private static void checkPacketHeaders(IPv4Packet packet) {
         IPv4Header ipv4Header = packet.getIpv4Header();
         Assert.assertEquals(20, ipv4Header.getHeaderLength());

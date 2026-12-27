@@ -29,12 +29,21 @@ public class IPv4PacketBuffer {
     }
 
     @SuppressWarnings("checkstyle:MagicNumber")
-    private int getAvailablePacketLength() {
+    private int getAvailablePacketLength() throws IOException {
+        int version = IPv4Header.readVersion(buffer);
+        if (version == 6) {
+            throw new IOException("IPv6 packet received, but IPv6 requires the Rust relay");
+        }
+        if (version != -1 && version != 4) {
+            throw new IOException("Unsupported IP version: " + version);
+        }
         int length = IPv4Header.readLength(buffer);
-        assert length == -1 || IPv4Header.readVersion(buffer) == 4 : "This function must not be called when the packet is not IPv4";
         if (length == -1) {
             // no packet
             return 0;
+        }
+        if (length < 20) {
+            throw new IOException("Invalid IPv4 packet length: " + length);
         }
         if (length > buffer.remaining()) {
             // no full packet available
@@ -43,7 +52,14 @@ public class IPv4PacketBuffer {
         return length;
     }
 
-    public IPv4Packet asIPv4Packet() {
+    /**
+     * Return the packet in front of the buffer.
+     *
+     * @return the packet, or {@code null} if it is not complete
+     * @throws IOException if the buffer does not contain an IPv4 packet. In that case, the start of the next packet is unknown, so the
+     *                     buffer must not be used anymore.
+     */
+    public IPv4Packet asIPv4Packet() throws IOException {
         buffer.flip();
         int length = getAvailablePacketLength();
         if (length == 0) {

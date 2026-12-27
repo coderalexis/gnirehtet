@@ -351,6 +351,9 @@ again a few seconds later. It does not search for the next valid header, because
 part of a payload may look like a header. If only the content of a packet is
 malformed, then this packet is dropped.
 
+The **Java** relay server also disconnects the client in that case, in particular if
+it receives an IPv6 packet (the client has been started by the Rust version).
+
 [rust/ip-packet-buffer]: relay-rust/src/relay/ip\_packet\_buffer.rs
 
 
