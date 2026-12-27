@@ -1,45 +1,32 @@
 #!/bin/bash
-# Make a gnirehtet release.
+# Build the archives of gnirehtet locally, for Linux and Windows x86-64.
+#
+# This is not how the releases are made: they are built by the workflow "Release"
+# on GitHub, for more platforms (see "Releases" in DEVELOP.md). This script is only
+# useful to test the archives, or if the workflow is not available. It must be
+# executed on Linux x86-64.
+#
+# The archives have the same names and the same content, but:
+#  - the Linux binary depends on the libc of this computer;
+#  - the Windows binary is cross-compiled with MinGW.
 #
 # Put your keystore properties into ~/.gradle/gradle.properties
-# (check app/build.gradle)
+# (check config/android-signing.gradle)
 
 set -e # fail on error
 
 GRADLE=${GRADLE:-./gradlew} # set value ./gradlew if not set
 DIST=dist
-TARGET_DIR_JAVA=gnirehtet-java
-TARGET_DIR_RUST_LINUX=gnirehtet-rust-linux64
-TARGET_DIR_RUST_WIN=gnirehtet-rust-win64
 
 version=$(git describe --tags --always)
-TARGET_JAVA="$TARGET_DIR_JAVA-$version".zip
-TARGET_RUST_LINUX="$TARGET_DIR_RUST_LINUX-$version".zip
-TARGET_RUST_WIN="$TARGET_DIR_RUST_WIN-$version".zip
 
 "$GRADLE" checkAll releaseAll releaseRustWindows
 
 rm -rf "$DIST"
 
-for dir in "$TARGET_DIR_JAVA" "$TARGET_DIR_RUST_LINUX" "$TARGET_DIR_RUST_WIN"
-do
-    mkdir -p "$DIST/$dir"
-    cp app/build/outputs/apk/release/gnirehtet-release.apk "$DIST/$dir"/gnirehtet.apk
-done
-
-cp relay-java/build/libs/gnirehtet.jar \
-   relay-java/scripts/gnirehtet \
-   relay-java/scripts/gnirehtet.cmd \
-   relay-java/scripts/gnirehtet-run.cmd \
-   "$DIST/$TARGET_DIR_JAVA"/
-cp relay-rust/target/release/gnirehtet "$DIST/$TARGET_DIR_RUST_LINUX"/
-strip "$DIST/$TARGET_DIR_RUST_LINUX"/gnirehtet  # remove symbols for smaller binary
-cp relay-rust/target/x86_64-pc-windows-gnu/release/gnirehtet.exe \
-   relay-rust/scripts/gnirehtet-run.cmd \
-   "$DIST/$TARGET_DIR_RUST_WIN"/
-
-cd "$DIST"
-zip -r "$TARGET_JAVA" "$TARGET_DIR_JAVA"
-zip -r "$TARGET_RUST_LINUX" "$TARGET_DIR_RUST_LINUX"
-zip -r "$TARGET_RUST_WIN" "$TARGET_DIR_RUST_WIN"
-sha256sum "$TARGET_JAVA" "$TARGET_RUST_LINUX" "$TARGET_RUST_WIN" > SHA256SUMS.txt
+# it fails if the application is not the one required by the relay servers
+python3 scripts/package-release.py --version "$version" --out "$DIST" \
+    --apk app/build/outputs/apk/release/gnirehtet-release.apk \
+    --jar relay-java/build/libs/gnirehtet.jar \
+    --rust linux64=relay-rust/target/release/gnirehtet \
+    --rust win64=relay-rust/target/x86_64-pc-windows-gnu/release/gnirehtet.exe
