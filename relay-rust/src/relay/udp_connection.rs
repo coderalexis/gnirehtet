@@ -20,7 +20,7 @@ use mio::net::UdpSocket;
 use mio::{Interest, Token};
 use std::cell::RefCell;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
@@ -91,9 +91,14 @@ impl UdpConnection {
     }
 
     fn create_socket(id: &ConnectionId) -> io::Result<UdpSocket> {
-        let autobind_addr = SocketAddr::new(Ipv4Addr::new(0, 0, 0, 0).into(), 0);
-        let udp_socket = UdpSocket::bind(autobind_addr)?;
-        udp_socket.connect(id.rewritten_destination())?;
+        let destination = id.rewritten_destination();
+        // any address of the same IP version
+        let autobind_ip: IpAddr = match destination {
+            SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+            SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        };
+        let udp_socket = UdpSocket::bind(SocketAddr::new(autobind_ip, 0))?;
+        udp_socket.connect(destination)?;
         Ok(udp_socket)
     }
 

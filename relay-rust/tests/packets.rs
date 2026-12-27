@@ -716,6 +716,32 @@ fn udp_echo(network: Network) {
     }
 }
 
+/// Largest datagrams that UDP allows, in both directions.
+fn udp_maximum_length(network: Network) {
+    let max_length = match network.device {
+        // the maximum length of the packet is 65535 bytes
+        IpAddr::V4(_) => 65535 - 20 - 8,
+        // it does not include the IP header
+        IpAddr::V6(_) => 65535 - 8,
+    };
+    let socket = UdpSocket::bind((network.localhost, 0)).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let source = SocketAddr::new(network.device, 40000);
+    let destination = SocketAddr::new(network.host, socket.local_addr().unwrap().port());
+    let mut client = Client::connect();
+    let mut buffer = [0u8; 0x10000];
+    let data = create_data(max_length);
+    for _ in 0..3 {
+        client.send(&udp_packet(source, destination, &data));
+        let (received, peer) = socket.recv_from(&mut buffer).unwrap();
+        assert!(data == buffer[..received]);
+        socket.send_to(&data, peer).unwrap();
+        let packet = client.receive();
+        assert_eq!(network.header_length + 8 + max_length, packet.raw.len());
+        assert!(data == packet.payload());
+    }
+}
+
 /// The packets are received by the relay server in as many reads as possible.
 fn partial_reads(network: Network) {
     let socket = UdpSocket::bind((network.localhost, 0)).unwrap();
@@ -811,6 +837,84 @@ fn malformed_packets(network: Network) {
     assert_relayed(&mut client, network);
 }
 
+/// Everything which is neither TCP nor UDP, or which must not leave the link of the device, must be
+/// dropped without any side effect.
+fn unsupported_packets(network: Network) {
+    let socket = UdpSocket::bind((network.localhost, 0)).unwrap();
+    let source = SocketAddr::new(network.device, 40000);
+    let destination = SocketAddr::new(network.host, socket.local_addr().unwrap().port());
+    let datagram = &udp_packet(source, destination, b"hello")[40..];
+
+    let mut client = Client::connect();
+    // ICMPv6: echo request
+    let echo_request = [128, 0, 0, 0, 0, 1, 0, 1];
+    client.send(&ip_packet(source.ip(), destination.ip(), 58, &echo_request));
+    // a datagram preceded by an extension header (hop-by-hop, routing, destination options)
+    for next_header in [0, 43, 60] {
+        let transport = [&[UDP, 0, 1, 4, 0, 0, 0, 0], datagram].concat();
+        client.send(&ip_packet(
+            source.ip(),
+            destination.ip(),
+            next_header,
+            &transport,
+        ));
+    }
+    // the first fragment, then the second one
+    for offset in [1, 8 << 3] {
+        let transport = [&[UDP, 0, 0, offset, 0, 0, 0, 1], datagram].concat();
+        client.send(&ip_packet(source.ip(), destination.ip(), 44, &transport));
+    }
+    // no next header
+    client.send(&ip_packet(source.ip(), destination.ip(), 59, &[]));
+    // multicast, link-local and unspecified destinations
+    for ip in ["ff02::fb", "fe80::1", "::"] {
+        let destination = SocketAddr::new(ip.parse().unwrap(), destination.port());
+        client.send(&udp_packet(source, destination, b"hello"));
+        let mut tcp_client = TcpClient::new(network, 1234);
+        tcp_client.destination = destination;
+        client.send(&tcp_client.packet(SYN, &SYN_OPTIONS, &[]));
+    }
+    client.assert_silent(Duration::from_millis(500));
+    socket.set_nonblocking(true).unwrap();
+    assert!(socket.recv_from(&mut [0u8; 100]).is_err());
+
+    // the following packets are not affected
+    assert_relayed(&mut client, network);
+}
+
+/// The packets of both IP versions share the same connection to the relay server.
+#[test]
+fn both_versions() {
+    let create_socket = |network: Network| {
+        let socket = UdpSocket::bind((network.localhost, 0)).unwrap();
+        socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+        socket
+    };
+    let networks = [IPV4, IPV6];
+    let sockets = networks.map(create_socket);
+    let mut client = Client::connect();
+    let mut buffer = [0u8; 2000];
+    for i in 0..50 {
+        // several packets of both versions in a single write
+        let payload = create_data(20 * i);
+        let mut stream = Vec::new();
+        for (network, socket) in networks.iter().zip(&sockets) {
+            let source = SocketAddr::new(network.device, 40000);
+            let destination = SocketAddr::new(network.host, socket.local_addr().unwrap().port());
+            stream.extend(udp_packet(source, destination, &payload));
+        }
+        client.send(&stream);
+        for (network, socket) in networks.iter().zip(&sockets) {
+            let (received, peer) = socket.recv_from(&mut buffer).unwrap();
+            assert_eq!(payload, &buffer[..received]);
+            socket.send_to(&payload, peer).unwrap();
+            let packet = client.receive();
+            assert_eq!(network.host, packet.source);
+            assert_eq!(payload, packet.payload());
+        }
+    }
+}
+
 macro_rules! tests {
     ($module:ident, $network:expr, $($name:ident),+ $(,)?) => {
         mod $module {
@@ -835,6 +939,7 @@ tests!(
     tcp_retransmission_of_many_packets,
     tcp_retransmission_after_timeout,
     udp_echo,
+    udp_maximum_length,
     partial_reads,
     invalid_stream,
     malformed_packets,
@@ -851,4 +956,10 @@ tests!(
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_many_packets,
     tcp_retransmission_after_timeout,
+    udp_echo,
+    udp_maximum_length,
+    partial_reads,
+    invalid_stream,
+    malformed_packets,
+    unsupported_packets,
 );

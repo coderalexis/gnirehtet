@@ -71,10 +71,6 @@ impl Router {
             debug!(target: TAG, "Dropping packet to a link-local destination: {}", id);
             return;
         }
-        if ip_packet.version() == 6 && id.protocol() == Protocol::Udp {
-            debug!(target: TAG, "Dropping IPv6 UDP packet (not supported yet)");
-            return;
-        }
         let index = match self.find_index(&id) {
             Some(index) => index,
             None => {
