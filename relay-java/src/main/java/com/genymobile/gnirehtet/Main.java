@@ -340,14 +340,21 @@ public final class Main {
     }
 
     private static void cmdAutostart(final String dnsServers, final String routes, int port) {
+        StartingDevices startingDevices = new StartingDevices();
         AdbMonitor adbMonitor = new AdbMonitor((serial) -> {
             new Thread(() -> {
-                try {
-                    waitUntilBooted(serial);
-                    cmdStart(serial, dnsServers, routes, port);
+                boolean started = startingDevices.run(serial, () -> {
+                    try {
+                        waitUntilBooted(serial);
+                        cmdStart(serial, dnsServers, routes, port);
+                        return true;
+                    } catch (Exception e) {
+                        Log.e(TAG, "Cannot start client on device " + serial + ": " + e.getMessage());
+                        return false;
+                    }
+                });
+                if (started) {
                     checkVpn(serial);
-                } catch (Exception e) {
-                    Log.e(TAG, "Cannot start client on device " + serial + ": " + e.getMessage());
                 }
             }).start();
         });
@@ -691,10 +698,16 @@ public final class Main {
      * <p>
      * It blocks, so it must only be called from a background thread. For this reason, the command {@code start} does not call it.
      */
-    private static void checkVpn(String serial) throws InterruptedException {
-        Thread.sleep(VPN_CHECK_DELAY_MS);
-        // if the device has been disconnected in the meantime, then this is not a problem of the client
-        String ipAddr = adbOutputOrNull(serial, "shell", "ip", "addr");
+    private static void checkVpn(String serial) {
+        String ipAddr;
+        try {
+            Thread.sleep(VPN_CHECK_DELAY_MS);
+            // if the device has been disconnected in the meantime, then this is not a problem of the client
+            ipAddr = adbOutputOrNull(serial, "shell", "ip", "addr");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
         if (ipAddr != null && Status.parseVpn(ipAddr) == null) {
             Log.w(TAG, "The VPN is not active on the device" + (serial == null ? "" : " " + serial) + ": accept the connection request if "
                     + "it is displayed, otherwise see 'gnirehtet status' and 'adb logcat -s GnirehtetActivity GnirehtetService'");

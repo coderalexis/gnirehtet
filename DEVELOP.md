@@ -408,13 +408,23 @@ the adb server (on the port `ANDROID_ADB_SERVER_PORT`, or 5037) and send the req
 If the connection is lost, the adb server is started again, and the devices are considered
 as new ones, even if they are the same as before: the tunnels do not survive to a restart of
 the adb server. There is always a delay before a new attempt, from 1 to 30 seconds
-depending on the number of consecutive failures.
+depending on the number of consecutive failures. A connection which is lost less than 5
+seconds after the first answer is a failure too: for example, if two versions of adb are used at
+the same time, each one kills the server started by the other one.
 
 `autostart` then waits for the end of the boot of the device, and for its first unlock:
-no application can be started before.
+no application can be started before. If the same device is detected again in the meantime,
+then its client is not started twice at the same time: it is started again afterwards
+([`StartingDevices`][java/StartingDevices] | [`starting_devices.rs`][rust/starting-devices]).
+
+The application only writes to the logs of the device why it could not start the VPN, so
+`run`, `autorun` and `autostart` check that it is active 10 seconds after having started a
+client, and print a warning if it is not.
 
 [java/AdbMonitor]: relay-java/src/main/java/com/genymobile/gnirehtet/AdbMonitor.java
 [rust/adb-monitor]: relay-rust/src/adb_monitor.rs
+[java/StartingDevices]: relay-java/src/main/java/com/genymobile/gnirehtet/StartingDevices.java
+[rust/starting-devices]: relay-rust/src/starting_devices.rs
 
 
 #### Status as JSON

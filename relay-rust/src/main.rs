@@ -28,6 +28,7 @@ mod install_adb;
 mod ipv6;
 mod logger;
 mod routes;
+mod starting_devices;
 mod status;
 mod status_report;
 mod system_dns;
@@ -38,6 +39,7 @@ mod zip;
 use crate::adb_monitor::AdbMonitor;
 use crate::cli_args::CommandLineArguments;
 use crate::execution_error::{Cmd, CommandExecutionError, ProcessIoError, ProcessStatusError};
+use crate::starting_devices::StartingDevices;
 use crate::status::Device;
 use crate::status_report::{AdbReport, DeviceDetails, DeviceReport, DnsServer, Report};
 use std::env;
@@ -563,17 +565,22 @@ fn select_dns_servers(options: &StartOptions, routes: Option<&str>) -> Option<St
 
 fn cmd_autostart(options: &StartOptions) -> Result<(), CommandExecutionError> {
     let options = options.clone();
+    let starting_devices = StartingDevices::default();
     let mut adb_monitor = AdbMonitor::new(Box::new(move |serial: &str| {
         let serial = serial.to_string();
         let options = options.clone();
+        let starting_devices = starting_devices.clone();
         thread::spawn(move || {
-            let result =
-                wait_until_booted(&serial).and_then(|_| cmd_start(Some(&serial), &options));
-            match result {
-                Ok(()) => check_vpn(Some(&serial)),
-                Err(err) => {
-                    error!(target: TAG, "Cannot start client on device {}: {}", serial, err)
-                }
+            let start = || {
+                wait_until_booted(&serial)
+                    .and_then(|_| cmd_start(Some(&serial), &options))
+                    .inspect_err(|err| {
+                        error!(target: TAG, "Cannot start client on device {}: {}", serial, err)
+                    })
+                    .is_ok()
+            };
+            if starting_devices.run(&serial, start) {
+                check_vpn(Some(&serial));
             }
         });
     }));

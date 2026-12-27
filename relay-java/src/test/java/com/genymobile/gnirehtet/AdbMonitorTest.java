@@ -27,6 +27,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Semaphore;
 
 public class AdbMonitorTest {
 
@@ -142,7 +145,7 @@ public class AdbMonitorTest {
     /**
      * Execute a fake adb daemon, which sends one of the responses to each client then closes the connection.
      */
-    private static List<Result> trackDevicesOnFakeDaemon(String... responses) throws Exception {
+    private static List<Result> trackDevicesOnFakeDaemon(long minWorkingDurationMs, String... responses) throws Exception {
         List<Result> results = new ArrayList<>();
         try (ServerSocket server = new ServerSocket(0, 1, Inet4Address.getLoopbackAddress())) {
             Thread thread = new Thread(() -> {
@@ -161,7 +164,7 @@ public class AdbMonitorTest {
             thread.start();
 
             List<String> serials = new ArrayList<>();
-            AdbMonitor monitor = new AdbMonitor(serials::add, server.getLocalPort());
+            AdbMonitor monitor = new AdbMonitor(serials::add, server.getLocalPort(), minWorkingDurationMs);
             for (int i = 0; i < responses.length; ++i) {
                 String error = monitor.trackDevices().toString();
                 results.add(new Result(error, monitor.getFailures(), new ArrayList<>(serials)));
@@ -174,7 +177,7 @@ public class AdbMonitorTest {
 
     @Test(timeout = 10000)
     public void testConnectionClosedBeforeOkay() throws Exception {
-        List<Result> results = trackDevicesOnFakeDaemon("", "OK", "OKAY", "");
+        List<Result> results = trackDevicesOnFakeDaemon(0, "", "OK", "OKAY", "");
         for (int i = 0; i < results.size(); ++i) {
             Result result = results.get(i);
             Assert.assertTrue(result.error(), result.error().contains("EOFException"));
@@ -186,7 +189,7 @@ public class AdbMonitorTest {
 
     @Test(timeout = 10000)
     public void testRequestRefused() throws Exception {
-        List<Result> results = trackDevicesOnFakeDaemon("FAIL0007unknown", "garbage");
+        List<Result> results = trackDevicesOnFakeDaemon(0, "FAIL0007unknown", "garbage");
         Assert.assertTrue(results.get(0).error(), results.get(0).error().endsWith("devices: unknown"));
         Assert.assertTrue(results.get(1).error(), results.get(1).error().contains("Unexpected response"));
         Assert.assertEquals(2, results.get(1).failures());
@@ -195,17 +198,54 @@ public class AdbMonitorTest {
     @Test(timeout = 10000)
     public void testDaemonRestarted() throws Exception {
         // the last packet of each connection is truncated: it must not be read by the next one
-        List<Result> results = trackDevicesOnFakeDaemon(
+        String[] responses = {
                 "OKAY0009A\tdevice\n0012A\tdevice\nB\tdev",
                 "",
                 "OKAY0012A\tdevice\nB\tdevice\n00",
                 "OKAYzzzz",
-                "OKAY0009A\tdevice\n");
+                "OKAY0009A\tdevice\n",
+        };
+        List<Result> results = trackDevicesOnFakeDaemon(0, responses);
         // The tunnels are lost when the daemon is restarted, so the devices which are still connected are new ones for each connection
         List<String> serials = results.stream().map((result) -> String.join(",", result.serials())).toList();
         Assert.assertEquals(List.of("A", "", "A,B", "", "A"), serials);
         // reset once the daemon works
         Assert.assertEquals(List.of(1, 2, 1, 2, 1), results.stream().map(Result::failures).toList());
+
+        // the daemon answers, but it is always stopped immediately
+        results = trackDevicesOnFakeDaemon(AdbMonitor.MIN_WORKING_DURATION_MS, responses);
+        Assert.assertEquals(List.of(1, 2, 3, 4, 5), results.stream().map(Result::failures).toList());
+    }
+
+    // A device which is reported several times while its client is being started.
+    @Test(timeout = 10000)
+    public void testDeviceFlappingWhileStarting() throws Exception {
+        StartingDevices startingDevices = new StartingDevices();
+        BlockingQueue<String> started = new LinkedBlockingQueue<>();
+        BlockingQueue<Boolean> results = new LinkedBlockingQueue<>();
+        Semaphore resume = new Semaphore(0);
+        AdbMonitor monitor = new AdbMonitor((serial) -> new Thread(() -> results.add(startingDevices.run(serial, () -> {
+            started.add(serial);
+            resume.acquireUninterruptibly();
+            return true;
+        }))).start());
+        monitor.handlePacket("A\tdevice\n");
+        Assert.assertEquals("A", started.take());
+        for (int i = 0; i < 3; ++i) {
+            monitor.handlePacket("A\toffline\n");
+            monitor.handlePacket("A\tdevice\n");
+        }
+        for (int i = 0; i < 3; ++i) {
+            Assert.assertFalse(results.take());
+        }
+        Assert.assertTrue(started.isEmpty());
+
+        // its tunnel may have been lost in the meantime, so it is started again, but only once
+        resume.release();
+        Assert.assertEquals("A", started.take());
+        resume.release();
+        Assert.assertTrue(results.take());
+        Assert.assertTrue(started.isEmpty());
     }
 
     @Test

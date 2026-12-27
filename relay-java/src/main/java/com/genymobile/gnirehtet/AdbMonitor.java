@@ -30,6 +30,7 @@ import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 public class AdbMonitor {
@@ -49,11 +50,15 @@ public class AdbMonitor {
     private static final long RETRY_DELAY_ADB_DAEMON_OK = 1000;
     private static final long RETRY_DELAY_ADB_DAEMON_KO = 5000;
     private static final long RETRY_DELAY_MAX = 30000;
+    // A shorter connection is a failure, even if the adb daemon answered: for example, if two versions of adb are used at the same time,
+    // each one kills the daemon started by the other one.
+    static final long MIN_WORKING_DURATION_MS = 5000;
 
     private List<String> connectedDevices = new ArrayList<>();
 
     private final AdbDevicesCallback callback;
     private final int adbServerPort;
+    private final long minWorkingDurationMs;
 
     // always ready to be read
     private final ByteBuffer socketBuffer = ByteBuffer.allocate(BUFFER_SIZE);
@@ -61,13 +66,17 @@ public class AdbMonitor {
     // number of consecutive failures
     private int failures;
 
+    // when the devices have been received for the first time on the current connection (null if they have not)
+    private Long workingSince;
+
     public AdbMonitor(AdbDevicesCallback callback) {
-        this(callback, getAdbServerPort());
+        this(callback, getAdbServerPort(), MIN_WORKING_DURATION_MS);
     }
 
-    AdbMonitor(AdbDevicesCallback callback, int adbServerPort) {
+    AdbMonitor(AdbDevicesCallback callback, int adbServerPort, long minWorkingDurationMs) {
         this.callback = callback;
         this.adbServerPort = adbServerPort;
+        this.minWorkingDurationMs = minWorkingDurationMs;
     }
 
     // The port may be changed by the same environment variable as for adb.
@@ -102,10 +111,15 @@ public class AdbMonitor {
         // lost, so all the devices must be considered as new ones, even if they have never been unplugged.
         socketBuffer.clear().flip();
         connectedDevices = new ArrayList<>();
+        workingSince = null;
         try {
             connectAndTrackDevices();
             throw new IllegalStateException("The devices are not tracked anymore");
         } catch (Exception e) {
+            if (workingSince != null && System.nanoTime() - workingSince >= TimeUnit.MILLISECONDS.toNanos(minWorkingDurationMs)) {
+                // the adb daemon worked, this is the first failure
+                failures = 0;
+            }
             failures++;
             return e;
         }
@@ -126,8 +140,9 @@ public class AdbMonitor {
         consumeOkay(channel);
         while (true) {
             String packet = nextPacket(channel);
-            // the adb daemon works
-            failures = 0;
+            if (workingSince == null) {
+                workingSince = System.nanoTime();
+            }
             handlePacket(packet);
         }
     }

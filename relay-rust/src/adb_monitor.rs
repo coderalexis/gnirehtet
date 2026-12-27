@@ -25,7 +25,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::process;
 use std::str;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TAG: &str = "AdbMonitor";
 
@@ -49,6 +49,9 @@ pub struct AdbMonitor {
     connected_devices: Vec<String>,
     // number of consecutive failures
     failures: u32,
+    // when the devices have been received for the first time on the current connection
+    working_since: Option<Instant>,
+    min_working_duration: Duration,
 }
 
 impl AdbMonitor {
@@ -61,6 +64,9 @@ impl AdbMonitor {
     const RETRY_DELAY_ADB_DAEMON_OK: u64 = 1000;
     const RETRY_DELAY_ADB_DAEMON_KO: u64 = 5000;
     const RETRY_DELAY_MAX_MS: u64 = 30000;
+    /// A shorter connection is a failure, even if the adb daemon answered: for example, if two
+    /// versions of adb are used at the same time, each one kills the daemon started by the other one.
+    const MIN_WORKING_DURATION: Duration = Duration::from_secs(5);
 
     pub fn new(callback: Box<dyn AdbMonitorCallback>) -> Self {
         Self {
@@ -69,6 +75,8 @@ impl AdbMonitor {
             buf: ByteBuffer::new(Self::BUFFER_SIZE),
             connected_devices: Vec::new(),
             failures: 0,
+            working_since: None,
+            min_working_duration: Self::MIN_WORKING_DURATION,
         }
     }
 
@@ -97,9 +105,17 @@ impl AdbMonitor {
         // even if they have never been unplugged.
         self.buf = ByteBuffer::new(Self::BUFFER_SIZE);
         self.connected_devices.clear();
+        self.working_since = None;
 
         let result = TcpStream::connect(self.server_address)
             .and_then(|mut stream| self.track_devices_on_stream(&mut stream));
+        if self
+            .working_since
+            .is_some_and(|start| start.elapsed() >= self.min_working_duration)
+        {
+            // the adb daemon worked, this is the first failure
+            self.failures = 0;
+        }
         self.failures += 1;
         match result {
             Ok(never) => match never {},
@@ -115,8 +131,7 @@ impl AdbMonitor {
         self.consume_okay(stream)?;
         loop {
             let packet = self.next_packet(stream)?;
-            // the adb daemon works
-            self.failures = 0;
+            self.working_since.get_or_insert_with(Instant::now);
             self.handle_packet(packet.as_str());
         }
     }
@@ -308,10 +323,11 @@ impl AdbMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::starting_devices::StartingDevices;
     use std::cell::RefCell;
     use std::net::TcpListener;
     use std::rc::Rc;
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Arc, Mutex};
 
     #[test]
     fn test_read_valid_packet() {
@@ -449,6 +465,7 @@ mod tests {
     /// passed to the callback.
     fn track_devices_on_fake_daemon(
         responses: &'static [&'static [u8]],
+        min_working_duration: Duration,
     ) -> Vec<(io::Error, u32, Vec<String>)> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let server_address = listener.local_addr().unwrap();
@@ -471,6 +488,7 @@ mod tests {
                 serials_clone.borrow_mut().push(serial.to_string());
             }));
             monitor.server_address = server_address;
+            monitor.min_working_duration = min_working_duration;
             for _ in responses {
                 let err = monitor.track_devices();
                 let result = (err, monitor.failures, serials.take());
@@ -489,7 +507,7 @@ mod tests {
 
     #[test]
     fn test_connection_closed_before_okay() {
-        let results = track_devices_on_fake_daemon(&[b"", b"OK", b"OKAY", b""]);
+        let results = track_devices_on_fake_daemon(&[b"", b"OK", b"OKAY", b""], Duration::ZERO);
         for (i, (err, failures, serials)) in results.iter().enumerate() {
             assert_eq!(io::ErrorKind::UnexpectedEof, err.kind());
             // it is used to compute the delay before the next attempt
@@ -500,7 +518,8 @@ mod tests {
 
     #[test]
     fn test_request_refused() {
-        let results = track_devices_on_fake_daemon(&[b"FAIL0007unknown", b"garbage"]);
+        let results =
+            track_devices_on_fake_daemon(&[b"FAIL0007unknown", b"garbage"], Duration::ZERO);
         assert!(results[0].0.to_string().ends_with("devices: unknown"));
         assert_eq!(io::ErrorKind::InvalidData, results[1].0.kind());
         assert_eq!(2, results[1].1);
@@ -509,20 +528,74 @@ mod tests {
     #[test]
     fn test_daemon_restarted() {
         // the last packet of each connection is truncated: it must not be read by the next one
-        let results = track_devices_on_fake_daemon(&[
+        let responses: &[&[u8]] = &[
             b"OKAY0009A\tdevice\n0012A\tdevice\nB\tdev",
             b"",
             b"OKAY0012A\tdevice\nB\tdevice\n00",
             b"OKAYzzzz",
             b"OKAY0009A\tdevice\n",
-        ]);
+        ];
+        let results = track_devices_on_fake_daemon(responses, Duration::ZERO);
         // The tunnels are lost when the daemon is restarted, so the devices which are still connected
         // are new ones for each connection
         let serials: Vec<_> = results.iter().map(|result| result.2.join(",")).collect();
         assert_eq!(vec!["A", "", "A,B", "", "A"], serials);
         // reset once the daemon works
-        let failures: Vec<_> = results.iter().map(|result| result.1).collect();
-        assert_eq!(vec![1, 2, 1, 2, 1], failures);
+        let failures =
+            |results: &[(_, u32, _)]| -> Vec<_> { results.iter().map(|result| result.1).collect() };
+        assert_eq!(vec![1, 2, 1, 2, 1], failures(&results));
+
+        // the daemon answers, but it is always stopped immediately
+        let results = track_devices_on_fake_daemon(responses, AdbMonitor::MIN_WORKING_DURATION);
+        assert_eq!(vec![1, 2, 3, 4, 5], failures(&results));
+    }
+
+    /// A device which is reported several times while its client is being started.
+    #[test]
+    fn test_device_flapping_while_starting() {
+        let (started, start_receiver) = mpsc::channel();
+        let (resume_sender, resume) = mpsc::channel::<()>();
+        let resume = Arc::new(Mutex::new(resume));
+        let (skipped, skip_receiver) = mpsc::channel();
+        let starting_devices = StartingDevices::default();
+        let mut monitor = AdbMonitor::new(Box::new(move |serial: &str| {
+            let serial = serial.to_string();
+            let (started, resume, skipped) = (started.clone(), resume.clone(), skipped.clone());
+            let starting_devices = starting_devices.clone();
+            thread::spawn(move || {
+                let start = || {
+                    started.send(serial.clone()).unwrap();
+                    // several starts at the same time would be blocked by the mutex, but reported above
+                    resume.lock().unwrap().recv().unwrap();
+                    true
+                };
+                if !starting_devices.run(&serial, start) {
+                    skipped.send(()).unwrap();
+                }
+            });
+        }));
+        const TIMEOUT: Duration = Duration::from_secs(10);
+        monitor.handle_packet("A\tdevice\n");
+        assert_eq!("A", start_receiver.recv_timeout(TIMEOUT).unwrap());
+        for _ in 0..3 {
+            monitor.handle_packet("A\toffline\n");
+            monitor.handle_packet("A\tdevice\n");
+        }
+        for _ in 0..3 {
+            skip_receiver.recv_timeout(TIMEOUT).unwrap();
+        }
+        assert!(start_receiver.try_recv().is_err());
+
+        // its tunnel may have been lost in the meantime, so it is started again, but only once
+        resume_sender.send(()).unwrap();
+        assert_eq!("A", start_receiver.recv_timeout(TIMEOUT).unwrap());
+        resume_sender.send(()).unwrap();
+        // all the senders are dropped with the monitor and its threads
+        drop(monitor);
+        assert_eq!(
+            Err(mpsc::RecvTimeoutError::Disconnected),
+            start_receiver.recv_timeout(TIMEOUT)
+        );
     }
 
     #[test]
