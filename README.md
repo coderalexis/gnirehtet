@@ -116,12 +116,52 @@ first (`./gnirehtet uninstall`, or
 signed with the same key, so it cannot replace it. Note that it is signed with
 a development key, not with a dedicated release key.
 
+The next releases will be signed with a dedicated release key. For the same
+reason, you will have to uninstall the application of v2.6.2 (or older) once.
+
 Do not mix the relay server of an official release with the application of
 this fork (or the reverse): the relay server reinstalls the application version
 it expects.
 
 The official releases of the original project (v2.5.1, and an old MacOS build)
 are still available [on its own releases page][upstream-releases].
+
+
+#### Which archive?
+
+| Computer | v2.6.2 | Next releases |
+|---|---|---|
+| Windows (x86-64) | `gnirehtet-rust-win64` | `gnirehtet-rust-win64` |
+| Windows (ARM64) | - | `gnirehtet-rust-win-arm64` |
+| Linux (x86-64) | `gnirehtet-rust-linux64` | `gnirehtet-rust-linux64` |
+| Linux (ARM64) | - | `gnirehtet-rust-linux-arm64` |
+| MacOS (Apple Silicon) | `gnirehtet-rust-macos-arm64` | `gnirehtet-rust-macos-arm64` |
+| MacOS (Intel) | - | `gnirehtet-rust-macos-x86_64` |
+| Any other one, with _Java 21_ | `gnirehtet-java` | `gnirehtet-java` |
+
+If there is no archive for your computer yet, use the _Java_ version or
+[build the project from sources](#build-this-fork).
+
+Each archive contains both the relay server and the application, and the release
+also contains the SHA-256 of all the archives. To check a downloaded file:
+
+    sha256sum gnirehtet-rust-linux64-v2.6.2.zip      # Linux
+    shasum -a 256 gnirehtet-rust-macos-arm64-v2.6.2.zip      # MacOS
+    Get-FileHash gnirehtet-rust-win64-v2.6.2.zip     # Windows (PowerShell)
+
+
+#### Google Play Protect
+
+When the application is installed, _Google Play Protect_ may display a warning on
+the device, or ask to scan the application. This is expected: it is not
+installed from the Play Store, and it requests the permission to create a VPN (which is
+how it redirects the traffic to your computer).
+
+If you downloaded it from the releases of this repository (check the SHA-256 above)
+or built it yourself, choose to install it anyway (it may be hidden behind _More
+details_), or to keep it if the warning appears later. The exact words depend on the
+device. There is no need to disable Play Protect. If the application comes from
+anywhere else, do not install it.
 
 
 #### Rust
@@ -161,7 +201,8 @@ attribute is removed:
 
     xattr -d com.apple.quarantine gnirehtet
 
-On an Intel Mac, or if this binary does not work, there are two alternatives:
+On an Intel Mac (the next releases will contain a binary for it, which will not have
+been run either), or if this binary does not work, there are two alternatives:
 
  - use the _Java_ version (it only requires Java 21 or later, for instance
    `brew install openjdk@21`);
