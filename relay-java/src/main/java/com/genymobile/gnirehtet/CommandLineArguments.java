@@ -16,6 +16,8 @@
 
 package com.genymobile.gnirehtet;
 
+import java.net.Inet4Address;
+
 /**
  * Simple specific command-line arguments parser.
  */
@@ -55,7 +57,7 @@ public class CommandLineArguments {
                 if (i == args.length - 1) {
                     throw new IllegalArgumentException("Missing parameter for -d");
                 }
-                checkIPv4("-d " + args[i + 1], args[i + 1]);
+                checkDnsServers(args[i + 1]);
                 arguments.dnsServers = args[i + 1];
                 ++i; // consume the -d parameter
             } else if ((acceptedParameters & PARAM_ROUTES) != 0 && "-r".equals(arg)) {
@@ -121,6 +123,23 @@ public class CommandLineArguments {
     private static void checkIPv4(String option, String addresses) {
         if (addresses.indexOf(':') != -1) {
             throw new IllegalArgumentException(ERROR_IPV6 + option);
+        }
+    }
+
+    // Everything that Android would refuse is an error, because it would not be reported on this computer: the client would just not start.
+    private static void checkDnsServers(String dnsServers) {
+        for (String dnsServer : dnsServers.split(",", -1)) {
+            if (SystemDns.isIpv6(dnsServer)) {
+                throw new IllegalArgumentException(ERROR_IPV6 + "-d " + dnsServers);
+            }
+            Inet4Address address = SystemDns.parseIpv4(dnsServer);
+            if (address == null) {
+                throw new IllegalArgumentException("Invalid DNS server: \"" + dnsServer + "\" (expected an IP address)");
+            }
+            if (address.isLoopbackAddress() || address.isAnyLocalAddress()) {
+                throw new IllegalArgumentException("Invalid DNS server: \"" + dnsServer
+                        + "\" (it would designate the device itself, use 10.0.2.2 for this computer)");
+            }
         }
     }
 

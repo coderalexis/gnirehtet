@@ -378,6 +378,9 @@ they cannot be detected). To use other ones:
 
     ./gnirehtet run -d 1.1.1.1,8.8.8.8
 
+They must be IP addresses, separated by commas (without spaces). To use a DNS server
+running on the computer, pass `10.0.2.2`.
+
 For advanced options, call `./gnirehtet` without arguments to get more details.
 
 

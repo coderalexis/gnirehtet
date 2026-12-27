@@ -15,6 +15,7 @@
  */
 
 use crate::routes;
+use crate::system_dns;
 
 pub const PARAM_NONE: u8 = 0;
 pub const PARAM_SERIAL: u8 = 1;
@@ -62,7 +63,9 @@ impl CommandLineArguments {
                 }
                 match iter.next() {
                     Some(value) => {
-                        dns_servers = Some(value.into());
+                        let value = value.into();
+                        system_dns::parse_list(&value)?;
+                        dns_servers = Some(value);
                     }
                     _ => {
                         return Err(String::from("Missing parameter for -d"));
@@ -235,6 +238,16 @@ mod tests {
     fn test_no_dns_servers_parameter() {
         let raw_args = vec!["-d"];
         assert!(CommandLineArguments::parse(ACCEPT_ALL, raw_args).is_err());
+    }
+
+    #[test]
+    fn test_invalid_dns_servers_parameter() {
+        for dns_servers in ["", "dns.google", "8.8.8.8,foo", "8.8.8.8, 1.1.1.1"] {
+            assert!(CommandLineArguments::parse(ACCEPT_ALL, vec!["-d", dns_servers]).is_err());
+        }
+        let raw_args = vec!["-d", "8.8.8.8,2001:db8::53"];
+        let args = CommandLineArguments::parse(ACCEPT_ALL, raw_args).unwrap();
+        assert_eq!(Some("8.8.8.8,2001:db8::53"), args.dns_servers());
     }
 
     #[test]

@@ -80,6 +80,7 @@ public class MainTest {
         assertExitCode(1, "rt");
         assertExitCode(2, "start", "-6");
         assertExitCode(2, "run", "-r", "10.0.0.1/8");
+        assertExitCode(2, "start", "-d", "dns.google");
         assertExitCode(2, "stop", "serial", "unexpected");
         assertExitCode(2, "relay", "-p", "abc", "-v");
     }

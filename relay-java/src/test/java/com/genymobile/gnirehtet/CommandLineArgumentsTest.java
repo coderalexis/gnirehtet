@@ -150,6 +150,28 @@ public class CommandLineArgumentsTest {
         Assert.assertEquals("8.8.8.8,1.1.1.1", args.getDnsServers());
     }
 
+    @Test
+    public void testInvalidDnsServersAreRejected() {
+        String[] invalid = {"", "dns.google", "8.8.8.8,foo", "8.8.8.8, 1.1.1.1", " 8.8.8.8", "8.8.8.8,", ",8.8.8.8", "8.8.8.8,,1.1.1.1",
+                "8.8.8", "8.8.8.256", "8.8.8.8:53", "8.8.8.8/32"};
+        for (String dnsServers : invalid) {
+            assertInvalidValue(ACCEPT_ALL, "expected an IP address", "-d", dnsServers);
+        }
+        // the service of the client would refuse them
+        assertInvalidValue(ACCEPT_ALL, "the device itself", "-d", "127.0.0.1");
+        assertInvalidValue(ACCEPT_ALL, "the device itself", "-d", "8.8.8.8,0.0.0.0");
+    }
+
+    private static void assertInvalidValue(int acceptedParameters, String expectedMessage, String option, String value) {
+        try {
+            CommandLineArguments.parse(acceptedParameters, option, value);
+        } catch (IllegalArgumentException e) {
+            Assert.assertTrue(e.getMessage(), e.getMessage().contains(expectedMessage));
+            return;
+        }
+        Assert.fail("Accepted: " + option + " \"" + value + "\"");
+    }
+
     private static void assertRejected(int acceptedParameters, String... args) {
         try {
             CommandLineArguments.parse(acceptedParameters, args);

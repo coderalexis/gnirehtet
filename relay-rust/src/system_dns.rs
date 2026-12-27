@@ -72,6 +72,38 @@ fn is_site_local(server: Ipv6Addr) -> bool {
     server.segments()[0] & 0xffc0 == 0xfec0
 }
 
+/// Parse the list of DNS servers requested by the user, separated by commas.
+///
+/// Everything that Android would refuse is an error, because it would not be reported on this
+/// computer: the client would just not start. The spaces are not accepted either: they would split
+/// the argument in the shell of the device.
+pub fn parse_list(dns_servers: &str) -> Result<Vec<IpAddr>, String> {
+    dns_servers.split(',').map(parse_server).collect()
+}
+
+fn parse_server(value: &str) -> Result<IpAddr, String> {
+    let server: IpAddr = value
+        .parse()
+        .map_err(|_| format!("Invalid DNS server: \"{}\" (expected an IP address)", value))?;
+    if let IpAddr::V6(server) = server {
+        if let Some(ipv4) = server.to_ipv4_mapped() {
+            // Java converts it to an IPv4 address, so it does not require any IPv6 route
+            return Err(format!(
+                "Invalid DNS server: \"{}\" (use the IPv4 address {} instead)",
+                value, ipv4
+            ));
+        }
+    }
+    if server.is_loopback() || server.is_unspecified() {
+        return Err(format!(
+            "Invalid DNS server: \"{}\" (it would designate the device itself, use 10.0.2.2 for this \
+             computer)",
+            value
+        ));
+    }
+    Ok(server)
+}
+
 /// Parse the addresses of the `nameserver` lines of a `resolv.conf` file.
 #[cfg_attr(windows, allow(dead_code))]
 fn parse_resolv_conf(content: &str) -> Vec<IpAddr> {
@@ -202,6 +234,48 @@ mod tests {
             .iter()
             .map(|address| address.parse().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn parse_requested_servers() {
+        for (list, expected) in [
+            ("8.8.8.8", vec!["8.8.8.8"]),
+            ("1.1.1.1,10.0.2.2", vec!["1.1.1.1", "10.0.2.2"]),
+            ("8.8.8.8,2001:db8::53", vec!["8.8.8.8", "2001:db8::53"]),
+        ] {
+            assert_eq!(Ok(addresses(&expected)), parse_list(list));
+        }
+    }
+
+    #[test]
+    fn reject_invalid_requested_servers() {
+        for list in [
+            "",
+            "dns.google",
+            "8.8.8.8,foo",
+            "8.8.8.8, 1.1.1.1",
+            " 8.8.8.8",
+            "8.8.8.8,",
+            ",8.8.8.8",
+            "8.8.8.8,,1.1.1.1",
+            "8.8.8",
+            "8.8.8.256",
+            "08.8.8.8",
+            "8.8.8.8:53",
+            "8.8.8.8/32",
+            "fe80::1%eth0",
+            "[2001:db8::53]",
+        ] {
+            let err = parse_list(list).expect_err(list);
+            assert!(err.contains("expected an IP address"), "{}", err);
+        }
+        // the service of the client would refuse them
+        for list in ["127.0.0.1", "8.8.8.8,0.0.0.0", "::1", "::"] {
+            let err = parse_list(list).expect_err(list);
+            assert!(err.contains("the device itself"), "{}", err);
+        }
+        let err = parse_list("::ffff:8.8.8.8").unwrap_err();
+        assert!(err.contains("use the IPv4 address 8.8.8.8 instead"));
     }
 
     #[test]

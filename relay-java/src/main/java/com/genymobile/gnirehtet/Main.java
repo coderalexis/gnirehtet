@@ -43,6 +43,8 @@ public final class Main {
     private static final int BOOT_TIMEOUT_MS = 180000;
     private static final int BOOT_POLL_INTERVAL_MS = 1000;
     private static final int LOCKED_POLL_INTERVAL_MS = 3000;
+    // far more than the time necessary to start the VPN, once the user has accepted it
+    private static final int VPN_CHECK_DELAY_MS = 10000;
 
     private Main() {
         // not instantiable
@@ -343,6 +345,7 @@ public final class Main {
                 try {
                     waitUntilBooted(serial);
                     cmdStart(serial, dnsServers, routes, port);
+                    checkVpn(serial);
                 } catch (Exception e) {
                     Log.e(TAG, "Cannot start client on device " + serial + ": " + e.getMessage());
                 }
@@ -566,7 +569,8 @@ public final class Main {
         List<Inet4Address> servers = new ArrayList<>();
         if (requested != null) {
             for (String dnsServer : requested.split(",")) {
-                Inet4Address server = SystemDns.parseIpv4(dnsServer.trim());
+                // already checked by the parser of the command line
+                Inet4Address server = SystemDns.parseIpv4(dnsServer);
                 if (server != null) {
                     servers.add(server);
                 }
@@ -675,10 +679,26 @@ public final class Main {
         new Thread(() -> {
             try {
                 cmdStart(serial, dnsServers, routes, port);
+                checkVpn(serial);
             } catch (Exception e) {
                 Log.e(TAG, "Cannot start client: " + e.getMessage());
             }
         }).start();
+    }
+
+    /**
+     * Report that the client did not start the VPN: it only writes the reason to the logs of the device.
+     * <p>
+     * It blocks, so it must only be called from a background thread. For this reason, the command {@code start} does not call it.
+     */
+    private static void checkVpn(String serial) throws InterruptedException {
+        Thread.sleep(VPN_CHECK_DELAY_MS);
+        // if the device has been disconnected in the meantime, then this is not a problem of the client
+        String ipAddr = adbOutputOrNull(serial, "shell", "ip", "addr");
+        if (ipAddr != null && Status.parseVpn(ipAddr) == null) {
+            Log.w(TAG, "The VPN is not active on the device" + (serial == null ? "" : " " + serial) + ": accept the connection request if "
+                    + "it is displayed, otherwise see 'gnirehtet status' and 'adb logcat -s GnirehtetActivity GnirehtetService'");
+        }
     }
 
     private static void execAdb(String serial, String... adbArgs) throws InterruptedException, IOException, CommandExecutionException {

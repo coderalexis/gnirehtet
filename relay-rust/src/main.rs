@@ -55,6 +55,9 @@ const EXIT_UNKNOWN_COMMAND: i32 = 1;
 const EXIT_INVALID_ARGUMENTS: i32 = 2;
 const EXIT_EXECUTION_ERROR: i32 = 3;
 
+/// Far more than the time necessary to start the VPN, once the user has accepted it.
+const VPN_CHECK_DELAY: Duration = Duration::from_secs(10);
+
 #[inline]
 fn get_apk_path() -> String {
     if let Some(env_adb) = std::env::var_os("GNIREHTET_APK") {
@@ -566,8 +569,11 @@ fn cmd_autostart(options: &StartOptions) -> Result<(), CommandExecutionError> {
         thread::spawn(move || {
             let result =
                 wait_until_booted(&serial).and_then(|_| cmd_start(Some(&serial), &options));
-            if let Err(err) = result {
-                error!(target: TAG, "Cannot start client on device {}: {}", serial, err);
+            match result {
+                Ok(()) => check_vpn(Some(&serial)),
+                Err(err) => {
+                    error!(target: TAG, "Cannot start client on device {}: {}", serial, err)
+                }
             }
         });
     }));
@@ -919,10 +925,8 @@ fn describe_devices(devices: &[Device], serial: Option<&str>) -> String {
 /// Return the DNS servers to check and the identifier of their source, used by `status --json`.
 fn get_dns_servers(dns_servers: Option<&str>) -> (Vec<IpAddr>, &'static str) {
     if let Some(dns_servers) = dns_servers {
-        let servers = dns_servers
-            .split(',')
-            .filter_map(|server| server.trim().parse().ok())
-            .collect();
+        // already checked by the parser of the command line
+        let servers = system_dns::parse_list(dns_servers).unwrap_or_default();
         return (servers, "option");
     }
     // the IPv6 servers are usable by the device only if they are reachable from this computer
@@ -1016,11 +1020,30 @@ fn cmd_relay(port: u16) -> Result<(), CommandExecutionError> {
 fn async_start(serial: Option<&str>, options: &StartOptions) {
     let start_serial = serial.map(String::from);
     let options = options.clone();
-    thread::spawn(move || {
-        if let Err(err) = cmd_start(start_serial.as_deref(), &options) {
-            error!(target: TAG, "Cannot start client: {}", err);
-        }
+    thread::spawn(move || match cmd_start(start_serial.as_deref(), &options) {
+        Ok(()) => check_vpn(start_serial.as_deref()),
+        Err(err) => error!(target: TAG, "Cannot start client: {}", err),
     });
+}
+
+/// Report that the client did not start the VPN: it only writes the reason to the logs of the device.
+///
+/// It blocks, so it must only be called from a background thread. For this reason, the command
+/// `start` does not call it.
+fn check_vpn(serial: Option<&str>) {
+    thread::sleep(VPN_CHECK_DELAY);
+    // if the device has been disconnected in the meantime, then this is not a problem of the client
+    if let Ok(ip_addr) = adb_output(serial, vec!["shell", "ip", "addr"]) {
+        if status::parse_vpn(&ip_addr).is_none() {
+            warn!(
+                target: TAG,
+                "The VPN is not active on the device{}: accept the connection request if it is \
+                 displayed, otherwise see 'gnirehtet status' and 'adb logcat -s GnirehtetActivity \
+                 GnirehtetService'",
+                serial.map(|serial| format!(" {}", serial)).unwrap_or_default()
+            );
+        }
+    }
 }
 
 fn create_adb_args<S: Into<String>>(serial: Option<&str>, args: Vec<S>) -> Vec<String> {
