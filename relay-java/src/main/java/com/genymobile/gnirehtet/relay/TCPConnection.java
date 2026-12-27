@@ -113,8 +113,8 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     private long lastProgress = System.nanoTime();
     // current retransmission timeout, in nanoseconds
     private long rto = INITIAL_RTO;
-    // number of data packets sent (only used to drop packets for testing)
-    private int dataPackets;
+    // only used for testing
+    private final ForcedLoss forcedLoss = new ForcedLoss(TEST_DROP_INTERVAL);
     private boolean closed;
 
     private final SocketChannel channel;
@@ -270,8 +270,8 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
             if (length <= 0) {
                 break;
             }
-            ++dataPackets;
-            if (TEST_DROP_INTERVAL != 0 && dataPackets % TEST_DROP_INTERVAL == 0) {
+            boolean firstRetransmission = offset == 0 && hasUnacknowledged();
+            if (forcedLoss.mustLose(sequenceNumber, firstRetransmission)) {
                 // pretend that the packet has been sent
                 logd(TAG, "Dropping a packet (testing)");
             } else {

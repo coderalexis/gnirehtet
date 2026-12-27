@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use super::binary;
 use super::client::{Client, ClientChannel};
 use super::connection::{Connection, ConnectionId};
+use super::forced_loss::ForcedLoss;
 use super::ipv4_header::Ipv4Header;
 use super::ipv4_packet::{Ipv4Packet, MAX_PACKET_LENGTH};
 use super::packet_source::PacketSource;
@@ -139,8 +140,8 @@ pub struct TcpConnection {
     last_progress: Instant,
     // current retransmission timeout
     rto: Duration,
-    // number of data packets sent (only used to drop packets for testing)
-    data_packets: u32,
+    // only used for testing
+    forced_loss: ForcedLoss,
     closed: bool,
     tcb: Tcb,
 }
@@ -273,7 +274,7 @@ impl TcpConnection {
             pending: false,
             last_progress: Instant::now(),
             rto: INITIAL_RTO,
-            data_packets: 0,
+            forced_loss: ForcedLoss::new(test_drop_interval()),
             closed: false,
             tcb: Tcb::new(),
         }));
@@ -641,9 +642,11 @@ impl TcpConnection {
                 &self.tcb,
                 tcp_header::FLAG_ACK | tcp_header::FLAG_PSH,
             );
-            self.data_packets = self.data_packets.wrapping_add(1);
-            let drop_interval = test_drop_interval();
-            let sent = if drop_interval != 0 && self.data_packets.is_multiple_of(drop_interval) {
+            let first_retransmission = offset == 0 && self.has_unacknowledged();
+            let sent = if self
+                .forced_loss
+                .must_lose(self.tcb.sequence_number.0, first_retransmission)
+            {
                 // pretend that the packet has been sent
                 cx_debug!(target: TAG, self.id, "Dropping a packet (testing)");
                 true

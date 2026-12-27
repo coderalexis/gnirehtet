@@ -24,6 +24,7 @@ mod close_listener;
 mod connection;
 mod datagram;
 mod datagram_buffer;
+mod forced_loss;
 #[macro_use]
 mod interrupt;
 mod ipv4_header;
