@@ -1,6 +1,6 @@
 [package]
 name = "gnirehtet"
-version = "2.7.0"
+version = "2.8.0"
 authors = ["Romain Vimont <rom@rom1v.com>"]
 edition = "2021"
 

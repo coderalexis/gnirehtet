@@ -72,7 +72,6 @@ Los comandos están en [DEVELOP.md](../../DEVELOP.md#release-key).
 
       | Versión | `versionCode` | Contenido |
       |---|---|---|
-      | 2.7.0 | 14 | sin IPv6 |
       | 2.8.0 | 15 | con IPv6 |
 
       El nombre está en `app/build.gradle` y en `relay-rust/Cargo.toml` (y en
@@ -111,7 +110,7 @@ publica otra versión, con un `versionCode` mayor.
 
 ## 4. Después de publicar
 
-- [ ] En el README: versión del título, enlaces, hashes, requisitos (desde la 2.7.0, la
+- [ ] En el README: versión del título, enlaces, hashes, requisitos (desde la 2.8.0, la
       aplicación apunta a Android 15, API 35), y quitar el aviso de que la
       versión publicada va firmada con una clave de desarrollo.
 - [ ] Instalar desde los enlaces del README para comprobar que funcionan.

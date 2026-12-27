@@ -127,8 +127,8 @@ everything: the application, the Java relay server, and the Rust relay server fo
 Linux, Windows (x86-64 and ARM64) and macOS (Apple Silicon and Intel). It is
 started by pushing a tag, which must be the version of the sources:
 
-    git tag -a v2.7.0 -m "Gnirehtet 2.7.0"
-    git push origin v2.7.0
+    git tag -a v2.8.0 -m "Gnirehtet 2.8.0"
+    git push origin v2.8.0
 
 It then:
 
