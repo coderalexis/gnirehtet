@@ -24,6 +24,7 @@ mod adb;
 mod adb_monitor;
 mod cli_args;
 mod execution_error;
+mod install_adb;
 mod ipv6;
 mod logger;
 mod routes;
@@ -32,6 +33,7 @@ mod status_report;
 mod system_dns;
 #[cfg(test)]
 mod test_utils;
+mod zip;
 
 use crate::adb_monitor::AdbMonitor;
 use crate::cli_args::CommandLineArguments;
@@ -75,6 +77,7 @@ const COMMANDS: &[&dyn Command] = &[
     &TunnelCommand,
     &RelayCommand,
     &StatusCommand,
+    &InstallAdbCommand,
 ];
 
 trait Command {
@@ -96,6 +99,7 @@ struct RestartCommand;
 struct TunnelCommand;
 struct RelayCommand;
 struct StatusCommand;
+struct InstallAdbCommand;
 
 impl Command for InstallCommand {
     fn command(&self) -> &'static str {
@@ -379,6 +383,27 @@ impl Command for StatusCommand {
             cmd_status(args.serial(), args.dns_servers(), args.port());
         }
         Ok(())
+    }
+}
+
+impl Command for InstallAdbCommand {
+    fn command(&self) -> &'static str {
+        "install-adb"
+    }
+
+    fn accepted_parameters(&self) -> u8 {
+        cli_args::PARAM_YES
+    }
+
+    fn description(&self) -> &'static str {
+        "Download adb from the official website (dl.google.com), and install\n\
+         it next to gnirehtet.\n\
+         This is never done automatically: the command describes what it\n\
+         will do and asks for a confirmation, unless -y (or --yes) is given."
+    }
+
+    fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
+        install_adb::install(args.yes()).map_err(CommandExecutionError::Other)
     }
 }
 
@@ -1067,6 +1092,9 @@ fn append_command_usage(msg: &mut String, command: &dyn Command) {
     }
     if (accepted_parameters & cli_args::PARAM_JSON) != 0 {
         msg.push_str(" [--json]");
+    }
+    if (accepted_parameters & cli_args::PARAM_YES) != 0 {
+        msg.push_str(" [-y|--yes]");
     }
     msg.push('\n');
     for desc_line in command.description().split('\n') {

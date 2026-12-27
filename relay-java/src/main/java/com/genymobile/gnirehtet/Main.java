@@ -227,6 +227,20 @@ public final class Main {
                     cmdStatus(args.getSerial(), args.getDnsServers(), args.getPort());
                 }
             }
+        },
+        INSTALL_ADB("install-adb", CommandLineArguments.PARAM_YES) {
+            @Override
+            String getDescription() {
+                return "Download adb from the official website (dl.google.com), and install\n"
+                        + "it next to gnirehtet.\n"
+                        + "This is never done automatically: the command describes what it\n"
+                        + "will do and asks for a confirmation, unless -y (or --yes) is given.";
+            }
+
+            @Override
+            void execute(CommandLineArguments args) throws Exception {
+                AdbInstaller.install(args.isYes());
+            }
         };
 
         private String command;
@@ -719,6 +733,9 @@ public final class Main {
         }
         if ((command.acceptedParameters & CommandLineArguments.PARAM_JSON) != 0) {
             builder.append(" [--json]");
+        }
+        if ((command.acceptedParameters & CommandLineArguments.PARAM_YES) != 0) {
+            builder.append(" [-y|--yes]");
         }
         builder.append(NL);
         String[] descLines = command.getDescription().split("\n");
