@@ -11,8 +11,9 @@
 #       java -jar relay-java/build/libs/gnirehtet.jar
 #
 # Requirements:
-#  - exactly one device visible by adb (or ANDROID_SERIAL set), providing the
-#    "nc" and "md5sum" commands (this is the case of the Android emulators);
+#  - one device or emulator visible by adb. If there are several ones, set
+#    ANDROID_SERIAL to the serial of the device to use (see "adb devices"). No
+#    root access is necessary: see scripts/e2e_device.sh;
 #  - python3 on this computer.
 #
 # The tests do not need any Internet access: the device exchanges data with a
@@ -20,17 +21,30 @@
 # server).
 #
 # Environment variables:
+#   ANDROID_SERIAL  serial of the device to use
 #   E2E_SIZE_MB     size of the transferred files, in MB (default: 50)
 #   E2E_DOWNLOADS   number of consecutive downloads (default: 15)
-#   GNIREHTET_TEST_DROP_EVERY=N  make the Rust relay server drop one data packet
-#                   out of N, to test its retransmission
+#   E2E_UPLOADS     number of consecutive uploads (default: 3)
+#   E2E_DATAGRAMS   number of datagrams per UDP test (default: 500)
+#   E2E_FAMILY      IP version(s) of the tested connections: 4 (default), 6 or
+#                   both. If the relay server does not support IPv6, then 6 is an
+#                   error, and both skips the IPv6 tests (this is reported).
+#   E2E_REPORT      file to which the results are written, as JSON
+#   E2E_DNS_DOMAIN  domain having a wildcard DNS record: if set, also resolve
+#                   random names of this domain via the DNS servers of the VPN
+#                   (this requires Internet access)
+#   E2E_NO_INSTALL  if set to 1, never install the application nor change its
+#                   permissions: it must be already installed and authorized
+#                   (anyway, it is not installed again if it is identical)
+#   GNIREHTET_TEST_DROP_EVERY=N  make the relay server drop one data packet out
+#                   of N, to test its retransmission
 #   ADB             path to adb (default: adb)
 
 set -u
 export MSYS_NO_PATHCONV=1 # do not let Git Bash rewrite the device paths
 
 if [ $# -lt 2 ]; then
-    sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 fi
 
@@ -41,11 +55,26 @@ RELAY=("$@")
 ADB=${ADB:-adb}
 SIZE_MB=${E2E_SIZE_MB:-50}
 DOWNLOADS=${E2E_DOWNLOADS:-15}
+UPLOADS=${E2E_UPLOADS:-3}
+DATAGRAMS=${E2E_DATAGRAMS:-500}
+FAMILY=${E2E_FAMILY:-4}
 DOWNLOAD_PORT=38767
 UPLOAD_PORT=38768
 CLOSED_PORT=38769
+ECHO_PORT=38770
+DNS_PORT=38771
+HOST_4=10.0.2.2
+HOST_6=fd00::1
 PACKAGE=com.genymobile.gnirehtet
 DEVICE_FILE=/data/local/tmp/gnirehtet-e2e.bin
+DEVICE_SCRIPT=/data/local/tmp/gnirehtet-e2e.sh
+DEVICE_UDP=/data/local/tmp/gnirehtet-e2e.udp
+DEVICE_FLAG=/data/local/tmp/gnirehtet-e2e.flag
+
+case $FAMILY in
+    4 | 6 | both) ;;
+    *) echo "Invalid E2E_FAMILY: '$FAMILY' (expected 4, 6 or both)"; exit 2 ;;
+esac
 
 PYTHON=$(command -v python3 || command -v python) || { echo "python3 not found"; exit 2; }
 WORK=$(mktemp -d)
@@ -53,14 +82,20 @@ WORK=$(mktemp -d)
 command -v cygpath > /dev/null && WORK=$(cygpath -m "$WORK")
 SERVER_LOG=$WORK/server.log
 RELAY_LOG=$WORK/relay.log
+RESULTS=$WORK/results.jsonl
+SCRIPTS=$(dirname "$0")
+command -v cygpath > /dev/null && SCRIPTS=$(cygpath -m "$SCRIPTS")
 : > "$SERVER_LOG"
 
 failures=0
+skipped=0
 relay_pid=
 server_pid=
 
-pass() { echo "[ OK ] $1"; }
-fail() { echo "[FAIL] $1"; failures=$((failures + 1)); }
+report() { "$PYTHON" "$SCRIPTS/e2e_report.py" "$RESULTS" "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
+pass() { echo "[ OK ] $1"; report check ok "$1"; }
+fail() { echo "[FAIL] $1"; report check fail "$1"; failures=$((failures + 1)); }
+skip() { echo "[SKIP] $1"; report check skip "$1"; skipped=$((skipped + 1)); }
 check() { # check <description> <command...>
     local description=$1
     shift
@@ -68,6 +103,7 @@ check() { # check <description> <command...>
 }
 
 dev() { "$ADB" shell "$@" 2>/dev/null | tr -d '\r'; }
+dev_run() { dev sh $DEVICE_SCRIPT "$@"; } # run a command of e2e_device.sh
 relay() { "${RELAY[@]}" "$@"; }
 
 stop_process() { # stop a process started in the background (and its children)
@@ -91,20 +127,12 @@ wait_server_lines() {
     return 1
 }
 
-kernel_drops() { # packets dropped by the TCP stack of the device
-    dev cat /proc/net/netstat | "$PYTHON" -c "
-import sys
-lines = [l.split() for l in sys.stdin if ':' in l]
-values = {}
-for names, numbers in zip(lines[0::2], lines[1::2]):
-    values.update(zip(names[1:], numbers[1:]))
-print(sum(int(values.get(k, 0)) for k in ('TCPBacklogDrop', 'TCPRcvQDrop', 'TCPOFOQueue')))"
-}
+kernel_counters() { dev cat /proc/net/netstat /proc/net/snmp > "$WORK/$1"; }
 
 tun_up() { dev ip addr show tun0 | grep -q 'inet 10\.0\.0\.2'; }
 
 cleanup() {
-    dev "pkill nc; pkill sleep; rm -f $DEVICE_FILE" > /dev/null
+    dev "rm -f $DEVICE_FLAG; pkill -x nc; pkill -x sleep; rm -f $DEVICE_FILE $DEVICE_SCRIPT $DEVICE_UDP" > /dev/null
     relay stop > /dev/null 2>&1
     stop_process "$relay_pid"
     stop_process "$server_pid"
@@ -119,23 +147,74 @@ trap cleanup EXIT
 
 # --- setup -----------------------------------------------------------------
 
-[ "$("$ADB" get-state 2> /dev/null | tr -d '\r')" = device ] || { echo "No device available via adb"; exit 2; }
+if [ -z "${ANDROID_SERIAL:-}" ] && [ "$("$ADB" devices | tr -d '\r' | grep -c "$(printf '\t')")" -gt 1 ]; then
+    trap - EXIT
+    echo "Several devices are available, set ANDROID_SERIAL:"
+    "$ADB" devices
+    exit 2
+fi
+if [ "$("$ADB" get-state 2> /dev/null | tr -d '\r')" != device ]; then
+    trap - EXIT
+    echo "No device available via adb${ANDROID_SERIAL:+ (with serial $ANDROID_SERIAL)}"
+    exit 2
+fi
 for tool in nc md5sum; do
     [ -n "$(dev "command -v $tool")" ] || { echo "The device does not provide '$tool'"; exit 2; }
 done
-echo "Device: Android $(dev getprop ro.build.version.release) (API $(dev getprop ro.build.version.sdk))"
+[ -n "$(dev 'echo $EPOCHREALTIME')" ] || { echo "The shell of the device does not support EPOCHREALTIME"; exit 2; }
+echo "Device: $(dev getprop ro.product.model), Android $(dev getprop ro.build.version.release)" \
+    "(API $(dev getprop ro.build.version.sdk))"
 
-"$PYTHON" "$(dirname "$0")/e2e_server.py" --download-port $DOWNLOAD_PORT --upload-port $UPLOAD_PORT \
-    --size-mb "$SIZE_MB" --log "$SERVER_LOG" &
+"$PYTHON" "$SCRIPTS/e2e_server.py" --download-port $DOWNLOAD_PORT --upload-port $UPLOAD_PORT \
+    --echo-port $ECHO_PORT --dns-port $DNS_PORT --size-mb "$SIZE_MB" --log "$SERVER_LOG" &
 server_pid=$!
 wait_server_lines 1 30 || { echo "Cannot start the test server"; exit 2; }
-DOWNLOAD_MD5=$(sed -n '1s/^ready //p' "$SERVER_LOG")
+DOWNLOAD_MD5=$(sed -n '1p' "$SERVER_LOG" | cut -d' ' -f2)
+SERVER_FAMILIES=$(sed -n '1p' "$SERVER_LOG" | cut -d' ' -f3)
 
-"$ADB" install -r "$APK" > /dev/null || { echo "Cannot install $APK"; exit 2; }
-# authorize the VPN and the notifications without any user interaction
-dev appops set $PACKAGE ACTIVATE_VPN allow > /dev/null
-dev pm grant $PACKAGE android.permission.POST_NOTIFICATIONS > /dev/null
-"$ADB" logcat -c
+families=4
+start_args=()
+if [ "$FAMILY" != 4 ]; then
+    reason=
+    if ! relay 2>&1 | grep -q -e '--ipv6'; then
+        reason="this relay server does not support IPv6"
+    elif [ "$SERVER_FAMILIES" != 4,6 ]; then
+        reason="::1 is not available on this computer"
+    fi
+    if [ -z "$reason" ]; then
+        # Explicit routes do not require any IPv6 connectivity on this computer
+        start_args=(-r 0.0.0.0/0,fd00::/64)
+        [ "$FAMILY" = 6 ] && families=6 || families="4 6"
+    elif [ "$FAMILY" = 6 ]; then
+        echo "Cannot test IPv6: $reason"
+        exit 2
+    else
+        skip "IPv6 tests: $reason"
+    fi
+fi
+
+installed=$(dev "pm path $PACKAGE" | sed -n 's/^package://p' | head -n 1)
+if [ -n "$installed" ] && [ "$(dev md5sum "$installed" | cut -d' ' -f1)" = "$(md5sum < "$APK" | cut -d' ' -f1)" ]; then
+    echo "The application is already installed"
+elif [ "${E2E_NO_INSTALL:-}" = 1 ]; then
+    echo "The application installed on the device is not $APK, and E2E_NO_INSTALL is set"
+    exit 2
+else
+    "$ADB" install -r "$APK" > /dev/null || { echo "Cannot install $APK"; exit 2; }
+fi
+if [ "${E2E_NO_INSTALL:-}" != 1 ]; then
+    # authorize the VPN and the notifications without any user interaction
+    dev appops set $PACKAGE ACTIVATE_VPN allow > /dev/null
+    dev pm grant $PACKAGE android.permission.POST_NOTIFICATIONS > /dev/null
+fi
+"$ADB" push "$SCRIPTS/e2e_device.sh" $DEVICE_SCRIPT > /dev/null 2>&1 || { echo "Cannot push to the device"; exit 2; }
+START_TIME=$(dev "date '+%m-%d %H:%M:%S.000'")
+
+report info "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" "commit=$(git -C "$SCRIPTS" describe --always --dirty 2> /dev/null)" \
+    "device=$(dev getprop ro.product.model)" "android=$(dev getprop ro.build.version.release)" \
+    "abi=$(dev getprop ro.product.cpu.abi)" "emulator=$([ "$(dev getprop ro.kernel.qemu)$(dev getprop ro.boot.qemu)" ] && echo yes || echo no)" \
+    "host=$(uname -s)" "relay=${RELAY[*]}" "family=$FAMILY" "size_mb=$SIZE_MB" \
+    "drop_every=${GNIREHTET_TEST_DROP_EVERY:-0}" "max_client_window=${GNIREHTET_MAX_CLIENT_WINDOW:-default}"
 
 # --- start -----------------------------------------------------------------
 
@@ -148,12 +227,15 @@ if ! kill -0 "$relay_pid" 2> /dev/null; then
     relay_pid=
     exit 2
 fi
-relay start > /dev/null 2>&1
+relay start ${start_args[@]+"${start_args[@]}"} > /dev/null 2>&1
 for i in $(seq 1 20); do
     tun_up && break
     sleep 0.5
 done
 check "the VPN is active after 'start'" tun_up
+if [[ $families == *6* ]]; then
+    check "the VPN has an IPv6 address" sh -c "echo '$(dev ip addr show tun0)' | grep -q 'inet6 fd00::2'"
+fi
 
 status=$(relay status 2>&1)
 if echo "$status" | grep -q '^\[ OK \]' && ! echo "$status" | grep -v 'DNS server' | grep -q '^\[FAIL\]'; then
@@ -163,63 +245,179 @@ else
     echo "$status"
 fi
 
-# --- data transfers --------------------------------------------------------
-
-download_md5() { # print the checksum of what the device downloads
-    dev "timeout 120 sh -c 'sleep 20 | nc 10.0.2.2 $DOWNLOAD_PORT | md5sum'" | cut -d' ' -f1
-}
-
-[ "$(download_md5)" = "$DOWNLOAD_MD5" ]
-check "a ${SIZE_MB} MB download is intact" [ $? -eq 0 ]
-
-ok=$(dev "timeout 180 sh -c 'for i in 1 2 3 4 5 6; do (sleep 60 | nc 10.0.2.2 $DOWNLOAD_PORT | md5sum) & done; wait'" \
-    | grep -c "^$DOWNLOAD_MD5")
-check "6 parallel downloads are intact ($ok/6)" [ "$ok" -eq 6 ]
-
 dev "head -c $((SIZE_MB * 1024 * 1024)) /dev/urandom > $DEVICE_FILE"
 UPLOAD_MD5=$(dev md5sum $DEVICE_FILE | cut -d' ' -f1)
-before=$(grep -c "^upload ok .* $UPLOAD_MD5 " "$SERVER_LOG")
-dev "timeout 120 nc 10.0.2.2 $UPLOAD_PORT < $DEVICE_FILE" > /dev/null
-sleep 2
-check "a ${SIZE_MB} MB upload is intact" [ "$(grep -c "^upload ok .* $UPLOAD_MD5 " "$SERVER_LOG")" -eq $((before + 1)) ]
 
-before=$(grep -c "^upload ok .* $UPLOAD_MD5 " "$SERVER_LOG")
-ok=$(dev "timeout 240 sh -c 'for i in 1 2 3; do (nc 10.0.2.2 $UPLOAD_PORT < $DEVICE_FILE > /dev/null) & \
-    (sleep 90 | nc 10.0.2.2 $DOWNLOAD_PORT | md5sum) & done; wait'" | grep -c "^$DOWNLOAD_MD5")
-sleep 2
-uploads=$(($(grep -c "^upload ok .* $UPLOAD_MD5 " "$SERVER_LOG") - before))
-check "3 downloads and 3 uploads at the same time are intact ($ok/3 and $uploads/3)" [ "$ok$uploads" = 33 ]
+# --- tests -----------------------------------------------------------------
 
-# Consecutive downloads: a stalled connection never completes, and the relay server does not
-# support retransmission, so the device must not drop any packet.
-drops_before=$(kernel_drops)
-stalled=0
-speeds=
-for i in $(seq 1 "$DOWNLOADS"); do
+count_uploads() { grep -c "^upload ok .* $UPLOAD_MD5 " "$SERVER_LOG"; }
+
+# Wait until <count> intact uploads are logged (the client may exit just before)
+wait_uploads() {
+    local i
+    for ((i = 0; i < 20; i++)); do
+        [ "$(count_uploads)" -ge "$1" ] && return 0
+        sleep 0.5
+    done
+    return 1
+}
+
+# record_transfers <name> <number of lines of the server log to ignore> [--simultaneous]
+record_transfers() {
+    local name=$1 after=$2
+    shift 2
+    report transfers --family "$family" --name "$name" --log "$SERVER_LOG" --after "$after" \
+        --size $((SIZE_MB * 1024 * 1024)) "$@"
+}
+
+start_load() { # start_load <downloads> <uploads>
+    dev touch $DEVICE_FLAG
+    load_lines=$(server_lines)
+    dev_run load $DEVICE_FLAG "$1" "$2" "$host" $DOWNLOAD_PORT $UPLOAD_PORT $DEVICE_FILE > /dev/null &
+    load_pid=$!
+    sleep 1
+}
+
+stop_load() { # stop_load <name>
+    dev rm -f $DEVICE_FLAG
+    wait "$load_pid"
+    sleep 1
+    record_transfers "$1" "$load_lines" --simultaneous
+}
+
+# latency_test <name> <count> <maximum loss in percent> <command of e2e_device.sh...>
+latency_test() {
+    local name=$1 count=$2 max_loss=$3 result
+    shift 3
+    result=$(dev_run "$@" | report latency --family "$family" --name "$name" --sent "$count" --max-loss "$max_loss")
+    check "$prefix$name: $result (at most $max_loss% lost)" [ $? -eq 0 ]
+}
+
+udp_test() { latency_test "$1" "$DATAGRAMS" "$2" udp "$host" $ECHO_PORT "$DATAGRAMS" $DEVICE_UDP; }
+dns_test() { latency_test "$1" 25 "$2" dns "$host" $DNS_PORT 25; }
+
+run_tests() { # run_tests <IP version> <address mapped to localhost>
+    family=$1
+    host=$2
+    prefix=
+    [ "$families" = 4 ] || prefix="IPv$family: "
+
+    # --- data transfers
+
     lines=$(server_lines)
-    "$ADB" shell "sleep 300 | nc 10.0.2.2 $DOWNLOAD_PORT > /dev/null" > /dev/null 2>&1 &
-    client_pid=$!
-    if wait_server_lines $((lines + 1)) 60 && tail -n 1 "$SERVER_LOG" | grep -q '^download ok '; then
-        speeds="$speeds $(tail -n 1 "$SERVER_LOG" | cut -d' ' -f3)"
+    [ "$(dev_run download "$host" $DOWNLOAD_PORT | cut -d' ' -f1)" = "$DOWNLOAD_MD5" ]
+    check "${prefix}a ${SIZE_MB} MB download is intact" [ $? -eq 0 ]
+    wait_server_lines $((lines + 1)) 5
+
+    lines=$(server_lines)
+    ok=$(dev_run parallel 6 download "$host" $DOWNLOAD_PORT | grep -c "^$DOWNLOAD_MD5")
+    check "${prefix}6 parallel downloads are intact ($ok/6)" [ "$ok" -eq 6 ]
+    wait_server_lines $((lines + 6)) 5
+    record_transfers "6 parallel downloads" "$lines" --simultaneous
+
+    lines=$(server_lines)
+    before=$(count_uploads)
+    for i in $(seq 1 "$UPLOADS"); do
+        dev_run upload "$host" $UPLOAD_PORT $DEVICE_FILE
+    done
+    wait_uploads $((before + UPLOADS))
+    uploads=$(($(count_uploads) - before))
+    check "${prefix}$UPLOADS consecutive ${SIZE_MB} MB uploads are intact ($uploads/$UPLOADS)" [ "$uploads" -eq "$UPLOADS" ]
+    record_transfers "consecutive uploads" "$lines"
+
+    lines=$(server_lines)
+    before=$(count_uploads)
+    dev_run parallel 6 upload "$host" $UPLOAD_PORT $DEVICE_FILE
+    wait_uploads $((before + 6))
+    uploads=$(($(count_uploads) - before))
+    check "${prefix}6 parallel uploads are intact ($uploads/6)" [ "$uploads" -eq 6 ]
+    record_transfers "6 parallel uploads" "$lines" --simultaneous
+
+    lines=$(server_lines)
+    before=$(count_uploads)
+    ok=$(dev_run mixed "$host" $DOWNLOAD_PORT $UPLOAD_PORT $DEVICE_FILE | grep -c "^$DOWNLOAD_MD5")
+    wait_uploads $((before + 3))
+    uploads=$(($(count_uploads) - before))
+    check "${prefix}3 downloads and 3 uploads at the same time are intact ($ok/3 and $uploads/3)" [ "$ok$uploads" = 33 ]
+    record_transfers "3 downloads + 3 uploads" "$lines" --simultaneous
+
+    # Consecutive downloads: a stalled connection never completes. The relay server retransmits the
+    # lost packets, but it must not make the device drop any packet in the first place.
+    kernel_counters before
+    first_line=$(server_lines)
+    stalled=0
+    for i in $(seq 1 "$DOWNLOADS"); do
+        lines=$(server_lines)
+        dev_run download_null "$host" $DOWNLOAD_PORT &
+        client_pid=$!
+        if ! wait_server_lines $((lines + 1)) 60 || ! tail -n 1 "$SERVER_LOG" | grep -q '^download ok '; then
+            stalled=$((stalled + 1))
+            dev "pkill -x nc" > /dev/null
+        fi
+        wait "$client_pid" 2> /dev/null
+    done
+    kernel_counters after
+    check "${prefix}$DOWNLOADS consecutive downloads complete ($stalled failed)" [ "$stalled" -eq 0 ]
+    record_transfers "consecutive downloads" "$first_line"
+    drops=$(report drops --name "${prefix}consecutive downloads" "$WORK/before" "$WORK/after")
+    if [ -n "${GNIREHTET_TEST_DROP_EVERY:-}" ]; then
+        echo "[INFO] packets are dropped deliberately ($drops reported by the device)"
+    elif [ "$drops" = unknown ]; then
+        skip "${prefix}packets dropped by the device: the kernel counters are not readable"
     else
-        stalled=$((stalled + 1))
-        dev pkill nc > /dev/null
+        check "${prefix}the device did not drop any packet ($drops dropped)" [ "$drops" -eq 0 ]
     fi
-    dev "pkill -f 'sleep 300'" > /dev/null
-    wait "$client_pid" 2> /dev/null
+
+    # --- datagrams, alone then during TCP transfers
+
+    udp_test "UDP, no load" 1
+    start_load 3 0
+    udp_test "UDP during 3 downloads" 5
+    stop_load "3 downloads during UDP"
+    start_load 0 3
+    udp_test "UDP during 3 uploads" 5
+    stop_load "3 uploads during UDP"
+
+    dns_test "DNS queries, no load" 0
+    start_load 3 3
+    dns_test "DNS queries during 3 downloads + 3 uploads" 5
+    if [ -n "${E2E_DNS_DOMAIN:-}" ]; then
+        latency_test "system resolver during 3 downloads + 3 uploads" 25 5 resolve "$E2E_DNS_DOMAIN" 25
+    fi
+    stop_load "3 downloads + 3 uploads during DNS"
+    if [ -n "${E2E_DNS_DOMAIN:-}" ]; then
+        latency_test "system resolver, no load" 25 5 resolve "$E2E_DNS_DOMAIN" 25
+    fi
+
+    # --- errors
+
+    refused=$(dev "nc -w 8 $host $CLOSED_PORT < /dev/null 2>&1")
+    check "${prefix}a refused connection is reported immediately" sh -c "echo '$refused' | grep -qi refused"
+}
+
+kernel_counters suite-before
+for version in $families; do
+    address=HOST_$version
+    run_tests "$version" "${!address}"
 done
-check "$DOWNLOADS consecutive downloads complete ($stalled failed; MB/s:$speeds)" [ "$stalled" -eq 0 ]
-drops=$(($(kernel_drops) - drops_before))
-if [ -n "${GNIREHTET_TEST_DROP_EVERY:-}" ]; then
-    echo "[INFO] packets are dropped deliberately ($drops reported by the device)"
-else
-    check "the device did not drop any packet ($drops dropped)" [ "$drops" -eq 0 ]
+
+if [ "$families" = "4 6" ]; then
+    family=both
+    lines=$(server_lines)
+    dev_run parallel 3 download $HOST_4 $DOWNLOAD_PORT > "$WORK/md5-4" &
+    client_pid=$!
+    dev_run parallel 3 download $HOST_6 $DOWNLOAD_PORT > "$WORK/md5-6"
+    wait "$client_pid"
+    ok=$(cat "$WORK/md5-4" "$WORK/md5-6" | grep -c "^$DOWNLOAD_MD5")
+    check "3 IPv4 and 3 IPv6 downloads at the same time are intact ($ok/6)" [ "$ok" -eq 6 ]
+    wait_server_lines $((lines + 6)) 5
+    record_transfers "3 IPv4 + 3 IPv6 downloads" "$lines" --simultaneous
 fi
+
+kernel_counters suite-after
+report drops --name "all the tests" "$WORK/suite-before" "$WORK/suite-after" > /dev/null
 errors=$(grep -c ' error ' "$SERVER_LOG")
 check "the server did not get any unexpected or aborted connection ($errors)" [ "$errors" -eq 0 ]
-
-refused=$(dev "nc -w 8 10.0.2.2 $CLOSED_PORT < /dev/null 2>&1")
-check "a refused connection is reported immediately" sh -c "echo '$refused' | grep -qi refused"
 
 # --- stop ------------------------------------------------------------------
 
@@ -229,14 +427,23 @@ tun_up
 check "the VPN is closed after 'stop'" [ $? -ne 0 ]
 relay stop > /dev/null 2>&1
 sleep 10
-check "the client did not crash" [ "$("$ADB" logcat -d | grep -c 'FATAL EXCEPTION')" -eq 0 ]
+# other applications may crash on a physical device
+crashes=$("$ADB" logcat -d -T "$START_TIME" -s AndroidRuntime:E | grep -c "Process: $PACKAGE")
+check "the client did not crash" [ "$crashes" -eq 0 ]
 check "the relay server is still running" kill -0 "$relay_pid"
 check "the relay server did not panic" [ "$(grep -c -i -E 'panicked|Exception in thread' "$RELAY_LOG")" -eq 0 ]
 
+if [ -n "${E2E_REPORT:-}" ]; then
+    command -v cygpath > /dev/null && E2E_REPORT=$(cygpath -m "$E2E_REPORT")
+    report summary --output "$E2E_REPORT"
+else
+    report summary
+fi
+
 echo
 if [ "$failures" -eq 0 ]; then
-    echo "All the tests passed."
+    echo "All the tests passed$([ "$skipped" -eq 0 ] || echo " ($skipped skipped)")."
 else
-    echo "$failures test(s) failed."
+    echo "$failures test(s) failed$([ "$skipped" -eq 0 ] || echo " ($skipped skipped)")."
 fi
 exit "$failures"
