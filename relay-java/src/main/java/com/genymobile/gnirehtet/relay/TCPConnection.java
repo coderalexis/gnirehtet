@@ -113,6 +113,9 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     private long lastProgress = System.nanoTime();
     // current retransmission timeout, in nanoseconds
     private long rto = INITIAL_RTO;
+    // number of data packets sent to the client, and how many of them contained data already sent
+    private int dataPackets;
+    private int retransmittedPackets;
     // only used for testing
     private final ForcedLoss forcedLoss = new ForcedLoss(TEST_DROP_INTERVAL);
     private boolean closed;
@@ -207,6 +210,7 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     public void disconnect() {
         closed = true;
         logi(TAG, "Close");
+        logd(TAG, dataPackets + " data packets sent to client, including " + retransmittedPackets + " retransmitted");
         selectionKey.cancel();
         try {
             channel.close();
@@ -290,6 +294,10 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
                     logv(TAG, Binary.buildPacketString(packet.getRaw()));
                 }
             }
+            ++dataPackets;
+            if (isRetransmitting()) {
+                ++retransmittedPackets;
+            }
             advanceSequenceNumber(length);
         }
 
@@ -323,10 +331,15 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
             rto = INITIAL_RTO;
         }
         sequenceNumber += length;
-        // the sequence number may be lower than sendMax during a retransmission
-        if (sequenceNumber - sendMax > 0) {
+        if (!isRetransmitting()) {
             sendMax = sequenceNumber;
         }
+    }
+
+    // Whether the next byte to send has already been sent.
+    private boolean isRetransmitting() {
+        // in Java, (signed) integer overflow is well-defined: it wraps around
+        return sequenceNumber - sendMax < 0;
     }
 
     /**
