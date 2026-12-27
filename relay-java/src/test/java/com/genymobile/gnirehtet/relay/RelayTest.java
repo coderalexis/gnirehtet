@@ -30,6 +30,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
@@ -215,6 +216,33 @@ public class RelayTest {
         assertConnectionFails(HOST, 0);
         assertConnectionFails(BROADCAST, 80);
         assertRelayed();
+    }
+
+    /**
+     * The client sends IPv6 packets if it has been started by the Rust relay server with an IPv6 route.
+     */
+    @Test
+    public void testIPv6PacketsAreIgnored() throws IOException {
+        ByteBuffer packet = ByteBuffer.allocate(40 + 1000);
+        packet.putInt(6 << 28).putShort((short) 1000).put((byte) UDP).put((byte) 64);
+        for (int i = 0; i < 100; ++i) {
+            send(packet.array());
+        }
+        // the client is not disconnected
+        assertRelayed();
+        send(packet.array());
+        assertRelayed();
+    }
+
+    @Test
+    public void testInvalidDataDisconnectTheClient() throws IOException {
+        assertRelayed();
+        send(new byte[] {0x12, 0x34, 0x56, 0x78});
+        try {
+            Assert.assertEquals(-1, input.read());
+        } catch (SocketException e) {
+            // connection reset
+        }
     }
 
     @Test

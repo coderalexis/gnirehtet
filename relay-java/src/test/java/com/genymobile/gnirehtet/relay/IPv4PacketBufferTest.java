@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.ReadableByteChannel;
+import java.util.Arrays;
 
 @SuppressWarnings("checkstyle:MagicNumber")
 public class IPv4PacketBufferTest {
@@ -144,7 +145,8 @@ public class IPv4PacketBufferTest {
     @Test
     public void testInvalidVersion() throws IOException {
         for (int version = 0; version < 16; ++version) {
-            if (version != 4) {
+            // the IPv6 packets are ignored
+            if (version != 4 && version != 6) {
                 assertInvalidAfterFirstPacket((byte) (version << 4));
             }
         }
@@ -154,6 +156,65 @@ public class IPv4PacketBufferTest {
     public void testInvalidLength() throws IOException {
         for (int length = 0; length < 20; ++length) {
             assertInvalidAfterFirstPacket((byte) 0x45, (byte) 0, (byte) 0, (byte) length);
+        }
+    }
+
+    private static byte[] createIPv6Packet(int payloadLength) {
+        ByteBuffer packet = ByteBuffer.allocate(40 + payloadLength);
+        // the payload looks like an invalid header, to detect any error about the length
+        Arrays.fill(packet.array(), (byte) 0xff);
+        packet.putInt(6 << 28).putShort((short) payloadLength).put((byte) 17).put((byte) 64);
+        return packet.array();
+    }
+
+    // Read the whole stream, by chunks, and return the number of IPv4 packets it contains.
+    private static int countIPv4Packets(byte[] stream, int chunkSize) throws IOException {
+        IPv4PacketBuffer packetBuffer = new IPv4PacketBuffer();
+        int count = 0;
+        int position = 0;
+        while (position < stream.length) {
+            ByteBuffer chunk = ByteBuffer.wrap(stream, position, Math.min(chunkSize, stream.length - position)).slice();
+            int r = packetBuffer.readFrom(contentToChannel(chunk));
+            Assert.assertTrue("The buffer must never be full", r > 0);
+            position += r;
+            IPv4Packet packet;
+            while ((packet = packetBuffer.asIPv4Packet()) != null) {
+                checkPacketHeaders(packet);
+                packetBuffer.next();
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    @Test
+    public void testIPv6PacketsAreIgnored() throws IOException {
+        // the largest one does not fit in the buffer
+        for (int payloadLength : new int[] {0, 1, 8, 1400, 65495, 65535}) {
+            byte[] ipv6Packet = createIPv6Packet(payloadLength);
+            ByteBuffer stream = ByteBuffer.allocate(5 * ipv6Packet.length + 3 * 32);
+            stream.put(ipv6Packet);
+            writeMockPacketTo(stream);
+            stream.put(ipv6Packet).put(ipv6Packet);
+            writeMockPacketTo(stream);
+            writeMockPacketTo(stream);
+            stream.put(ipv6Packet).put(ipv6Packet);
+            for (int chunkSize : new int[] {1, 5, 7, 39, 41, 1000, 0x10000}) {
+                Assert.assertEquals(3, countIPv4Packets(stream.array(), chunkSize));
+            }
+        }
+    }
+
+    @Test
+    public void testInvalidDataAfterIPv6Packet() throws IOException {
+        // the start of the next packet is known, but it is invalid
+        byte[] stream = Arrays.copyOf(createIPv6Packet(100), 141);
+        stream[140] = 0x12;
+        try {
+            countIPv4Packets(stream, stream.length);
+            Assert.fail("The data are invalid, so it must throw");
+        } catch (IOException e) {
+            // expected
         }
     }
 
