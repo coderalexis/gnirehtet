@@ -25,6 +25,7 @@ mod cli_args;
 mod execution_error;
 mod ipv6;
 mod logger;
+mod routes;
 mod status;
 mod system_dns;
 

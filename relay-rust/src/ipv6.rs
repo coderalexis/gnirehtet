@@ -18,6 +18,7 @@
 //!
 //! The client enables IPv6 only if it receives at least one IPv6 route.
 
+use crate::routes::{self, Route};
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr, UdpSocket};
 
@@ -28,75 +29,17 @@ const DEFAULT_IPV6_ROUTE: &str = "::/0";
 // Google public DNS
 const INTERNET_ADDRESS: Ipv6Addr = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
 
-/// IPv6 network, for instance `2001:db8::/32`.
-#[derive(Debug, PartialEq, Eq)]
-struct Route {
-    address: Ipv6Addr,
-    prefix_length: u32,
-}
-
-impl Route {
-    /// Parse an IPv6 route.
-    ///
-    /// Return `None` if this is not an IPv6 route (typically, an IPv4 one), and an error if it is
-    /// invalid.
-    fn parse(route: &str) -> Result<Option<Self>, String> {
-        if !route.contains(':') {
-            return Ok(None);
-        }
-        let (address, prefix_length) = route.split_once('/').unwrap_or((route, "128"));
-        let address: Ipv6Addr = address
-            .parse()
-            .map_err(|_| format!("Invalid IPv6 address in route: {}", route))?;
-        let prefix_length = prefix_length
-            .parse()
-            .ok()
-            .filter(|&prefix_length| prefix_length <= 128)
-            .ok_or_else(|| format!("Invalid prefix length in IPv6 route: {}", route))?;
-        let network = Self::mask(address, prefix_length);
-        if network != address {
-            // Android does not accept it
-            return Err(format!(
-                "Invalid IPv6 route: {} (expected {}/{})",
-                route, network, prefix_length
-            ));
-        }
-        Ok(Some(Self {
-            address,
-            prefix_length,
-        }))
-    }
-
-    fn mask(address: Ipv6Addr, prefix_length: u32) -> Ipv6Addr {
-        // a shift by 128 bits would overflow
-        let mask = u128::MAX.checked_shl(128 - prefix_length).unwrap_or(0);
-        (u128::from(address) & mask).into()
-    }
-
-    fn contains(&self, address: Ipv6Addr) -> bool {
-        Self::mask(address, self.prefix_length) == self.address
-    }
-}
-
-fn split_list(list: &str) -> impl Iterator<Item = &str> {
-    list.split(',').map(str::trim)
-}
-
-fn parse_routes(routes: &str) -> impl Iterator<Item = Result<Route, String>> + '_ {
-    split_list(routes).filter_map(|route| Route::parse(route).transpose())
-}
-
-/// Check the IPv6 routes of a list (the IPv4 ones are not checked).
-pub fn check_routes(routes: &str) -> Result<(), String> {
-    parse_routes(routes).try_for_each(|route| route.map(|_| ()))
+/// Parse the routes requested by the user, already checked by the parser of the command line.
+fn parse_routes(routes: Option<&str>) -> Vec<Route> {
+    routes::parse_list(routes.unwrap_or(DEFAULT_IPV4_ROUTE)).unwrap_or_default()
 }
 
 /// Indicate whether the client sends the packets for this address to the relay server, according to
 /// the routes it receives.
 pub fn is_routed(routes: Option<&str>, address: Ipv6Addr) -> bool {
-    parse_routes(routes.unwrap_or(DEFAULT_IPV4_ROUTE))
-        .flatten()
-        .any(|route| route.contains(address))
+    parse_routes(routes)
+        .iter()
+        .any(|route| route.contains(address.into()))
 }
 
 /// Add a route for the whole IPv6 traffic, if this computer has IPv6 connectivity.
@@ -111,12 +54,9 @@ pub fn add_default_route<F>(routes: Option<&str>, check_connectivity: F) -> io::
 where
     F: FnOnce() -> io::Result<()>,
 {
+    let explicit = parse_routes(routes).iter().any(Route::is_ipv6_default);
     let routes = routes.unwrap_or(DEFAULT_IPV4_ROUTE);
-    if parse_routes(routes)
-        .flatten()
-        .any(|route| route.prefix_length == 0)
-    {
-        // explicitly requested
+    if explicit {
         return Ok(routes.to_string());
     }
     check_connectivity()?;
@@ -152,7 +92,8 @@ pub fn split_dns_servers<'a>(
     dns_servers: &'a str,
     routes: Option<&str>,
 ) -> (Vec<&'a str>, Vec<&'a str>) {
-    split_list(dns_servers).partition(|server| match server.parse() {
+    let servers = dns_servers.split(',').map(str::trim);
+    servers.partition(|server| match server.parse() {
         Ok(address) => is_routed(routes, address),
         Err(_) => true,
     })
@@ -210,48 +151,11 @@ mod tests {
     }
 
     #[test]
-    fn valid_routes() {
-        for routes in [
-            "",
-            "0.0.0.0/0",
-            "not checked,1.2.3.4/99",
-            "::/0",
-            "0.0.0.0/0, fd00::/64",
-            "2001:db8::1",
-            "2001:db8::1/128,2001:db8:8000::/33",
-        ] {
-            assert_eq!(Ok(()), check_routes(routes), "{}", routes);
-        }
-    }
-
-    #[test]
-    fn invalid_routes() {
-        for routes in [
-            "fd00::/129",
-            "fd00::/",
-            "fd00::/-1",
-            "fd00::/a",
-            "fd00:::/64",
-            "fd00::g/64",
-            "[fd00::]/64",
-            "0.0.0.0/0,fd00::/64/64",
-            // the address is not the one of the network
-            "fd00::1/64",
-            "2001:db8:8000::/32",
-        ] {
-            assert!(check_routes(routes).is_err(), "{}", routes);
-        }
-        assert!(check_routes("fd00::1/64")
-            .unwrap_err()
-            .contains("fd00::/64"));
-    }
-
-    #[test]
     fn routed_addresses() {
         assert!(!routed(None, "2001:db8::1"));
         assert!(!routed(Some("0.0.0.0/0"), "2001:db8::1"));
         assert!(routed(Some("0.0.0.0/0,::/0"), "2001:db8::1"));
-        assert!(routed(Some("fd00::/64, 2001:db8::/32"), "2001:db8::1"));
+        assert!(routed(Some("fd00::/64,2001:db8::/32"), "2001:db8::1"));
         assert!(!routed(Some("fd00::/64"), "2001:db8::1"));
         assert!(routed(Some("2001:db8::1"), "2001:db8::1"));
         assert!(!routed(Some("2001:db8::1"), "2001:db8::2"));

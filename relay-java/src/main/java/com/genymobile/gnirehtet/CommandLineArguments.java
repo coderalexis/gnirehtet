@@ -61,6 +61,7 @@ public class CommandLineArguments {
                     throw new IllegalArgumentException("Missing parameter for -r");
                 }
                 checkIPv4("-r " + args[i + 1], args[i + 1]);
+                Routes.check(args[i + 1]);
                 arguments.routes = args[i + 1];
                 ++i; // consume the -r parameter
             } else if ((acceptedParameters & PARAM_PORT) != 0 && "-p".equals(arg)) {

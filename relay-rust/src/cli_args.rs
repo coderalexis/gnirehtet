@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::ipv6;
+use crate::routes;
 
 pub const PARAM_NONE: u8 = 0;
 pub const PARAM_SERIAL: u8 = 1;
@@ -68,7 +68,7 @@ impl CommandLineArguments {
                 match iter.next() {
                     Some(value) => {
                         let value = value.into();
-                        ipv6::check_routes(&value)?;
+                        routes::parse_list(&value)?;
                         routes = Some(value);
                     }
                     _ => {
@@ -208,6 +208,13 @@ mod tests {
     }
 
     #[test]
+    fn test_invalid_routes_parameter() {
+        for routes in ["10.0.0.1/8", "1.2.3.0/33", "0.0.0.0/0,abc", ""] {
+            assert!(CommandLineArguments::parse(ACCEPT_ALL, vec!["-r", routes]).is_err());
+        }
+    }
+
+    #[test]
     fn test_no_routes_parameter() {
         let raw_args = vec!["-r"];
         assert!(CommandLineArguments::parse(ACCEPT_ALL, raw_args).is_err());
@@ -287,7 +294,8 @@ mod tests {
         // only -6 adds a route for the whole IPv6 traffic
         assert!(!args.ipv6());
 
-        let raw_args = vec!["-r", "fd00::/129"];
-        assert!(CommandLineArguments::parse(ACCEPT_ALL, raw_args).is_err());
+        for routes in ["fd00::/129", "::ffff:10.0.0.1/128"] {
+            assert!(CommandLineArguments::parse(ACCEPT_ALL, vec!["-r", routes]).is_err());
+        }
     }
 }

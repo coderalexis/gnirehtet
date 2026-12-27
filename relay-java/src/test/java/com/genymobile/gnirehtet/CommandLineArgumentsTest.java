@@ -81,6 +81,11 @@ public class CommandLineArgumentsTest {
     }
 
     @Test(expected = IllegalArgumentException.class)
+    public void testInvalidRoutesParameter() {
+        CommandLineArguments.parse(ACCEPT_ALL, "-r", "0.0.0.0/0,10.0.0.1/8");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
     public void testNoRoutesParameter() {
         CommandLineArguments.parse(ACCEPT_ALL, "-r");
     }
