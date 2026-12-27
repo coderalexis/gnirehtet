@@ -66,7 +66,9 @@ The script [`scripts/e2e-test`](scripts/e2e-test) tests the whole chain with a
 real device or an emulator: it installs the application, starts a relay server,
 then checks that downloads and uploads (alone, in parallel and mixed) are
 intact, that many consecutive downloads complete without any packet dropped by
-the device, and that everything stops properly.
+the device, that UDP and DNS still work during TCP transfers, and that
+everything stops properly. It also measures the throughput, the latency and the
+loss.
 
     ./gradlew debugJava debugRust
     scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
@@ -74,9 +76,30 @@ the device, and that everything stops properly.
     scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
         java -jar relay-java/build/libs/gnirehtet.jar
 
-It requires `python3` on the computer, and the `nc` and `md5sum` commands on
-the device (they are available on the Android emulators). It does not need any
-Internet access.
+It requires `python3` on the computer. The device does not need to be rooted:
+the commands it executes ([`scripts/e2e_device.sh`](scripts/e2e_device.sh)) only
+use what Android provides. No Internet access is necessary.
+
+If several devices are connected, select one with `ANDROID_SERIAL`. Other
+environment variables change what is tested, for example:
+
+    # with a physical device where the application is already installed and
+    # authorized, write the results to a JSON file
+    ANDROID_SERIAL=0123456789abcdef E2E_NO_INSTALL=1 E2E_REPORT=result.json \
+        scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
+        relay-rust/target/release/gnirehtet
+
+    # make the relay server lose 2% of the packets
+    GNIREHTET_TEST_DROP_EVERY=50 scripts/e2e-test ...
+
+Execute `scripts/e2e-test` without any argument to list them. `E2E_FAMILY`
+selects the IP version (`4`, `6` or `both`): IPv6 requires a relay server
+supporting it.
+
+To compare the performance of two versions, use release builds, the same device,
+the same cable and the same USB port, and repeat the tests to know the variation
+between two executions. The reference results are in
+[`docs/benchmarks`](docs/benchmarks).
 
 On GitHub, the workflow _End-to-end tests_ runs it on an emulator; it must be
 started manually from the _Actions_ tab.

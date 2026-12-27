@@ -55,5 +55,13 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
-            scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk relay-rust/target/release/gnirehtet
-            scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk java -jar relay-java/build/libs/gnirehtet.jar
+            E2E_REPORT=e2e-rust.json scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk relay-rust/target/release/gnirehtet
+            E2E_REPORT=e2e-java.json scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk java -jar relay-java/build/libs/gnirehtet.jar
+
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-results-api-${{ inputs.api-level }}
+          path: e2e-*.json
+          if-no-files-found: warn
