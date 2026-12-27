@@ -39,7 +39,7 @@ public final class Log {
 
     private static volatile Level threshold = Level.INFO;
 
-    private static final DateFormat FORMAT = new SimpleDateFormat("YYYY-MM-dd HH:mm:ss.SSS");
+    private static final DateFormat FORMAT = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS");
     private static final Date DATE = new Date();
 
     private Log() {
@@ -78,13 +78,14 @@ public final class Log {
         return isEnabled(Level.ERROR);
     }
 
-    private static String getDate() {
-        DATE.setTime(System.currentTimeMillis());
+    // package-private for tests
+    static String formatDate(long timestamp) {
+        DATE.setTime(timestamp);
         return FORMAT.format(DATE);
     }
 
     private static String format(Level level, String tag, String message) {
-        return getDate() + " " + level.id + " " + tag + ": " + message;
+        return formatDate(System.currentTimeMillis()) + " " + level.id + " " + tag + ": " + message;
     }
 
     private static void l(Level level, PrintStream stream, String tag, String message, Throwable e) {
