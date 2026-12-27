@@ -30,7 +30,7 @@ import java.util.List;
 public final class Main {
     private static final String TAG = "Gnirehtet";
     private static final String NL = System.lineSeparator();
-    private static final String REQUIRED_APK_VERSION_CODE = "14";
+    private static final String REQUIRED_APK_VERSION_CODE = "15";
 
     private Main() {
         // not instantiable

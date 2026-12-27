@@ -20,6 +20,7 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.Log;
 
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 
@@ -54,7 +55,8 @@ public class CIDR implements Parcelable {
                 prefix = Integer.parseInt(cidr.substring(slashIndex + 1));
             } else {
                 address = Net.toInetAddress(cidr);
-                prefix = 32;
+                // a single address
+                prefix = address instanceof Inet6Address ? 128 : 32;
             }
             return new CIDR(address, prefix);
         } catch (IllegalArgumentException e) {
@@ -72,6 +74,10 @@ public class CIDR implements Parcelable {
 
     public int getPrefixLength() {
         return prefixLength;
+    }
+
+    public boolean isIPv6() {
+        return address instanceof Inet6Address;
     }
 
     @Override

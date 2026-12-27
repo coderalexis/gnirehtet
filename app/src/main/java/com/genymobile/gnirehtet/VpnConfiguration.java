@@ -58,6 +58,23 @@ public class VpnConfiguration implements Parcelable {
         return routes;
     }
 
+    /**
+     * Indicate whether IPv6 must be enabled.
+     * <p>
+     * It requires an explicit IPv6 route: otherwise, the applications would use IPv6 even if the relay server does not
+     * support it, or if the computer has no IPv6 connectivity.
+     *
+     * @return {@code true} if at least one route is an IPv6 route
+     */
+    public boolean isIPv6Enabled() {
+        for (CIDR route : routes) {
+            if (route.isIPv6()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public void writeToParcel(Parcel dest, int flags) {
         dest.writeInt(dnsServers.length);

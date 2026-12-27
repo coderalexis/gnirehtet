@@ -45,6 +45,8 @@ public class GnirehtetService extends VpnService {
     private static final String TAG = GnirehtetService.class.getSimpleName();
 
     private static final InetAddress VPN_ADDRESS = Net.toInetAddress(new byte[] {10, 0, 0, 2});
+    // only used if IPv6 is enabled
+    private static final InetAddress VPN_ADDRESS_IPV6 = Net.toInetAddress("fd00::2");
     // magic value: higher (like 0x8000 or 0xffff) or lower (like 1500) values show poorer performances
     private static final int MTU = 0x4000;
 
@@ -123,7 +125,7 @@ public class GnirehtetService extends VpnService {
     private void startVpn(VpnConfiguration config) {
         notifier.start();
         if (setupVpn(config)) {
-            startForwarding();
+            startForwarding(config.isIPv6Enabled());
         } else {
             // do not keep a foreground service running without any VPN
             notifier.stop();
@@ -154,11 +156,14 @@ public class GnirehtetService extends VpnService {
     private boolean setupVpn(VpnConfiguration config) {
         Builder builder = new Builder();
         builder.addAddress(VPN_ADDRESS, 32);
+        if (config.isIPv6Enabled()) {
+            builder.addAddress(VPN_ADDRESS_IPV6, 128);
+        }
         builder.setSession(getString(R.string.app_name));
 
         CIDR[] routes = config.getRoutes();
         if (routes.length == 0) {
-            // no routes defined, redirect the whole network traffic
+            // no routes defined, redirect the whole IPv4 traffic
             builder.addRoute("0.0.0.0", 0);
         } else {
             for (CIDR route : routes) {
@@ -221,8 +226,8 @@ public class GnirehtetService extends VpnService {
         return null;
     }
 
-    private void startForwarding() {
-        forwarder = new Forwarder(this, vpnInterface.getFileDescriptor(), new RelayTunnelListener(handler), false);
+    private void startForwarding(boolean ipv6) {
+        forwarder = new Forwarder(this, vpnInterface.getFileDescriptor(), new RelayTunnelListener(handler), ipv6);
         forwarder.forward();
     }
 
