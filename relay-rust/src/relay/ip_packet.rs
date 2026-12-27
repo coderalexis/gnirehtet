@@ -184,3 +184,83 @@ pub fn peek_length(raw: &[u8]) -> io::Result<Option<usize>> {
         length => Ok(length),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relay::tcp_header;
+
+    // Packets sent by the kernel of an Android 15 device to a VPN interface with an MTU of 16384
+    // bytes, from fd00::2 to fd00::1
+
+    // SYN with options (MSS, SACK, timestamps, window scale)
+    const TCP_SYN: &str = "\
+        6004deed00280640fd000000000000000000000000000002fd000000000000000000000000000001\
+        b66204d21549061900000000a002ffffa734000002043fc40402080a9d0ef9120000000001030306";
+    // datagram containing "hello6\n"
+    const UDP: &str = "\
+        60073294000f1140fd000000000000000000000000000002fd000000000000000000000000000001\
+        b3fb14e9000feede68656c6c6f360a";
+    // datagram containing "odd"
+    const UDP_ODD_LENGTH: &str = "\
+        60071abf000b1140fd000000000000000000000000000002fd000000000000000000000000000001\
+        c77a0035000b6abf6f6464";
+
+    fn decode(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn checksums_of_real_ipv6_packets() {
+        // offset of the checksum in the transport header
+        for (hex, checksum_offset) in [(TCP_SYN, 16), (UDP, 6), (UDP_ODD_LENGTH, 6)] {
+            let expected = decode(hex);
+            let mut raw = expected.clone();
+            raw[40 + checksum_offset] ^= 0x5a;
+            raw[40 + checksum_offset + 1] ^= 0xa5;
+            let mut packet = IpPacket::parse(&mut raw).unwrap();
+            packet.compute_checksums();
+            assert_eq!(expected, packet.raw());
+        }
+    }
+
+    #[test]
+    fn parse_real_ipv6_packets() {
+        let mut raw = decode(TCP_SYN);
+        let packet = IpPacket::parse(&mut raw).unwrap();
+        assert_eq!(6, packet.version());
+        assert_eq!(80, packet.length());
+        assert_eq!("fd00::2", packet.source().to_string());
+        assert_eq!("fd00::1", packet.destination().to_string());
+        assert_eq!(Protocol::Tcp, packet.protocol());
+        assert!(packet.payload().unwrap().is_empty());
+        match packet.transport_header() {
+            Some(TransportHeader::Tcp(tcp_header)) => {
+                assert!(tcp_header.is_syn());
+                assert_eq!(1234, tcp_header.destination_port());
+                assert_eq!(40, tcp_header.header_length());
+                assert_eq!(Some(6), tcp_header::parse_window_shift(tcp_header.raw()));
+            }
+            _ => panic!("Not a TCP packet"),
+        }
+
+        let mut raw = decode(UDP);
+        let packet = IpPacket::parse(&mut raw).unwrap();
+        assert_eq!(Protocol::Udp, packet.protocol());
+        assert_eq!(b"hello6\n", packet.payload().unwrap());
+    }
+
+    #[test]
+    fn length_of_any_version() {
+        assert_eq!(None, peek_length(&[]).unwrap());
+        assert_eq!(None, peek_length(&[0x45, 0, 0]).unwrap());
+        assert_eq!(None, peek_length(&[0x60, 0, 0, 0, 0]).unwrap());
+        assert_eq!(Some(20), peek_length(&[0x45, 0, 0, 20]).unwrap());
+        assert_eq!(Some(40), peek_length(&[0x60, 0, 0, 0, 0, 0]).unwrap());
+        assert!(peek_length(&[0x45, 0, 0, 19]).is_err());
+        assert!(peek_length(&[0x50]).is_err());
+    }
+}
