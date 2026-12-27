@@ -33,8 +33,8 @@ const METHOD_STORED: u16 = 0;
 const METHOD_DEFLATED: u16 = 8;
 const FLAG_ENCRYPTED: u16 = 1;
 
-// far more than any file of the platform tools
-const MAX_FILE_SIZE: usize = 256 * 1024 * 1024;
+// far more than any file of the platform tools (same value as in the Java version)
+const MAX_FILE_SIZE: usize = 100 * 1024 * 1024;
 
 pub struct ZipArchive<'a> {
     data: &'a [u8],
@@ -90,14 +90,18 @@ impl<'a> ZipArchive<'a> {
     }
 
     /// Return the content of a file, or `None` if the archive does not contain it.
+    ///
+    /// If there are several files having this name, this is an error: the programs do not all extract
+    /// the same one.
     pub fn read(&self, name: &str) -> Option<Result<Vec<u8>, String>> {
-        self.entries
-            .iter()
-            .find(|entry| entry.name == name)
-            .map(|entry| {
-                self.read_entry(entry)
-                    .map_err(|err| format!("could not extract {}: {}", name, err))
-            })
+        let mut entries = self.entries.iter().filter(|entry| entry.name == name);
+        let entry = entries.next()?;
+        let result = if entries.next().is_some() {
+            Err(String::from("the archive contains it several times"))
+        } else {
+            self.read_entry(entry)
+        };
+        Some(result.map_err(|err| format!("could not extract {}: {}", name, err)))
     }
 
     fn read_entry(&self, entry: &Entry) -> Result<Vec<u8>, String> {
@@ -220,6 +224,36 @@ pub mod tests {
             assert_eq!(b"content", &archive.read("b").unwrap().unwrap()[..]);
             assert!(archive.read("a").is_none());
         }
+    }
+
+    #[test]
+    fn duplicate_files() {
+        let data = create_archive(&[("a", b"1"), ("b", b"2"), ("a", b"1")]);
+        let archive = ZipArchive::parse(&data).unwrap();
+        let err = archive.read("a").unwrap().unwrap_err();
+        assert!(err.contains("several times"), "{}", err);
+        assert_eq!(b"2", &archive.read("b").unwrap().unwrap()[..]);
+    }
+
+    #[test]
+    fn too_big_file() {
+        // it must be refused before being decompressed, so its actual size does not matter
+        let mut data = create_archive(&[("a", b"content")]);
+        let header = data
+            .windows(CENTRAL_DIRECTORY_HEADER.len())
+            .position(|window| window == CENTRAL_DIRECTORY_HEADER)
+            .unwrap();
+        let mut read_with_size = |size: usize| {
+            LittleEndian::write_u32(&mut data[header + 24..], size as u32);
+            let archive = ZipArchive::parse(&data).unwrap();
+            archive.read("a").unwrap()
+        };
+        assert!(read_with_size(b"content".len()).is_ok());
+        let err = read_with_size(MAX_FILE_SIZE + 1).unwrap_err();
+        assert!(err.contains("too big"), "{}", err);
+        // the announced size is not the actual one
+        let err = read_with_size(MAX_FILE_SIZE).unwrap_err();
+        assert!(err.contains("corrupted"), "{}", err);
     }
 
     /// The other tests only read the archives created here: this one has been created by Python.

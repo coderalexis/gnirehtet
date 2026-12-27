@@ -560,7 +560,17 @@ user knows about it and can remove it easily, and it is one of the first locatio
 
 The archive has no published checksum (this is always the latest version), so its
 authenticity only relies on HTTPS. The checksum of each extracted file is verified, and
-nothing is written to the destination if the archive is not the expected one.
+nothing is written to the destination if the archive is not the expected one. An archive
+containing the same file several times is refused.
+
+HTTPS is mandatory, even after a redirection. The option `--https-only` of `wget` does
+not guarantee it, so the redirections are handled by the program in that case. The size of the
+archive and of each extracted file is limited to 100 MB, and the duration of the download to 30
+minutes.
+
+The files are written to a temporary directory (`platform-tools.tmp*`, next to the program), deleted
+at the end, even on error or on _Ctrl+C_. If the program has been killed, then it is deleted by the
+next execution.
 
 In **Java**, the runtime provides everything. In **Rust**, the download is delegated to
 `curl`, provided by Windows and macOS (or to `wget`, on the Linux distributions which do
@@ -571,7 +581,7 @@ executable.
 
 For the tests, `GNIREHTET_TEST_ADB_URL` replaces the URL of the directory containing the
 archives, so that nothing is downloaded from the Internet (an empty value is ignored). Do not use
-it for anything else: it also allows HTTP.
+it for anything else: it also allows HTTP. A warning is always printed in that case.
 
 [java/AdbInstaller]: relay-java/src/main/java/com/genymobile/gnirehtet/AdbInstaller.java
 [rust/install-adb]: relay-rust/src/install_adb.rs

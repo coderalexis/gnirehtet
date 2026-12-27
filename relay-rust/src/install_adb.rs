@@ -26,7 +26,10 @@ use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
+use std::process::{self, Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const BASE_URL: &str = "https://dl.google.com/android/repository";
 /// Only for tests: download from another server (possibly by HTTP).
@@ -42,12 +45,28 @@ const FILES: &[&str] = if cfg!(windows) {
 /// This file contains the licenses, adb works without it.
 const OPTIONAL_FILE: &str = "NOTICE.txt";
 
+/// Limits of a download (same values as in the Java version).
+struct Limits {
+    size: u64,
+    duration: Duration,
+}
+
+/// The archives contain less than 20 MB.
+const LIMITS: Limits = Limits {
+    size: 100 * 1024 * 1024,
+    duration: Duration::from_secs(30 * 60),
+};
+const MAX_REDIRECTIONS: usize = 5;
+
+/// Set on Ctrl+C: the temporary directory must be deleted before exiting.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
 /// Download and install adb. If `yes` is set, do not ask for a confirmation.
 pub fn install(yes: bool) -> Result<(), String> {
     let archive = archive_name()?;
     let program_directory = adb::program_directory()
         .ok_or_else(|| String::from("the directory of gnirehtet is unknown"))?;
-    let (base_url, https_only) = match test_url(env::var(TEST_URL_VARIABLE).ok()) {
+    let (base_url, official) = match test_url(env::var(TEST_URL_VARIABLE).ok()) {
         Some(url) => (url, false),
         None => (BASE_URL.to_string(), true),
     };
@@ -55,11 +74,15 @@ pub fn install(yes: bool) -> Result<(), String> {
     let destination = program_directory.join(PLATFORM_TOOLS);
 
     let current = adb::find().ok();
-    print!("{}", describe(&url, &destination, current));
+    print!("{}", describe(&url, &destination, current, official));
     if !yes && !confirm(&mut io::stdin().lock()).map_err(|err| err.to_string())? {
         return Err(String::from("cancelled, nothing has been installed"));
     }
 
+    // Not before the confirmation, which must be interrupted immediately. The tools which download the
+    // file also receive the signal.
+    let _ = ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed));
+    TempDirectory::delete_stale(&program_directory);
     let temp = TempDirectory::create(&program_directory).map_err(|err| {
         format!(
             "cannot write to {}: {}. Download adb manually: {}",
@@ -70,8 +93,12 @@ pub fn install(yes: bool) -> Result<(), String> {
     })?;
     let file = temp.0.join(archive);
     println!("Downloading {}...", url);
-    download(&url, &file, https_only)?;
+    // only the test server may use HTTP
+    download(&url, &file, official, &LIMITS)?;
     let data = fs::read(&file).map_err(|err| format!("cannot read {}: {}", file.display(), err))?;
+    if INTERRUPTED.load(Ordering::Relaxed) {
+        return Err(String::from("interrupted"));
+    }
     install_archive(&data, &temp.0, &destination)?;
 
     let path = destination.join(FILES[0]);
@@ -111,10 +138,20 @@ fn archive_name() -> Result<&'static str, String> {
 }
 
 /// Describe what will be done, before asking for a confirmation.
-fn describe(url: &str, destination: &Path, current: Option<&Adb>) -> String {
-    let mut text = format!(
-        "This command downloads adb, from the Android SDK Platform-Tools published by Google.\n  \
-         URL:         {}\n  \
+fn describe(url: &str, destination: &Path, current: Option<&Adb>, official: bool) -> String {
+    let mut text = if official {
+        String::from(
+            "This command downloads adb, from the Android SDK Platform-Tools published by Google.\n",
+        )
+    } else {
+        format!(
+            "WARNING: {} is set, so adb is NOT downloaded from the official server of Google.\n\
+             Unset this variable, unless you are testing gnirehtet itself.\n",
+            TEST_URL_VARIABLE
+        )
+    };
+    text.push_str(&format!(
+        "  URL:         {}\n  \
          Destination: {}\n  \
          Files:       {} (the other ones are not extracted)\n\
          By continuing, you accept the terms of the Android SDK License Agreement:\n  \
@@ -123,7 +160,7 @@ fn describe(url: &str, destination: &Path, current: Option<&Adb>) -> String {
         destination.display(),
         FILES.join(", "),
         LICENSE_URL
-    );
+    ));
     if let Some(adb) = current {
         text.push_str(&format!(
             "Note that adb is already available: {}\n",
@@ -149,27 +186,39 @@ fn confirm<R: BufRead>(input: &mut R) -> io::Result<bool> {
     Ok(["y", "yes"].contains(&answer.trim().to_lowercase().as_str()))
 }
 
-/// Download with the first tool which exists.
-fn download(url: &str, file: &Path, https_only: bool) -> Result<(), String> {
-    let mut tools = vec![curl(url, file, https_only)];
-    if !cfg!(windows) {
-        tools.push(wget(url, file, https_only));
-    }
-    for mut tool in tools {
-        match tool.stdin(Stdio::null()).status() {
-            Ok(status) if status.success() => return Ok(()),
-            Ok(status) => return Err(format!("the download failed ({})", status)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(format!("the download failed: {}", err)),
-        }
-    }
-    Err(format!(
-        "curl is necessary to download a file. Install it, or download adb manually: {}",
-        PLATFORM_TOOLS_PAGE
-    ))
+#[derive(Debug)]
+enum DownloadError {
+    ToolNotFound,
+    Failed(String),
 }
 
-fn curl(url: &str, file: &Path, https_only: bool) -> Command {
+impl From<String> for DownloadError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+/// Download with the first tool which exists.
+fn download(url: &str, file: &Path, https_only: bool, limits: &Limits) -> Result<(), String> {
+    let mut result = download_with_curl(url, file, https_only, limits);
+    if !cfg!(windows) && matches!(result, Err(DownloadError::ToolNotFound)) {
+        result = download_with_wget(url, file, https_only, limits);
+    }
+    result.map_err(|err| match err {
+        DownloadError::ToolNotFound => format!(
+            "curl is necessary to download a file. Install it, or download adb manually: {}",
+            PLATFORM_TOOLS_PAGE
+        ),
+        DownloadError::Failed(message) => format!("the download failed: {}", message),
+    })
+}
+
+fn download_with_curl(
+    url: &str,
+    file: &Path,
+    https_only: bool,
+    limits: &Limits,
+) -> Result<(), DownloadError> {
     let protocols = if https_only { "=https" } else { "=http,https" };
     let mut command = Command::new("curl");
     command
@@ -177,24 +226,134 @@ fn curl(url: &str, file: &Path, https_only: bool) -> Command {
         .arg("--disable")
         .args(["--fail", "--location", "--progress-bar", "--show-error"])
         .args(["--connect-timeout", "30"])
+        // do not wait for a server which does not send anything
+        .args(["--speed-limit", "1", "--speed-time", "30"])
+        .args(["--max-redirs", &MAX_REDIRECTIONS.to_string()])
         .args(["--proto", protocols, "--proto-redir", protocols])
         .arg("--output")
         .arg(file)
         .arg(url);
-    command
+    let status = execute(&mut command, file, limits)?;
+    if !status.success() {
+        return Err(DownloadError::Failed(format!("curl, {}", status)));
+    }
+    Ok(())
 }
 
-fn wget(url: &str, file: &Path, https_only: bool) -> Command {
-    let mut command = Command::new("wget");
-    if https_only {
-        command.arg("--https-only");
+/// The option `--https-only` of `wget` is only applied to recursive downloads: it does not prevent it
+/// from being redirected to HTTP. Therefore, handle the redirections here.
+fn download_with_wget(
+    url: &str,
+    file: &Path,
+    https_only: bool,
+    limits: &Limits,
+) -> Result<(), DownloadError> {
+    const SERVER_ERROR: i32 = 8;
+    let log = file.with_extension("log");
+    let error = |err: io::Error| format!("cannot access {}: {}", log.display(), err);
+    let mut url = url.to_string();
+    for _ in 0..=MAX_REDIRECTIONS {
+        check_protocol(&url, https_only)?;
+        let mut command = Command::new("wget");
+        command
+            // ignore the configuration of the user
+            .arg("--no-config")
+            .args(["--no-verbose", "--server-response", "--max-redirect=0"])
+            .args(["--timeout=30", "--tries=3"])
+            .arg("--output-document")
+            .arg(file)
+            .arg(&url)
+            .stderr(fs::File::create(&log).map_err(error)?);
+        let status = execute(&mut command, file, limits)?;
+        if status.success() {
+            return Ok(());
+        }
+        let output = String::from_utf8_lossy(&fs::read(&log).map_err(error)?).into_owned();
+        let location = if status.code() == Some(SERVER_ERROR) {
+            find_redirection(&output)
+        } else {
+            None
+        };
+        match location {
+            Some(location) => url = location.to_string(),
+            None => {
+                eprint!("{}", output);
+                return Err(DownloadError::Failed(format!("wget, {}", status)));
+            }
+        }
     }
-    command
-        .args(["--no-verbose", "--timeout=30", "--tries=3"])
-        .arg("--output-document")
-        .arg(file)
-        .arg(url);
-    command
+    Err(DownloadError::Failed(String::from("too many redirections")))
+}
+
+fn check_protocol(url: &str, https_only: bool) -> Result<(), String> {
+    let has_protocol = |protocol: &str| {
+        url.get(..protocol.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(protocol))
+    };
+    if has_protocol("https://") || !https_only && has_protocol("http://") {
+        Ok(())
+    } else {
+        Err(format!("{} does not use HTTPS", url))
+    }
+}
+
+/// Find the destination of a redirection in the headers printed by `wget --server-response`.
+fn find_redirection(output: &str) -> Option<&str> {
+    const HEADER: &str = "location:";
+    output.lines().rev().find_map(|line| {
+        let line = line.trim();
+        let name = line.get(..HEADER.len())?;
+        name.eq_ignore_ascii_case(HEADER)
+            .then(|| line[HEADER.len()..].trim())
+    })
+}
+
+/// Execute a command which writes a file, and stop it if a limit is exceeded or on Ctrl+C.
+///
+/// The options of the tools are not sufficient: `wget` has no equivalent, and the old versions of
+/// `curl` ignore the maximum size if the server does not announce the actual one.
+fn execute(
+    command: &mut Command,
+    file: &Path,
+    limits: &Limits,
+) -> Result<ExitStatus, DownloadError> {
+    let mut child = match command.stdin(Stdio::null()).spawn() {
+        Ok(child) => child,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(DownloadError::ToolNotFound)
+        }
+        Err(err) => return Err(DownloadError::Failed(err.to_string())),
+    };
+    let result = wait(&mut child, file, limits);
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    Ok(result?)
+}
+
+fn wait(child: &mut Child, file: &Path, limits: &Limits) -> Result<ExitStatus, String> {
+    const POLL_INTERVAL: Duration = Duration::from_millis(50);
+    let start = Instant::now();
+    loop {
+        let status = child.try_wait().map_err(|err| err.to_string())?;
+        if INTERRUPTED.load(Ordering::Relaxed) {
+            return Err(String::from("interrupted"));
+        }
+        if file.metadata().is_ok_and(|file| file.len() > limits.size) {
+            return Err(format!("the file is bigger than {} bytes", limits.size));
+        }
+        if let Some(status) = status {
+            return Ok(status);
+        }
+        if start.elapsed() > limits.duration {
+            return Err(format!(
+                "it is not complete after {} seconds",
+                limits.duration.as_secs()
+            ));
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
 }
 
 /// Extract the necessary files to `temp`, then move them to the destination.
@@ -252,8 +411,26 @@ fn write_file(path: &Path, content: &[u8], executable: bool) -> io::Result<()> {
 struct TempDirectory(PathBuf);
 
 impl TempDirectory {
+    const PREFIX: &'static str = "platform-tools.tmp";
+
+    /// Delete the directories left by the previous executions which were killed (the ones created by
+    /// the Java version have a similar name). Several simultaneous installations are not supported.
+    fn delete_stale(parent: &Path) {
+        for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let is_stale = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(Self::PREFIX))
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()));
+            // a symbolic link is not a directory here
+            if is_stale && entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
     fn create(parent: &Path) -> io::Result<Self> {
-        let path = parent.join(format!("{}.tmp{}", PLATFORM_TOOLS, process::id()));
+        let path = parent.join(format!("{}{}", Self::PREFIX, process::id()));
         fs::create_dir(&path)?;
         Ok(Self(path))
     }
@@ -273,7 +450,6 @@ mod tests {
     use crate::zip::tests::create_archive;
     use std::io::{BufReader, Read};
     use std::net::TcpListener;
-    use std::thread;
 
     const ARCHIVE: &[u8] = include_bytes!("../../testdata/platform-tools.zip");
 
@@ -288,8 +464,16 @@ mod tests {
 
     /// Start an HTTP server which answers to one request, and return its URL.
     fn serve(status: &'static str, body: &'static [u8]) -> String {
+        serve_with_headers(status, &format!("Content-Length: {}\r\n", body.len()), body)
+    }
+
+    fn serve_with_headers(status: &str, headers: &str, body: &'static [u8]) -> String {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let url = format!("http://{}/file.zip", listener.local_addr().unwrap());
+        let headers = format!(
+            "HTTP/1.1 {}\r\n{}Connection: close\r\n\r\n",
+            status, headers
+        );
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -298,13 +482,9 @@ mod tests {
             while reader.read_line(&mut line).unwrap() > 2 {
                 line.clear();
             }
-            let headers = format!(
-                "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                status,
-                body.len()
-            );
             stream.write_all(headers.as_bytes()).unwrap();
-            stream.write_all(body).unwrap();
+            // the client may close the connection before the end
+            let _ = stream.write_all(body);
             // wait for the client
             let _ = stream.read(&mut [0u8; 1]);
         });
@@ -365,6 +545,8 @@ mod tests {
         for data in [
             b"<html>Not found</html>".to_vec(),
             create_archive(&[("other/adb", b"adb")]),
+            // which one is the actual one?
+            create_archive(&[(&name, b"adb"), (&name, b"adb")]),
             corrupted,
         ] {
             let extracted = TempDirectory::create(temp.path()).unwrap();
@@ -374,29 +556,116 @@ mod tests {
         }
     }
 
-    #[test]
-    fn download_files() {
-        let temp = TempDir::new("download");
+    /// Check a function which downloads a file.
+    fn check_download<F, E>(name: &str, download: F)
+    where
+        F: Fn(&str, &Path, bool, &Limits) -> Result<(), E>,
+        E: std::fmt::Debug,
+    {
+        let temp = TempDir::new(name);
         let file = temp.path().join("file.zip");
-        download(&serve("200 OK", ARCHIVE), &file, false).unwrap();
+        let assert_fails = |url: &str, https_only: bool, limits: &Limits, expected: &str| {
+            let err = format!(
+                "{:?}",
+                download(url, &file, https_only, limits).unwrap_err()
+            );
+            assert!(err.contains(expected), "{}", err);
+        };
+        let redirect =
+            |url: &str| serve_with_headers("302 Found", &format!("Location: {}\r\n", url), b"");
+
+        download(&serve("200 OK", ARCHIVE), &file, false, &LIMITS).unwrap();
+        assert_eq!(ARCHIVE, fs::read(&file).unwrap());
+        fs::remove_file(&file).unwrap();
+        // with a redirection
+        let url = redirect(&serve("200 OK", ARCHIVE));
+        download(&url, &file, false, &LIMITS).unwrap();
         assert_eq!(ARCHIVE, fs::read(&file).unwrap());
 
-        let file = temp.path().join("missing.zip");
-        let err = download(&serve("404 Not Found", b"error"), &file, false).unwrap_err();
-        assert!(err.contains("the download failed"), "{}", err);
+        assert_fails(&serve("404 Not Found", b"error"), false, &LIMITS, "exit");
         // the option for tests is necessary to use HTTP
-        assert!(download("http://127.0.0.1:9/file.zip", &file, true).is_err());
+        fs::remove_file(&file).ok();
+        assert_fails(&serve("200 OK", ARCHIVE), true, &LIMITS, "");
         assert!(!file.exists());
+        assert_fails(&redirect("ftp://127.0.0.1/file.zip"), false, &LIMITS, "");
+
+        // whether the server announces the size or not
+        let limits = Limits {
+            size: ARCHIVE.len() as u64 - 1,
+            duration: LIMITS.duration,
+        };
+        for url in [
+            serve("200 OK", ARCHIVE),
+            serve_with_headers("200 OK", "", ARCHIVE),
+        ] {
+            assert_fails(&url, false, &limits, "bigger than");
+        }
+
+        // the server does not send the end of the file
+        let headers = format!("Content-Length: {}\r\n", ARCHIVE.len() + 1);
+        let limits = Limits {
+            size: LIMITS.size,
+            duration: Duration::from_millis(500),
+        };
+        let url = serve_with_headers("200 OK", &headers, ARCHIVE);
+        assert_fails(&url, false, &limits, "not complete");
+    }
+
+    #[test]
+    fn download_files() {
+        check_download("download", download);
+    }
+
+    #[test]
+    fn download_with_curl_only() {
+        check_download("curl", download_with_curl);
     }
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn download_with_wget() {
-        let temp = TempDir::new("wget");
-        let file = temp.path().join("file.zip");
-        let status = wget(&serve("200 OK", ARCHIVE), &file, false).status();
-        assert!(status.unwrap().success());
-        assert_eq!(ARCHIVE, fs::read(&file).unwrap());
+    fn download_with_wget_only() {
+        check_download("wget", download_with_wget);
+    }
+
+    #[test]
+    fn redirections() {
+        let output = "  HTTP/1.1 302 Found\n  Server: test\n  Location: http://example.com/a\n  \
+                      Content-Length: 0\n0 redirections exceeded.\n";
+        let location = find_redirection(output);
+        assert_eq!(Some("http://example.com/a"), location);
+        assert_eq!(None, find_redirection("  HTTP/1.1 404 Not Found\n"));
+
+        assert!(check_protocol("https://example.com/a", true).is_ok());
+        assert!(check_protocol("HTTPS://example.com/a", true).is_ok());
+        assert!(check_protocol("http://example.com/a", false).is_ok());
+        for url in [location.unwrap(), "/a", "", "--option", "file:///a"] {
+            assert!(check_protocol(url, true).is_err(), "{}", url);
+        }
+    }
+
+    #[test]
+    fn delete_stale_directories() {
+        let temp = TempDir::new("install-stale");
+        let names = [
+            "platform-tools",
+            "platform-tools.tmp",
+            "platform-tools.tmp12",
+            "platform-tools.tmp18446744073709551615",
+            "platform-tools.tmp1a",
+        ];
+        for name in names {
+            fs::create_dir(temp.path().join(name)).unwrap();
+            fs::write(temp.path().join(name).join("file"), "content").unwrap();
+        }
+        fs::write(temp.path().join("platform-tools.tmp3"), "not a directory").unwrap();
+        TempDirectory::delete_stale(temp.path());
+        let expected = [
+            "platform-tools",
+            "platform-tools.tmp",
+            "platform-tools.tmp1a",
+            "platform-tools.tmp3",
+        ];
+        assert_eq!(expected.to_vec(), list(temp.path()));
     }
 
     #[test]
@@ -418,19 +687,25 @@ mod tests {
     fn description() {
         let temp = TempDir::new("install-describe");
         let url = "https://example.com/file.zip";
-        let text = describe(url, temp.path(), None);
+        let text = describe(url, temp.path(), None, true);
         let destination = temp.path().display().to_string();
         for expected in [url, destination.as_str(), LICENSE_URL, FILES[0]] {
             assert!(text.contains(expected), "{} not in {}", expected, text);
         }
         assert!(!text.contains("already"));
+        assert!(!text.contains("WARNING"));
+        assert!(text.contains("published by Google"));
+
+        let text = describe(url, temp.path(), None, false);
+        assert!(text.starts_with("WARNING: GNIREHTET_TEST_ADB_URL is set"));
+        assert!(!text.contains("published by Google"));
 
         let current = Adb {
             path: PathBuf::from("/current/adb"),
             source: Source::Path,
         };
         fs::write(temp.path().join(FILES[0]), "old").unwrap();
-        let text = describe(url, temp.path(), Some(&current));
+        let text = describe(url, temp.path(), Some(&current), true);
         assert!(text.contains("already available: /current/adb"));
         assert!(text.contains("will be replaced"));
     }

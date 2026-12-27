@@ -19,15 +19,20 @@ package com.genymobile.gnirehtet;
 import com.genymobile.gnirehtet.relay.CommandExecutionException;
 
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Test;
 
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 @SuppressWarnings("checkstyle:MagicNumber")
 public class MainTest {
@@ -136,6 +141,34 @@ public class MainTest {
             Assert.assertEquals(3, process.waitFor());
             Assert.assertTrue(error, error.contains("Execution error: java.lang.IllegalArgumentException"));
             Assert.assertEquals(error, verbose, error.contains("\tat com.genymobile.gnirehtet"));
+        }
+    }
+
+    // The temporary directory must be deleted on Ctrl+C.
+    @Test(timeout = 60000)
+    public void testInterruptInstallAdb() throws Exception {
+        String os = System.getProperty("os.name");
+        // there is no way to send Ctrl+C on Windows, and no official adb for the other architectures of Linux
+        Assume.assumeFalse(os.startsWith("Windows") || os.startsWith("Linux") && !"amd64".equals(System.getProperty("os.arch")));
+        try (ServerSocket server = new ServerSocket(0, 1, Inet4Address.getLoopbackAddress())) {
+            ProcessBuilder processBuilder = new ProcessBuilder(createJavaCommand(Main.class, "install-adb", "-y"));
+            processBuilder.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
+            processBuilder.environment().put("GNIREHTET_TEST_ADB_URL", "http://127.0.0.1:" + server.getLocalPort());
+            Process process = processBuilder.start();
+            // the server never answers
+            try (Socket socket = server.accept()) {
+                Assert.assertNotEquals(-1, socket.getInputStream().read());
+                Assert.assertEquals(1, countTempDirectories());
+                process.destroy(); // SIGTERM
+                process.waitFor();
+                Assert.assertEquals(0, countTempDirectories());
+            }
+        }
+    }
+
+    private static long countTempDirectories() throws IOException {
+        try (Stream<Path> files = Files.list(AdbFinder.getProgramDirectory())) {
+            return files.filter((path) -> path.getFileName().toString().startsWith("platform-tools.tmp")).count();
         }
     }
 

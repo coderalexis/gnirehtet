@@ -17,7 +17,7 @@
 package com.genymobile.gnirehtet;
 
 import java.io.BufferedReader;
-import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -25,15 +25,20 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URLConnection;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
+import java.util.zip.ZipFile;
 
 /**
  * Command {@code install-adb}: download adb from the official website, if the user accepts.
@@ -44,9 +49,15 @@ final class AdbInstaller {
     private static final String BASE_URL = "https://dl.google.com/android/repository";
     // Only for tests: download from another server (possibly by HTTP)
     private static final String TEST_URL_VARIABLE = "GNIREHTET_TEST_ADB_URL";
+    private static final String TEMP_PREFIX = AdbFinder.PLATFORM_TOOLS + ".tmp";
     // This file contains the licenses, adb works without it
     private static final String OPTIONAL_FILE = "NOTICE.txt";
+    private static final int BUFFER_SIZE = 65536;
     private static final int TIMEOUT_MS = 30000;
+
+    // Limits (same values as in the Rust version): the archives contain less than 20 MB
+    static final int MAX_SIZE = 100 * 1024 * 1024;
+    private static final long MAX_DURATION_MS = 30 * 60 * 1000;
 
     private final String osName;
     private final String osArch;
@@ -79,25 +90,24 @@ final class AdbInstaller {
         } catch (AdbFinder.AdbNotFoundException e) {
             current = null;
         }
-        System.out.print(installer.describe(url, destination, current));
+        System.out.print(installer.describe(url, destination, current, testUrl == null));
         if (!yes && !confirm(new BufferedReader(new InputStreamReader(System.in)))) {
             throw new IOException("cancelled, nothing has been installed");
         }
 
-        Path temp;
-        try {
-            // next to the destination: the files must be on the same file system to be moved
-            temp = Files.createTempDirectory(programDirectory, AdbFinder.PLATFORM_TOOLS + ".tmp");
-        } catch (IOException e) {
-            throw new IOException("cannot write to " + programDirectory + ": " + e + ". Download adb manually: "
-                    + AdbFinder.PLATFORM_TOOLS_PAGE, e);
-        }
+        deleteStaleDirectories(programDirectory);
+        Path temp = createTempDirectory(programDirectory);
+        // executed on Ctrl+C
+        Thread shutdownHook = new Thread(() -> deleteDirectory(temp));
+        Runtime.getRuntime().addShutdownHook(shutdownHook);
         try {
             System.out.println("Downloading " + url + "...");
-            byte[] data = download(url, testUrl == null);
+            // only the test server may use HTTP
+            byte[] data = download(url, testUrl == null, MAX_SIZE, MAX_DURATION_MS);
             installer.installArchive(data, temp, destination);
         } finally {
             deleteDirectory(temp);
+            removeShutdownHook(shutdownHook);
         }
 
         System.out.println("adb is installed: " + destination.resolve(installer.getFiles().get(0)));
@@ -113,6 +123,24 @@ final class AdbInstaller {
     // An empty variable is considered as not defined.
     static String getTestUrl(String variable) {
         return variable == null || variable.isEmpty() ? null : variable;
+    }
+
+    private static Path createTempDirectory(Path programDirectory) throws IOException {
+        try {
+            // next to the destination: the files must be on the same file system to be moved
+            return Files.createTempDirectory(programDirectory, TEMP_PREFIX);
+        } catch (IOException e) {
+            throw new IOException("cannot write to " + programDirectory + ": " + e + ". Download adb manually: "
+                    + AdbFinder.PLATFORM_TOOLS_PAGE, e);
+        }
+    }
+
+    private static void removeShutdownHook(Thread shutdownHook) {
+        try {
+            Runtime.getRuntime().removeShutdownHook(shutdownHook);
+        } catch (IllegalStateException e) {
+            // it is being executed
+        }
     }
 
     private boolean isWindows() {
@@ -141,9 +169,15 @@ final class AdbInstaller {
     }
 
     // Describe what will be done, before asking for a confirmation.
-    String describe(String url, Path destination, Path currentAdb) {
+    String describe(String url, Path destination, Path currentAdb, boolean official) {
         StringBuilder builder = new StringBuilder();
-        builder.append("This command downloads adb, from the Android SDK Platform-Tools published by Google.\n");
+        if (official) {
+            builder.append("This command downloads adb, from the Android SDK Platform-Tools published by Google.\n");
+        } else {
+            builder.append("WARNING: ").append(TEST_URL_VARIABLE)
+                    .append(" is set, so adb is NOT downloaded from the official server of Google.\n")
+                    .append("Unset this variable, unless you are testing gnirehtet itself.\n");
+        }
         builder.append("  URL:         ").append(url).append('\n');
         builder.append("  Destination: ").append(destination).append('\n');
         builder.append("  Files:       ").append(String.join(", ", getFiles())).append(" (the other ones are not extracted)\n");
@@ -171,10 +205,11 @@ final class AdbInstaller {
         return "y".equals(answer) || "yes".equals(answer);
     }
 
-    static byte[] download(String url, boolean httpsOnly) throws IOException {
+    static byte[] download(String url, boolean httpsOnly, int maxSize, long maxDurationMs) throws IOException {
         if (httpsOnly && !url.startsWith("https://")) {
             throw new IOException("the download failed: " + url + " does not use HTTPS");
         }
+        long start = System.nanoTime();
         try {
             // the redirections to another protocol are never followed
             URLConnection connection = URI.create(url).toURL().openConnection();
@@ -184,17 +219,35 @@ final class AdbInstaller {
             if (status != HttpURLConnection.HTTP_OK) {
                 throw new IOException("HTTP status " + status);
             }
-            try (InputStream input = connection.getInputStream()) {
-                byte[] data = input.readAllBytes();
-                long expected = connection.getContentLengthLong();
-                if (expected != -1 && expected != data.length) {
-                    throw new IOException("the connection has been closed");
-                }
-                return data;
+            long expected = connection.getContentLengthLong();
+            if (expected > maxSize) {
+                throw createTooBigException(maxSize);
             }
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            try (InputStream input = connection.getInputStream()) {
+                byte[] buffer = new byte[BUFFER_SIZE];
+                int r;
+                while ((r = input.read(buffer)) != -1) {
+                    if (r > maxSize - output.size()) {
+                        throw createTooBigException(maxSize);
+                    }
+                    if (System.nanoTime() - start > TimeUnit.MILLISECONDS.toNanos(maxDurationMs)) {
+                        throw new IOException("it is not complete after " + TimeUnit.MILLISECONDS.toSeconds(maxDurationMs) + " seconds");
+                    }
+                    output.write(buffer, 0, r);
+                }
+            }
+            if (expected != -1 && expected != output.size()) {
+                throw new IOException("the connection has been closed");
+            }
+            return output.toByteArray();
         } catch (IOException e) {
             throw new IOException("the download failed: " + e.getMessage(), e);
         }
+    }
+
+    private static IOException createTooBigException(int maxSize) {
+        return new IOException("the file is bigger than " + maxSize + " bytes");
     }
 
     // Extract the necessary files to temp, then move them to the destination.
@@ -202,7 +255,7 @@ final class AdbInstaller {
         // extract everything before changing anything in the destination
         Map<String, byte[]> contents;
         try {
-            contents = readArchive(data);
+            contents = readArchive(data, temp);
         } catch (IOException | IllegalArgumentException e) {
             throw new IOException("invalid download: " + e.getMessage(), e);
         }
@@ -234,29 +287,67 @@ final class AdbInstaller {
         }
     }
 
-    // Return the content of the necessary files. Their checksums are verified while reading them.
-    private Map<String, byte[]> readArchive(byte[] data) throws IOException {
+    // Return the content of the necessary files.
+    //
+    // Like the Rust version, only read the files listed by the directory at the end of the archive: a crafted archive may contain other
+    // ones, which would be found by reading it sequentially.
+    private Map<String, byte[]> readArchive(byte[] data, Path temp) throws IOException {
+        Path file = Files.write(temp.resolve("archive.zip"), data);
         Map<String, byte[]> contents = new LinkedHashMap<>();
-        boolean empty = true;
-        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(data))) {
-            ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                empty = false;
-                for (String name : getFiles()) {
-                    // the paths are the expected ones: they are never read from the archive
-                    if (entry.getName().equals(AdbFinder.PLATFORM_TOOLS + "/" + name)) {
-                        contents.put(name, zip.readAllBytes());
-                    }
+        try (ZipFile zip = new ZipFile(file.toFile())) {
+            List<? extends ZipEntry> entries = Collections.list(zip.entries());
+            for (String name : getFiles()) {
+                // the paths are the expected ones: they are never read from the archive
+                String path = AdbFinder.PLATFORM_TOOLS + "/" + name;
+                List<? extends ZipEntry> found = entries.stream().filter((entry) -> entry.getName().equals(path)).toList();
+                if (found.size() > 1) {
+                    throw new IOException("could not extract " + path + ": the archive contains it several times");
+                }
+                if (!found.isEmpty()) {
+                    contents.put(name, readEntry(zip, found.get(0)));
                 }
             }
-        }
-        if (empty) {
-            throw new IOException("this is not a valid ZIP file");
         }
         return contents;
     }
 
+    private static byte[] readEntry(ZipFile zip, ZipEntry entry) throws IOException {
+        if (entry.getSize() > MAX_SIZE) {
+            throw new IOException("could not extract " + entry.getName() + ": it is too big");
+        }
+        byte[] content;
+        try (InputStream input = zip.getInputStream(entry)) {
+            // the actual size may be different
+            content = input.readNBytes((int) entry.getSize() + 1);
+        }
+        // not verified by ZipFile
+        CRC32 crc = new CRC32();
+        crc.update(content);
+        if (content.length != entry.getSize() || crc.getValue() != entry.getCrc()) {
+            throw new IOException("could not extract " + entry.getName() + ": the archive is corrupted");
+        }
+        return content;
+    }
+
+    // Delete the directories left by the previous executions which were killed (the ones created by the Rust version have a similar name).
+    // Several simultaneous installations are not supported.
+    static void deleteStaleDirectories(Path parent) {
+        List<Path> stale;
+        try (Stream<Path> files = Files.list(parent)) {
+            stale = files.filter((path) -> path.getFileName().toString().matches(Pattern.quote(TEMP_PREFIX) + "[0-9]+"))
+                    .filter((path) -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)).toList();
+        } catch (IOException e) {
+            // the creation of the temporary directory will report the error
+            return;
+        }
+        stale.forEach(AdbInstaller::deleteDirectory);
+    }
+
     private static void deleteDirectory(Path directory) {
+        if (!Files.exists(directory)) {
+            // already deleted on Ctrl+C
+            return;
+        }
         // it only contains files
         try (Stream<Path> files = Files.list(directory)) {
             for (Path file : files.toList()) {
