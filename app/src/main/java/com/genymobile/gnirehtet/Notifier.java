@@ -55,11 +55,6 @@ public class Notifier {
         getNotificationManager().createNotificationChannel(channel);
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
-    private void deleteNotificationChannel() {
-        getNotificationManager().deleteNotificationChannel(CHANNEL_ID);
-    }
-
     public void start() {
         failure = false; // reset failure flag
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -74,15 +69,14 @@ public class Notifier {
         }
     }
 
-    public void stop() {
-        removeForegroundNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            deleteNotificationChannel();
-        }
-    }
-
+    /**
+     * Remove the notification.
+     * <p>
+     * The notification channel must not be deleted: the system posts the notification of a foreground service asynchronously, and if its
+     * channel does not exist anymore at that time (because the service is stopped immediately), it makes the application crash.
+     */
     @SuppressWarnings("deprecation")
-    private void removeForegroundNotification() {
+    public void stop() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             context.stopForeground(Service.STOP_FOREGROUND_REMOVE);
         } else {
