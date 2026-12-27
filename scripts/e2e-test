@@ -91,6 +91,7 @@ failures=0
 skipped=0
 relay_pid=
 server_pid=
+start_pid=
 
 report() { "$PYTHON" "$SCRIPTS/e2e_report.py" "$RESULTS" "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
 pass() { echo "[ OK ] $1"; report check ok "$1"; }
@@ -134,6 +135,7 @@ tun_up() { dev ip addr show tun0 | grep -q 'inet 10\.0\.0\.2'; }
 cleanup() {
     dev "rm -f $DEVICE_FLAG; pkill -x nc; pkill -x sleep; rm -f $DEVICE_FILE $DEVICE_SCRIPT $DEVICE_UDP" > /dev/null
     relay stop > /dev/null 2>&1
+    stop_process "$start_pid"
     stop_process "$relay_pid"
     stop_process "$server_pid"
     "$ADB" reverse --remove localabstract:gnirehtet > /dev/null 2>&1
@@ -227,7 +229,24 @@ if ! kill -0 "$relay_pid" 2> /dev/null; then
     relay_pid=
     exit 2
 fi
-relay start ${start_args[@]+"${start_args[@]}"} > /dev/null 2>&1
+"${RELAY[@]}" start ${start_args[@]+"${start_args[@]}"} > /dev/null 2>&1 &
+start_pid=$!
+for ((i = 0; i < 60; i++)); do
+    kill -0 "$start_pid" 2> /dev/null || break
+    sleep 0.5
+done
+if kill -0 "$start_pid" 2> /dev/null; then
+    fail "'start' did not return after 30 seconds"
+    stop_process "$start_pid"
+    # start the client without this command, to execute the other tests
+    dns=$(relay status 2>&1 | sed -n 's/.*The DNS server \([0-9.]*\) .*/\1/p' | paste -sd, -)
+    relay tunnel > /dev/null 2>&1
+    dev am start -a $PACKAGE.START -n $PACKAGE/.GnirehtetActivity ${dns:+--esa dnsServers "$dns"} \
+        ${start_args[1]:+--esa routes "${start_args[1]}"} > /dev/null
+else
+    pass "'start' returns"
+fi
+start_pid=
 for i in $(seq 1 20); do
     tun_up && break
     sleep 0.5
