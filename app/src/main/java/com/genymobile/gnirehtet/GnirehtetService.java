@@ -152,8 +152,27 @@ public class GnirehtetService extends VpnService {
         super.onDestroy();
     }
 
-    @SuppressWarnings("checkstyle:MagicNumber")
     private boolean setupVpn(VpnConfiguration config) {
+        try {
+            vpnInterface = createBuilder(config).establish();
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            // the system refuses an address, a route or a DNS server
+            Log.e(TAG, "Invalid VPN configuration", e);
+            return false;
+        }
+        if (vpnInterface == null) {
+            Log.w(TAG, "VPN starting failed, please retry");
+            // establish() may return null if the application is not prepared or is revoked
+            return false;
+        }
+
+        running = true;
+        setAsUndernlyingNetwork();
+        return true;
+    }
+
+    @SuppressWarnings("checkstyle:MagicNumber")
+    private Builder createBuilder(VpnConfiguration config) {
         Builder builder = new Builder();
         builder.addAddress(VPN_ADDRESS, 32);
         if (config.isIPv6Enabled()) {
@@ -185,17 +204,7 @@ public class GnirehtetService extends VpnService {
         // so switch to synchronous I/O to avoid polling
         builder.setBlocking(true);
         builder.setMtu(MTU);
-
-        vpnInterface = builder.establish();
-        if (vpnInterface == null) {
-            Log.w(TAG, "VPN starting failed, please retry");
-            // establish() may return null if the application is not prepared or is revoked
-            return false;
-        }
-
-        running = true;
-        setAsUndernlyingNetwork();
-        return true;
+        return builder;
     }
 
     @SuppressWarnings("checkstyle:MagicNumber")

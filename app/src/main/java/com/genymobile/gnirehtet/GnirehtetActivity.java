@@ -7,7 +7,10 @@ import android.content.pm.PackageManager;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.NetworkOnMainThreadException;
 import android.util.Log;
+
+import java.util.Arrays;
 
 /**
  * This (invisible) activity receives the {@link #ACTION_GNIREHTET_START START} and
@@ -44,7 +47,9 @@ public class GnirehtetActivity extends Activity {
         boolean finish = true;
         if (ACTION_GNIREHTET_START.equals(action)) {
             VpnConfiguration config = createConfig(intent);
-            if (mustRequestNotificationsPermission()) {
+            if (config == null) {
+                Log.e(TAG, "Ignoring the START request");
+            } else if (mustRequestNotificationsPermission()) {
                 // the result is handled in onRequestPermissionsResult(), which starts gnirehtet in all cases
                 requestNotificationsPermission(config);
                 finish = false;
@@ -60,6 +65,12 @@ public class GnirehtetActivity extends Activity {
         }
     }
 
+    /**
+     * Create the configuration from the parameters of the intent.
+     *
+     * @param intent the intent
+     * @return the configuration, or {@code null} if a parameter is invalid
+     */
     private static VpnConfiguration createConfig(Intent intent) {
         String[] dnsServers = intent.getStringArrayExtra(EXTRA_DNS_SERVERS);
         if (dnsServers == null) {
@@ -69,7 +80,13 @@ public class GnirehtetActivity extends Activity {
         if (routes == null) {
             routes = new String[0];
         }
-        return new VpnConfiguration(Net.toInetAddresses(dnsServers), Net.toCIDRs(routes));
+        try {
+            return new VpnConfiguration(Net.toInetAddresses(dnsServers), Net.toCIDRs(routes));
+        } catch (IllegalArgumentException | NetworkOnMainThreadException e) {
+            // the system tries to resolve what is not a numeric address, which is forbidden here
+            Log.e(TAG, "Invalid configuration: DNS servers " + Arrays.toString(dnsServers) + ", routes " + Arrays.toString(routes), e);
+            return null;
+        }
     }
 
     private boolean mustRequestNotificationsPermission() {
@@ -105,7 +122,7 @@ public class GnirehtetActivity extends Activity {
             // the activity has been recreated in the meantime
             config = createConfig(getIntent());
         }
-        if (startGnirehtet(config)) {
+        if (config == null || startGnirehtet(config)) {
             finish();
         }
     }

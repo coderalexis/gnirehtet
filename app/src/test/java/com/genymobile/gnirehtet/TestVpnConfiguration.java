@@ -41,7 +41,7 @@ public class TestVpnConfiguration {
         assertCIDR("192.168.1.0", 24, false, "192.168.1.0/24");
         assertCIDR("::", 0, true, "::/0");
         assertCIDR("fd00::", 64, true, "fd00::/64");
-        assertCIDR("2001:db8::1", 127, true, "2001:db8::1/127");
+        assertCIDR("2001:db8::2", 127, true, "2001:db8::2/127");
     }
 
     @Test
@@ -50,9 +50,33 @@ public class TestVpnConfiguration {
         assertCIDR("fd00::1", 128, true, "fd00::1");
     }
 
-    @Test(expected = InvalidCIDRException.class)
-    public void testParseInvalidPrefix() throws Exception {
-        CIDR.parse("fd00::/abc");
+    // VpnService.Builder.addRoute() throws for each one of them
+    @Test
+    public void testParseInvalidCIDR() {
+        String[] invalid = {
+            // prefix length
+            "fd00::/abc", "fd00::/", "fd00::/-1", "fd00::/129", "10.0.0.0/33",
+            // not the address of the network
+            "10.0.0.1/8", "1.2.3.5/31", "1.2.3.4/0", "fd00::1/64", "2001:db8::1/127", "2001:db8:8000::/32",
+            // converted to an IPv4 address
+            "::ffff:10.0.0.1/128", "::ffff:0:0/96",
+            // loopback (an empty address designates it)
+            "127.0.0.0/8", "127.0.0.1", "::1", "", "/0",
+        };
+        for (String cidr : invalid) {
+            try {
+                CIDR.parse(cidr);
+            } catch (InvalidCIDRException e) {
+                Assert.assertEquals(cidr, e.getCIDR());
+                continue;
+            }
+            Assert.fail("This route is invalid: \"" + cidr + "\"");
+        }
+    }
+
+    @Test
+    public void testIPv4MappedAddressIsAnIPv4Address() throws Exception {
+        assertCIDR("10.0.0.1", 32, false, "::ffff:10.0.0.1");
     }
 
     @Test

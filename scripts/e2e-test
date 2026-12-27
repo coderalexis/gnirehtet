@@ -474,6 +474,14 @@ fi
 tun_up
 check "the VPN is closed after 'stop'" [ $? -ne 0 ]
 relay stop > /dev/null 2>&1
+# The relay server never sends invalid parameters, but another program may start the client. The first two ones are
+# refused by the activity, the last one by the service.
+for extra in "routes 10.0.0.1/8" "dnsServers not-an-address" "dnsServers 127.0.0.1"; do
+    dev am start -a $PACKAGE.START -n $PACKAGE/.GnirehtetActivity --esa $extra > /dev/null
+    sleep 2
+    tun_up
+    check "the client does not start with invalid parameters ($extra)" [ $? -ne 0 ]
+done
 sleep 10
 # other applications may crash on a physical device
 crashes=$("$ADB" logcat -d -T "$START_TIME" -s AndroidRuntime:E | grep -c "Process: $PACKAGE")

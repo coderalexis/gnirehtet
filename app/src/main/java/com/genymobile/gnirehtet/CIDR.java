@@ -58,6 +58,7 @@ public class CIDR implements Parcelable {
                 // a single address
                 prefix = address instanceof Inet6Address ? 128 : 32;
             }
+            checkRoute(address, prefix);
             return new CIDR(address, prefix);
         } catch (IllegalArgumentException e) {
             Log.e("Error", e.getMessage(), e);
@@ -65,6 +66,31 @@ public class CIDR implements Parcelable {
         } catch (Throwable e) {
             Log.e("Error", e.getMessage(), e);
             throw e;
+        }
+    }
+
+    /**
+     * Refuse the same routes as {@link android.net.VpnService.Builder#addRoute(InetAddress, int)}.
+     * <p>
+     * An IPv4-mapped IPv6 address is parsed as an IPv4 address, so its prefix length may not exceed 32.
+     *
+     * @param address      the address of the network
+     * @param prefixLength the prefix length
+     * @throws IllegalArgumentException if the route is invalid
+     */
+    @SuppressWarnings("checkstyle:MagicNumber")
+    private static void checkRoute(InetAddress address, int prefixLength) {
+        byte[] raw = address.getAddress();
+        if (prefixLength < 0 || prefixLength > 8 * raw.length) {
+            throw new IllegalArgumentException("Invalid prefix length: " + prefixLength);
+        }
+        if (address.isLoopbackAddress()) {
+            throw new IllegalArgumentException("Loopback address: " + address.getHostAddress());
+        }
+        for (int i = prefixLength; i < 8 * raw.length; ++i) {
+            if ((raw[i / 8] & 0x80 >> i % 8) != 0) {
+                throw new IllegalArgumentException("Not the address of a network: " + address.getHostAddress() + "/" + prefixLength);
+            }
         }
     }
 
