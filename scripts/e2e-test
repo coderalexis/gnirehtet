@@ -215,7 +215,7 @@ START_TIME=$(dev "date '+%m-%d %H:%M:%S.000'")
 
 report info "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" "commit=$(git -C "$SCRIPTS" describe --always --dirty 2> /dev/null)" \
     "device=$(dev getprop ro.product.model)" "android=$(dev getprop ro.build.version.release)" \
-    "abi=$(dev getprop ro.product.cpu.abi)" "emulator=$([ "$(dev getprop ro.kernel.qemu)$(dev getprop ro.boot.qemu)" ] && echo yes || echo no)" \
+    "abi=$(dev getprop ro.product.cpu.abi)" "emulator=$(dev 'getprop ro.kernel.qemu; getprop ro.boot.qemu' | grep -q 1 && echo yes || echo no)" \
     "host=$(uname -s)" "relay=${RELAY[*]}" "family=$FAMILY" "size_mb=$SIZE_MB" \
     "drop_every=${GNIREHTET_TEST_DROP_EVERY:-0}" "max_client_window=${GNIREHTET_MAX_CLIENT_WINDOW:-default}"
 
