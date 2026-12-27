@@ -43,6 +43,11 @@ Windows y Linux (x86-64 y ARM64) y con Java, pero no hubo ejecutores de macOS, n
 Silicon ni de Intel. Quedan sin comprobar los binarios de macOS de este workflow, la firma y
 la creación del borrador.
 
+Ese mismo día, con la rama `ux`, hubo una vez un ejecutor de Apple Silicon: pasaron todas las
+pruebas ejecutadas menos una, que dependía de las demás (se ha corregido, pero no ha vuelto a
+haber un ejecutor para comprobarlo). No llegó a compilar el binario de la versión ni a ejecutar
+`tests/packets.rs`.
+
 ## 1. Preparar la clave de firma (solo la primera vez)
 
 Lo hace el dueño del repositorio, sin compartir la clave ni las contraseñas con nadie.
