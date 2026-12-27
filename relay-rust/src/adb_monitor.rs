@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use crate::get_adb_path;
 use log::*;
 use relaylib::byte_buffer::ByteBuffer;
 use std::io::{self, Write};
@@ -224,7 +225,10 @@ impl AdbMonitor {
 
     fn start_adb_daemon() -> bool {
         info!(target: TAG, "Restarting adb daemon");
-        match process::Command::new("adb").args(["start-server"]).status() {
+        match process::Command::new(get_adb_path())
+            .args(["start-server"])
+            .status()
+        {
             Ok(exit_status) => {
                 if exit_status.success() {
                     true

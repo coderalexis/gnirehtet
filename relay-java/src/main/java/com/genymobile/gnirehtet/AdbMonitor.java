@@ -214,7 +214,7 @@ public class AdbMonitor {
     private static boolean startAdbDaemon() {
         Log.i(TAG, "Restarting adb deamon");
         try {
-            Process process = new ProcessBuilder("adb", "start-server")
+            Process process = new ProcessBuilder(Main.getAdbPath(), "start-server")
                     .redirectOutput(ProcessBuilder.Redirect.INHERIT)
                     .redirectError(ProcessBuilder.Redirect.INHERIT).start();
             int exitCode = process.waitFor();
