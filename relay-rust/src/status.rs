@@ -17,7 +17,7 @@
 //! Helpers for the `status` command.
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -46,8 +46,11 @@ fn is_dns_response(datagram: &[u8]) -> bool {
 }
 
 /// Send a DNS query to the server, and return whether it answered.
-pub fn dns_server_answers(server: Ipv4Addr) -> io::Result<bool> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+pub fn dns_server_answers(server: IpAddr) -> io::Result<bool> {
+    let socket = match server {
+        IpAddr::V4(_) => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?,
+        IpAddr::V6(_) => UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))?,
+    };
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.send_to(&build_dns_query(), (server, DNS_PORT))?;
     let mut buf = [0u8; 512];

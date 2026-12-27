@@ -32,6 +32,7 @@ public class CommandLineArguments {
     private static final String ERROR_DUPLICATE_DNS = "Duplicate option: -d";
     private static final String ERROR_DUPLICATE_ROUTES = "Duplicate option: -r";
     private static final String ERROR_DUPLICATE_PORT = "Duplicate option: -p";
+    private static final String ERROR_IPV6 = "IPv6 requires the Rust relay, the Java relay only supports IPv4: ";
 
     private int port;
     private String serial;
@@ -49,6 +50,7 @@ public class CommandLineArguments {
                 if (i == args.length - 1) {
                     throw new IllegalArgumentException("Missing parameter for -d");
                 }
+                checkIPv4("-d " + args[i + 1], args[i + 1]);
                 arguments.dnsServers = args[i + 1];
                 ++i; // consume the -d parameter
             } else if ((acceptedParameters & PARAM_ROUTES) != 0 && "-r".equals(arg)) {
@@ -58,6 +60,7 @@ public class CommandLineArguments {
                 if (i == args.length - 1) {
                     throw new IllegalArgumentException("Missing parameter for -r");
                 }
+                checkIPv4("-r " + args[i + 1], args[i + 1]);
                 arguments.routes = args[i + 1];
                 ++i; // consume the -r parameter
             } else if ((acceptedParameters & PARAM_PORT) != 0 && "-p".equals(arg)) {
@@ -76,6 +79,9 @@ public class CommandLineArguments {
                     throw new IllegalArgumentException("Invalid port: " + arguments.port);
                 }
                 ++i;
+            } else if ((acceptedParameters & PARAM_ROUTES) != 0 && ("-6".equals(arg) || "--ipv6".equals(arg))) {
+                // this option only exists in the Rust relay, do not silently ignore it
+                throw new IllegalArgumentException(ERROR_IPV6 + arg);
             } else if ((acceptedParameters & PARAM_SERIAL) != 0 && arguments.serial == null) {
                 arguments.serial = arg;
             } else {
@@ -86,6 +92,13 @@ public class CommandLineArguments {
             arguments.port = DEFAULT_PORT;
         }
         return arguments;
+    }
+
+    // Reject the options containing an IPv6 address: the application would send IPv6 packets, which are not supported.
+    private static void checkIPv4(String option, String addresses) {
+        if (addresses.indexOf(':') != -1) {
+            throw new IllegalArgumentException(ERROR_IPV6 + option);
+        }
     }
 
     public String getSerial() {

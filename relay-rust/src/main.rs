@@ -23,6 +23,7 @@ extern crate relaylib;
 mod adb_monitor;
 mod cli_args;
 mod execution_error;
+mod ipv6;
 mod logger;
 mod status;
 mod system_dns;
@@ -31,7 +32,7 @@ use crate::adb_monitor::AdbMonitor;
 use crate::cli_args::CommandLineArguments;
 use crate::execution_error::{Cmd, CommandExecutionError, ProcessIoError, ProcessStatusError};
 use std::env;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::process::{self, exit};
 use std::thread;
 use std::time::Duration;
@@ -160,6 +161,7 @@ impl Command for RunCommand {
             | cli_args::PARAM_DNS_SERVERS
             | cli_args::PARAM_ROUTES
             | cli_args::PARAM_PORT
+            | cli_args::PARAM_IPV6
     }
 
     fn description(&self) -> &'static str {
@@ -172,12 +174,7 @@ impl Command for RunCommand {
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
-        cmd_run(
-            args.serial(),
-            args.dns_servers(),
-            args.routes(),
-            args.port(),
-        )
+        cmd_run(args.serial(), &args.into())
     }
 }
 
@@ -187,7 +184,10 @@ impl Command for AutorunCommand {
     }
 
     fn accepted_parameters(&self) -> u8 {
-        cli_args::PARAM_DNS_SERVERS | cli_args::PARAM_ROUTES | cli_args::PARAM_PORT
+        cli_args::PARAM_DNS_SERVERS
+            | cli_args::PARAM_ROUTES
+            | cli_args::PARAM_PORT
+            | cli_args::PARAM_IPV6
     }
 
     fn description(&self) -> &'static str {
@@ -197,7 +197,7 @@ impl Command for AutorunCommand {
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
-        cmd_autorun(args.dns_servers(), args.routes(), args.port())
+        cmd_autorun(&args.into())
     }
 }
 
@@ -211,6 +211,7 @@ impl Command for StartCommand {
             | cli_args::PARAM_DNS_SERVERS
             | cli_args::PARAM_ROUTES
             | cli_args::PARAM_PORT
+            | cli_args::PARAM_IPV6
     }
 
     fn description(&self) -> &'static str {
@@ -221,21 +222,22 @@ impl Command for StartCommand {
          DNS server(s). Otherwise, use the DNS servers of this computer\n\
          (or 8.8.8.8, Google public DNS, if they cannot be detected).\n\
          If -r is given, then only reverse tether the specified routes.\n\
-         Otherwise, use 0.0.0.0/0 (redirect the whole traffic).\n\
+         Otherwise, use 0.0.0.0/0 (redirect the whole IPv4 traffic).\n\
+         If -6 (or --ipv6) is given, then also redirect the whole IPv6\n\
+         traffic (::/0). This computer must have IPv6 connectivity:\n\
+         otherwise, an error is reported, and only IPv4 is redirected.\n\
+         An IPv6 route given by -r also enables IPv6, but only for this\n\
+         route.\n\
          If -p is given, then make the relay server listen on the specified\n\
          port. Otherwise, use port 31416.\n\
          If the client is already started, then do nothing, and ignore\n\
          the other parameters.\n\
-         10.0.2.2 is mapped to the host 'localhost'."
+         10.0.2.2 (and fd00::1 if IPv6 is enabled) is mapped to the host\n\
+         'localhost'."
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
-        cmd_start(
-            args.serial(),
-            args.dns_servers(),
-            args.routes(),
-            args.port(),
-        )
+        cmd_start(args.serial(), &args.into())
     }
 }
 
@@ -245,7 +247,10 @@ impl Command for AutostartCommand {
     }
 
     fn accepted_parameters(&self) -> u8 {
-        cli_args::PARAM_DNS_SERVERS | cli_args::PARAM_ROUTES | cli_args::PARAM_PORT
+        cli_args::PARAM_DNS_SERVERS
+            | cli_args::PARAM_ROUTES
+            | cli_args::PARAM_PORT
+            | cli_args::PARAM_IPV6
     }
 
     fn description(&self) -> &'static str {
@@ -256,7 +261,7 @@ impl Command for AutostartCommand {
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
-        cmd_autostart(args.dns_servers(), args.routes(), args.port())
+        cmd_autostart(&args.into())
     }
 }
 
@@ -290,6 +295,7 @@ impl Command for RestartCommand {
             | cli_args::PARAM_DNS_SERVERS
             | cli_args::PARAM_ROUTES
             | cli_args::PARAM_PORT
+            | cli_args::PARAM_IPV6
     }
 
     fn description(&self) -> &'static str {
@@ -298,12 +304,7 @@ impl Command for RestartCommand {
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
         cmd_stop(args.serial())?;
-        cmd_start(
-            args.serial(),
-            args.dns_servers(),
-            args.routes(),
-            args.port(),
-        )?;
+        cmd_start(args.serial(), &args.into())?;
         Ok(())
     }
 }
@@ -368,6 +369,26 @@ impl Command for StatusCommand {
     }
 }
 
+/// Parameters of the commands which start a client.
+#[derive(Clone)]
+struct StartOptions {
+    dns_servers: Option<String>,
+    routes: Option<String>,
+    ipv6: bool,
+    port: u16,
+}
+
+impl From<&CommandLineArguments> for StartOptions {
+    fn from(args: &CommandLineArguments) -> Self {
+        Self {
+            dns_servers: args.dns_servers().map(String::from),
+            routes: args.routes().map(String::from),
+            ipv6: args.ipv6(),
+            port: args.port(),
+        }
+    }
+}
+
 fn cmd_install(serial: Option<&str>) -> Result<(), CommandExecutionError> {
     info!(target: TAG, "Installing gnirehtet client...");
     exec_adb(serial, vec!["install".into(), "-r".into(), get_apk_path()])
@@ -384,15 +405,10 @@ fn cmd_reinstall(serial: Option<&str>) -> Result<(), CommandExecutionError> {
     Ok(())
 }
 
-fn cmd_run(
-    serial: Option<&str>,
-    dns_servers: Option<&str>,
-    routes: Option<&str>,
-    port: u16,
-) -> Result<(), CommandExecutionError> {
+fn cmd_run(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandExecutionError> {
     // start in parallel so that the relay server is ready when the client connects
-    async_start(serial, dns_servers, routes, port);
-    async_keep_tunnel(serial, port);
+    async_start(serial, options);
+    async_keep_tunnel(serial, options.port);
 
     let ctrlc_serial = serial.map(String::from);
     ctrlc::set_handler(move || {
@@ -407,35 +423,23 @@ fn cmd_run(
     })
     .expect("Error setting Ctrl-C handler");
 
-    cmd_relay(port)
+    cmd_relay(options.port)
 }
 
-fn cmd_autorun(
-    dns_servers: Option<&str>,
-    routes: Option<&str>,
-    port: u16,
-) -> Result<(), CommandExecutionError> {
+fn cmd_autorun(options: &StartOptions) -> Result<(), CommandExecutionError> {
     {
-        let autostart_dns_servers = dns_servers.map(String::from);
-        let autostart_routes = routes.map(String::from);
+        let options = options.clone();
         thread::spawn(move || {
-            let dns_servers = autostart_dns_servers.as_ref().map(String::as_ref);
-            let routes = autostart_routes.as_ref().map(String::as_ref);
-            if let Err(err) = cmd_autostart(dns_servers, routes, port) {
+            if let Err(err) = cmd_autostart(&options) {
                 error!(target: TAG, "Cannot auto start clients: {}", err);
             }
         });
     }
 
-    cmd_relay(port)
+    cmd_relay(options.port)
 }
 
-fn cmd_start(
-    serial: Option<&str>,
-    dns_servers: Option<&str>,
-    routes: Option<&str>,
-    port: u16,
-) -> Result<(), CommandExecutionError> {
+fn cmd_start(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandExecutionError> {
     if must_install_client(serial)? {
         cmd_install(serial)?;
         // wait a bit after the app is installed so that intent actions are correctly
@@ -444,16 +448,10 @@ fn cmd_start(
     }
 
     info!(target: TAG, "Starting client...");
-    cmd_tunnel(serial, port)?;
+    cmd_tunnel(serial, options.port)?;
 
-    let detected_dns_servers;
-    let dns_servers = match dns_servers {
-        Some(dns_servers) => Some(dns_servers),
-        None => {
-            detected_dns_servers = detect_dns_servers();
-            detected_dns_servers.as_deref()
-        }
-    };
+    let routes = select_routes(options);
+    let dns_servers = select_dns_servers(options, routes.as_deref());
 
     let mut adb_args = vec![
         "shell",
@@ -464,26 +462,57 @@ fn cmd_start(
         "-n",
         "com.genymobile.gnirehtet/.GnirehtetActivity",
     ];
-    if let Some(dns_servers) = dns_servers {
+    if let Some(ref dns_servers) = dns_servers {
         adb_args.append(&mut vec!["--esa", "dnsServers", dns_servers]);
     }
-    if let Some(routes) = routes {
+    if let Some(ref routes) = routes {
         adb_args.append(&mut vec!["--esa", "routes", routes]);
     }
     exec_adb(serial, adb_args)
 }
 
-fn cmd_autostart(
-    dns_servers: Option<&str>,
-    routes: Option<&str>,
-    port: u16,
-) -> Result<(), CommandExecutionError> {
-    let start_dns_servers = dns_servers.map(String::from);
-    let start_routes = routes.map(String::from);
+/// Return the routes to send to the client, or `None` to use its default route (IPv4 only).
+fn select_routes(options: &StartOptions) -> Option<String> {
+    if options.ipv6 {
+        match ipv6::add_default_route(options.routes.as_deref(), ipv6::check_connectivity) {
+            Ok(routes) => return Some(routes),
+            Err(err) => error!(
+                target: TAG,
+                "This computer has no IPv6 connectivity ({}): ignoring -6, the IPv6 traffic (::/0) of \
+                 the device is not redirected",
+                err
+            ),
+        }
+    }
+    options.routes.clone()
+}
+
+/// Return the DNS servers to send to the client, or `None` to use its default one.
+fn select_dns_servers(options: &StartOptions, routes: Option<&str>) -> Option<String> {
+    let dns_servers = match options.dns_servers {
+        Some(ref dns_servers) => dns_servers,
+        None => return detect_dns_servers(routes),
+    };
+    let (usable, unreachable) = ipv6::split_dns_servers(dns_servers, routes);
+    if unreachable.is_empty() {
+        return Some(dns_servers.clone());
+    }
+    warn!(
+        target: TAG,
+        "Ignoring DNS servers {}: there is no IPv6 route to them (see -6 and -r)",
+        unreachable.join(",")
+    );
+    if usable.is_empty() {
+        detect_dns_servers(routes)
+    } else {
+        Some(usable.join(","))
+    }
+}
+
+fn cmd_autostart(options: &StartOptions) -> Result<(), CommandExecutionError> {
+    let options = options.clone();
     let mut adb_monitor = AdbMonitor::new(Box::new(move |serial: &str| {
-        let dns_servers = start_dns_servers.as_ref().map(String::as_ref);
-        let routes = start_routes.as_ref().map(String::as_ref);
-        async_start(Some(serial), dns_servers, routes, port)
+        async_start(Some(serial), &options)
     }));
     adb_monitor.monitor();
     Ok(())
@@ -517,8 +546,11 @@ fn cmd_tunnel(serial: Option<&str>, port: u16) -> Result<(), CommandExecutionErr
 }
 
 /// Detect the DNS servers of this computer, in the format expected by the client.
-fn detect_dns_servers() -> Option<String> {
-    let servers = system_dns::servers();
+///
+/// The IPv6 ones are only used if the client has a route to them. Otherwise, this is not a problem:
+/// the IPv4 servers resolve IPv6 addresses too.
+fn detect_dns_servers(routes: Option<&str>) -> Option<String> {
+    let servers = system_dns::servers(|address| ipv6::is_routed(routes, address));
     if servers.is_empty() {
         info!(
             target: TAG,
@@ -534,10 +566,10 @@ fn detect_dns_servers() -> Option<String> {
     Some(servers)
 }
 
-fn join_addresses(addresses: &[Ipv4Addr]) -> String {
+fn join_addresses(addresses: &[IpAddr]) -> String {
     addresses
         .iter()
-        .map(Ipv4Addr::to_string)
+        .map(IpAddr::to_string)
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -655,30 +687,33 @@ fn cmd_status(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
 
     if device_connected {
         // VPN
-        let vpn_active = adb_output(serial, vec!["shell", "ip", "addr", "show", "tun0"])
-            .map(|output| output.contains("10.0.0.2"))
-            .unwrap_or(false);
+        let tun =
+            adb_output(serial, vec!["shell", "ip", "addr", "show", "tun0"]).unwrap_or_default();
+        let vpn_active = tun.contains("10.0.0.2");
         print_status(
             vpn_active,
-            if vpn_active {
-                "The VPN is active on the device"
-            } else {
+            if !vpn_active {
                 "The VPN is not active on the device"
+            } else if tun.contains("fd00::2") {
+                "The VPN is active on the device (IPv4 and IPv6)"
+            } else {
+                "The VPN is active on the device"
             },
             "run 'gnirehtet start' and accept the connection request on the device",
         );
     }
 
     // DNS servers
-    let servers: Vec<Ipv4Addr> = match dns_servers {
+    let servers: Vec<IpAddr> = match dns_servers {
         Some(dns_servers) => dns_servers
             .split(',')
             .filter_map(|server| server.trim().parse().ok())
             .collect(),
         None => {
-            let detected = system_dns::servers();
+            // the IPv6 servers are usable by the device only if they are reachable from this computer
+            let detected = system_dns::servers(|_| ipv6::check_connectivity().is_ok());
             if detected.is_empty() {
-                vec![Ipv4Addr::new(8, 8, 8, 8)]
+                vec![Ipv4Addr::new(8, 8, 8, 8).into()]
             } else {
                 detected
             }
@@ -699,6 +734,15 @@ fn cmd_status(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
             "it may be blocked on this network: pass reachable DNS servers with -d",
         );
     }
+
+    // IPv6 is optional, so its absence is not a failure
+    match ipv6::check_connectivity() {
+        Ok(()) => println!("[INFO] This computer has IPv6 connectivity (see -6)"),
+        Err(err) => println!(
+            "[INFO] This computer has no IPv6 connectivity, so -6 cannot be used ({})",
+            err
+        ),
+    }
 }
 
 fn cmd_relay(port: u16) -> Result<(), CommandExecutionError> {
@@ -707,15 +751,11 @@ fn cmd_relay(port: u16) -> Result<(), CommandExecutionError> {
     Ok(())
 }
 
-fn async_start(serial: Option<&str>, dns_servers: Option<&str>, routes: Option<&str>, port: u16) {
+fn async_start(serial: Option<&str>, options: &StartOptions) {
     let start_serial = serial.map(String::from);
-    let start_dns_servers = dns_servers.map(String::from);
-    let start_routes = routes.map(String::from);
+    let options = options.clone();
     thread::spawn(move || {
-        let serial = start_serial.as_ref().map(String::as_ref);
-        let dns_servers = start_dns_servers.as_ref().map(String::as_ref);
-        let routes = start_routes.as_ref().map(String::as_ref);
-        if let Err(err) = cmd_start(serial, dns_servers, routes, port) {
+        if let Err(err) = cmd_start(start_serial.as_deref(), &options) {
             error!(target: TAG, "Cannot start client: {}", err);
         }
     });
@@ -825,6 +865,9 @@ fn append_command_usage(msg: &mut String, command: &dyn Command) {
     }
     if (accepted_parameters & cli_args::PARAM_ROUTES) != 0 {
         msg.push_str(" [-r ROUTE[,ROUTE2,...]]");
+    }
+    if (accepted_parameters & cli_args::PARAM_IPV6) != 0 {
+        msg.push_str(" [-6|--ipv6]");
     }
     msg.push('\n');
     for desc_line in command.description().split('\n') {

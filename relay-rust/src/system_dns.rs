@@ -20,32 +20,61 @@
 //! ones which are the most likely to be reachable (a public DNS server may be blocked on some
 //! networks).
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv6Addr};
 
 const MAX_SERVERS: usize = 3;
 
-/// Return the IPv4 DNS servers of this computer usable by the device (possibly none).
-pub fn servers() -> Vec<Ipv4Addr> {
-    let mut servers = Vec::new();
-    for server in read_servers() {
-        if is_usable(server) && !servers.contains(&server) {
-            servers.push(server);
-            if servers.len() == MAX_SERVERS {
+/// Return the DNS servers of this computer usable by the device (possibly none).
+///
+/// `is_reachable` indicates whether the device may access an IPv6 server. There is no such
+/// restriction for the IPv4 servers, which are always preferred.
+pub fn servers<F: Fn(Ipv6Addr) -> bool>(is_reachable: F) -> Vec<IpAddr> {
+    select_servers(&read_servers(), is_reachable)
+}
+
+fn select_servers<F: Fn(Ipv6Addr) -> bool>(servers: &[IpAddr], is_reachable: F) -> Vec<IpAddr> {
+    let ipv4_servers = servers.iter().filter(|server| server.is_ipv4());
+    let ipv6_servers = servers.iter().filter(|server| match server {
+        IpAddr::V4(_) => false,
+        IpAddr::V6(server) => is_reachable(*server),
+    });
+    let mut selected = Vec::new();
+    for &server in ipv4_servers.chain(ipv6_servers) {
+        if is_usable(server) && !selected.contains(&server) {
+            selected.push(server);
+            if selected.len() == MAX_SERVERS {
                 break;
             }
         }
     }
-    servers
+    selected
 }
 
-/// A loopback address would designate the device itself, not this computer.
-fn is_usable(server: Ipv4Addr) -> bool {
-    !server.is_loopback() && !server.is_unspecified() && !server.is_broadcast()
+/// A loopback address would designate the device itself, not this computer. In the same way, the
+/// link-local addresses have no meaning for the device.
+fn is_usable(server: IpAddr) -> bool {
+    match server {
+        IpAddr::V4(server) => {
+            !server.is_loopback() && !server.is_unspecified() && !server.is_broadcast()
+        }
+        IpAddr::V6(server) => {
+            !server.is_loopback()
+                && !server.is_unspecified()
+                && !server.is_unicast_link_local()
+                && !is_site_local(server)
+        }
+    }
 }
 
-/// Parse the IPv4 addresses of the `nameserver` lines of a `resolv.conf` file.
+/// Windows defines 3 servers having such an address (fec0::/10) if there is no other IPv6 server, but
+/// they generally do not exist.
+fn is_site_local(server: Ipv6Addr) -> bool {
+    server.segments()[0] & 0xffc0 == 0xfec0
+}
+
+/// Parse the addresses of the `nameserver` lines of a `resolv.conf` file.
 #[cfg_attr(windows, allow(dead_code))]
-fn parse_resolv_conf(content: &str) -> Vec<Ipv4Addr> {
+fn parse_resolv_conf(content: &str) -> Vec<IpAddr> {
     content
         .lines()
         .filter_map(|line| {
@@ -65,7 +94,7 @@ fn parse_resolv_conf(content: &str) -> Vec<Ipv4Addr> {
 /// "DNS-Server"...). A server is either on the same line, after the colon, or alone on one of the
 /// following lines.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn parse_ipconfig(content: &str) -> Vec<Ipv4Addr> {
+fn parse_ipconfig(content: &str) -> Vec<IpAddr> {
     let mut servers = Vec::new();
     let mut in_dns_list = false;
     for line in content.lines() {
@@ -82,7 +111,7 @@ fn parse_ipconfig(content: &str) -> Vec<Ipv4Addr> {
             let value = line.trim();
             if let Ok(server) = value.parse() {
                 servers.push(server);
-            } else if !is_ipv6(value) {
+            } else if !is_ipv6_with_zone(value) {
                 // not a server anymore
                 in_dns_list = false;
             }
@@ -91,16 +120,18 @@ fn parse_ipconfig(content: &str) -> Vec<Ipv4Addr> {
     servers
 }
 
-/// Indicate whether the value is an IPv6 address (possibly with a zone, like `fe80::1%12`).
+/// Indicate whether the value is an IPv6 address with a zone, like `fe80::1%12` (it is not usable by
+/// the device).
 #[cfg_attr(not(windows), allow(dead_code))]
-fn is_ipv6(value: &str) -> bool {
-    let address = value.split('%').next().unwrap_or(value);
-    address.parse::<std::net::Ipv6Addr>().is_ok()
+fn is_ipv6_with_zone(value: &str) -> bool {
+    value
+        .split_once('%')
+        .is_some_and(|(address, _)| address.parse::<Ipv6Addr>().is_ok())
 }
 
-/// Parse a list of IPv4 addresses, one per line (ignore anything else).
+/// Parse a list of addresses, one per line (ignore anything else).
 #[cfg_attr(not(windows), allow(dead_code))]
-fn parse_address_lines(content: &str) -> Vec<Ipv4Addr> {
+fn parse_address_lines(content: &str) -> Vec<IpAddr> {
     content
         .lines()
         .filter_map(|line| line.trim().parse().ok())
@@ -108,7 +139,7 @@ fn parse_address_lines(content: &str) -> Vec<Ipv4Addr> {
 }
 
 #[cfg(not(windows))]
-fn read_servers() -> Vec<Ipv4Addr> {
+fn read_servers() -> Vec<IpAddr> {
     use std::fs;
 
     // On systems using systemd-resolved, /etc/resolv.conf only contains a local stub resolver
@@ -124,7 +155,7 @@ fn read_servers() -> Vec<Ipv4Addr> {
 }
 
 #[cfg(windows)]
-fn read_servers() -> Vec<Ipv4Addr> {
+fn read_servers() -> Vec<IpAddr> {
     use std::process::{Command, Stdio};
 
     // ipconfig is fast, but its output is localized, so it is parsed with a heuristic
@@ -133,11 +164,13 @@ fn read_servers() -> Vec<Ipv4Addr> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
-    if let Ok(output) = output {
-        let servers = parse_ipconfig(&String::from_utf8_lossy(&output.stdout));
-        if servers.iter().any(|&server| is_usable(server)) {
-            return servers;
-        }
+    let mut servers = match output {
+        Ok(output) => parse_ipconfig(&String::from_utf8_lossy(&output.stdout)),
+        Err(_) => Vec::new(),
+    };
+    let is_usable_ipv4 = |&server: &IpAddr| server.is_ipv4() && is_usable(server);
+    if servers.iter().any(is_usable_ipv4) {
+        return servers;
     }
 
     // Otherwise, query PowerShell (reliable, but it takes several seconds).
@@ -152,15 +185,24 @@ fn read_servers() -> Vec<Ipv4Addr> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
-    match output {
-        Ok(output) => parse_address_lines(&String::from_utf8_lossy(&output.stdout)),
-        Err(_) => Vec::new(),
+    if let Ok(output) = output {
+        servers.extend(parse_address_lines(&String::from_utf8_lossy(
+            &output.stdout,
+        )));
     }
+    servers
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn addresses(addresses: &[&str]) -> Vec<IpAddr> {
+        addresses
+            .iter()
+            .map(|address| address.parse().unwrap())
+            .collect()
+    }
 
     #[test]
     fn parse_resolv_conf_file() {
@@ -169,11 +211,12 @@ mod tests {
                        nameserver 192.168.1.1\n\
                        nameserver\t10.0.0.53  # with a comment\n\
                        nameserver fe80::1%eth0\n\
+                       nameserver 2001:db8::53\n\
                        nameserver not-an-address\n\
                        #nameserver 1.2.3.4\n\
                        options edns0\n";
         assert_eq!(
-            vec![Ipv4Addr::new(192, 168, 1, 1), Ipv4Addr::new(10, 0, 0, 53)],
+            addresses(&["192.168.1.1", "10.0.0.53", "2001:db8::53"]),
             parse_resolv_conf(content)
         );
     }
@@ -182,7 +225,7 @@ mod tests {
     fn parse_lines() {
         let content = "192.168.1.1\r\n  8.8.4.4  \r\n\r\nfe80::1\r\ngarbage\r\n";
         assert_eq!(
-            vec![Ipv4Addr::new(192, 168, 1, 1), Ipv4Addr::new(8, 8, 4, 4)],
+            addresses(&["192.168.1.1", "8.8.4.4", "fe80::1"]),
             parse_address_lines(content)
         );
     }
@@ -197,6 +240,7 @@ mod tests {
                        \r\n   Servidores DNS. . . . . . . . . . . . . . : fe80::1%12\r\n\
                        \r\n                                       192.168.0.1\r\n\
                        \r\n                                       fec0:0:0:ffff::1%1\r\n\
+                       \r\n                                       2001:db8::53\r\n\
                        \r\n                                       192.168.0.2\r\n\
                        \r\n   NetBIOS sobre TCP/IP. . . . . . . . . . . : habilitado\r\n\
                        \r\nWireless LAN adapter Wi-Fi:\r\n\
@@ -206,21 +250,59 @@ mod tests {
                        \r\n   Primary WINS Server . . . . . . . : 10.9.9.9\r\n";
         let content = content.replace("\r\n\r\n", "\r\n");
         assert_eq!(
-            vec![
-                Ipv4Addr::new(192, 168, 0, 1),
-                Ipv4Addr::new(192, 168, 0, 2),
-                Ipv4Addr::new(10, 1, 2, 1)
-            ],
+            addresses(&["192.168.0.1", "2001:db8::53", "192.168.0.2", "10.1.2.1"]),
             parse_ipconfig(&content)
         );
         assert!(parse_ipconfig("").is_empty());
     }
 
     #[test]
-    fn loopback_is_not_usable() {
-        assert!(!is_usable(Ipv4Addr::new(127, 0, 0, 53)));
-        assert!(!is_usable(Ipv4Addr::new(0, 0, 0, 0)));
-        assert!(is_usable(Ipv4Addr::new(192, 168, 1, 1)));
-        assert!(is_usable(Ipv4Addr::new(8, 8, 8, 8)));
+    fn local_addresses_are_not_usable() {
+        for address in addresses(&[
+            "127.0.0.53",
+            "0.0.0.0",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fe80::1",
+            "fec0:0:0:ffff::1",
+        ]) {
+            assert!(!is_usable(address), "{}", address);
+        }
+        for address in addresses(&["192.168.1.1", "8.8.8.8", "2001:db8::53", "fd00::53"]) {
+            assert!(is_usable(address), "{}", address);
+        }
+    }
+
+    #[test]
+    fn select_ipv4_servers_only() {
+        let servers = addresses(&[
+            "2001:db8::53",
+            "127.0.0.53",
+            "192.168.1.1",
+            "192.168.1.1",
+            "8.8.8.8",
+            "8.8.4.4",
+            "1.1.1.1",
+        ]);
+        assert_eq!(
+            addresses(&["192.168.1.1", "8.8.8.8", "8.8.4.4"]),
+            select_servers(&servers, |_| false)
+        );
+        assert!(select_servers(&addresses(&["2001:db8::53"]), |_| false).is_empty());
+    }
+
+    #[test]
+    fn select_reachable_ipv6_servers() {
+        let servers = addresses(&["fe80::1", "2001:db8::53", "fd00::53", "192.168.1.1"]);
+        // the IPv4 server is preferred, whatever the order is
+        assert_eq!(
+            addresses(&["192.168.1.1", "2001:db8::53", "fd00::53"]),
+            select_servers(&servers, |_| true)
+        );
+        assert_eq!(
+            addresses(&["192.168.1.1", "fd00::53"]),
+            select_servers(&servers, |address| address.segments()[0] == 0xfd00)
+        );
     }
 }

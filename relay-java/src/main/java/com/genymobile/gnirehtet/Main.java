@@ -127,10 +127,11 @@ public final class Main {
                         + "If -r is given, then only reverse tether the specified routes.\n"
                         + "If -p is given, then make the relay server listen on the specified\n"
                         + "port. Otherwise, use port 31416.\n"
-                        + "Otherwise, use 0.0.0.0/0 (redirect the whole traffic).\n"
+                        + "Otherwise, use 0.0.0.0/0 (redirect the whole IPv4 traffic).\n"
                         + "If the client is already started, then do nothing, and ignore\n"
                         + "the other parameters.\n"
-                        + "10.0.2.2 is mapped to the host 'localhost'.";
+                        + "10.0.2.2 is mapped to the host 'localhost'.\n"
+                        + "Only IPv4 is supported: IPv6 requires the Rust relay.";
             }
 
             @Override

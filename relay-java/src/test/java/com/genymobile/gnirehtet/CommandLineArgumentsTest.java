@@ -116,4 +116,32 @@ public class CommandLineArgumentsTest {
     public void testInvalidPortTooLargeParameter() {
         CommandLineArguments.parse(ACCEPT_ALL, "-p", "65536");
     }
+
+    private static void assertIPv6Rejected(String... args) {
+        try {
+            CommandLineArguments.parse(ACCEPT_ALL, args);
+            Assert.fail("IPv6 is not supported, so it must be rejected");
+        } catch (IllegalArgumentException e) {
+            Assert.assertTrue(e.getMessage(), e.getMessage().contains("IPv6 requires the Rust relay"));
+        }
+    }
+
+    @Test
+    public void testIPv6IsRejected() {
+        assertIPv6Rejected("-6");
+        assertIPv6Rejected("--ipv6");
+        assertIPv6Rejected("myserial", "-6");
+        assertIPv6Rejected("-6", "myserial");
+        assertIPv6Rejected("-r", "::/0");
+        assertIPv6Rejected("-r", "0.0.0.0/0,fd00::/64");
+        assertIPv6Rejected("-d", "2001:db8::53");
+        assertIPv6Rejected("-d", "8.8.8.8,2001:db8::53");
+    }
+
+    @Test
+    public void testIPv4IsNotRejected() {
+        CommandLineArguments args = CommandLineArguments.parse(ACCEPT_ALL, "-r", "10.0.0.0/8,1.2.3.4", "-d", "8.8.8.8,1.1.1.1");
+        Assert.assertEquals("10.0.0.0/8,1.2.3.4", args.getRoutes());
+        Assert.assertEquals("8.8.8.8,1.1.1.1", args.getDnsServers());
+    }
 }

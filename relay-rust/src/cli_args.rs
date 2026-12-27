@@ -14,22 +14,27 @@
  * limitations under the License.
  */
 
+use crate::ipv6;
+
 pub const PARAM_NONE: u8 = 0;
 pub const PARAM_SERIAL: u8 = 1;
 pub const PARAM_DNS_SERVERS: u8 = 1 << 1;
 pub const PARAM_ROUTES: u8 = 1 << 2;
 pub const PARAM_PORT: u8 = 1 << 3;
+pub const PARAM_IPV6: u8 = 1 << 4;
 
 pub const DEFAULT_PORT: u16 = 31416;
 const ERROR_DUPLICATE_DNS: &str = "Duplicate option: -d";
 const ERROR_DUPLICATE_ROUTES: &str = "Duplicate option: -r";
 const ERROR_DUPLICATE_PORT: &str = "Duplicate option: -p";
+const ERROR_DUPLICATE_IPV6: &str = "Duplicate option: -6";
 
 pub struct CommandLineArguments {
     serial: Option<String>,
     dns_servers: Option<String>,
     routes: Option<String>,
     port: u16,
+    ipv6: bool,
 }
 
 impl CommandLineArguments {
@@ -39,6 +44,7 @@ impl CommandLineArguments {
         let mut dns_servers = None;
         let mut routes = None;
         let mut port = 0;
+        let mut ipv6 = false;
 
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
@@ -61,7 +67,9 @@ impl CommandLineArguments {
                 }
                 match iter.next() {
                     Some(value) => {
-                        routes = Some(value.into());
+                        let value = value.into();
+                        ipv6::check_routes(&value)?;
+                        routes = Some(value);
                     }
                     _ => {
                         return Err(String::from("Missing parameter for -r"));
@@ -85,6 +93,11 @@ impl CommandLineArguments {
                         return Err(String::from("Missing parameter for -p"));
                     }
                 }
+            } else if (accepted_parameters & PARAM_IPV6) != 0 && ("-6" == arg || "--ipv6" == arg) {
+                if ipv6 {
+                    return Err(String::from(ERROR_DUPLICATE_IPV6));
+                }
+                ipv6 = true;
             } else if (accepted_parameters & PARAM_SERIAL) != 0 && serial.is_none() {
                 serial = Some(arg);
             } else {
@@ -99,6 +112,7 @@ impl CommandLineArguments {
             dns_servers,
             routes,
             port,
+            ipv6,
         })
     }
 
@@ -117,13 +131,18 @@ impl CommandLineArguments {
     pub fn port(&self) -> u16 {
         self.port
     }
+
+    pub fn ipv6(&self) -> bool {
+        self.ipv6
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ACCEPT_ALL: u8 = PARAM_SERIAL | PARAM_DNS_SERVERS | PARAM_ROUTES | PARAM_PORT;
+    const ACCEPT_ALL: u8 =
+        PARAM_SERIAL | PARAM_DNS_SERVERS | PARAM_ROUTES | PARAM_PORT | PARAM_IPV6;
 
     #[test]
     fn test_no_args() {
@@ -229,6 +248,46 @@ mod tests {
     #[test]
     fn test_invalid_port_too_large() {
         let raw_args = vec!["-p", "65536"];
+        assert!(CommandLineArguments::parse(ACCEPT_ALL, raw_args).is_err());
+    }
+
+    #[test]
+    fn test_ipv6_parameter() {
+        let args = CommandLineArguments::parse(ACCEPT_ALL, vec!["myserial"]).unwrap();
+        assert!(!args.ipv6());
+
+        for raw_args in [
+            vec!["-6"],
+            vec!["--ipv6"],
+            vec!["-6", "-p", "1234", "myserial"],
+        ] {
+            let args = CommandLineArguments::parse(ACCEPT_ALL, raw_args).unwrap();
+            assert!(args.ipv6());
+        }
+        // the option is not a serial
+        let args = CommandLineArguments::parse(ACCEPT_ALL, vec!["-6", "myserial"]).unwrap();
+        assert_eq!(Some("myserial"), args.serial());
+    }
+
+    #[test]
+    fn test_duplicate_ipv6_parameter() {
+        assert!(CommandLineArguments::parse(ACCEPT_ALL, vec!["-6", "--ipv6"]).is_err());
+    }
+
+    #[test]
+    fn test_unexpected_ipv6_parameter() {
+        assert!(CommandLineArguments::parse(PARAM_PORT, vec!["-6"]).is_err());
+    }
+
+    #[test]
+    fn test_ipv6_routes_parameter() {
+        let raw_args = vec!["-r", "0.0.0.0/0,fd00::/64"];
+        let args = CommandLineArguments::parse(ACCEPT_ALL, raw_args).unwrap();
+        assert_eq!(Some("0.0.0.0/0,fd00::/64"), args.routes());
+        // only -6 adds a route for the whole IPv6 traffic
+        assert!(!args.ipv6());
+
+        let raw_args = vec!["-r", "fd00::/129"];
         assert!(CommandLineArguments::parse(ACCEPT_ALL, raw_args).is_err());
     }
 }
