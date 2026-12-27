@@ -1243,7 +1243,28 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let err = check_port_available(port).unwrap_err().to_string();
         assert!(err.contains(&format!("cannot listen on port {}", port)));
-        drop(listener);
-        assert!(check_port_available(port).is_ok());
+    }
+
+    /// The relay server must be able to listen on the port just after it has been checked.
+    #[test]
+    fn port_available_after_check() {
+        // The other tests, executed in parallel, may use a port which has just been released, so try
+        // several ones: they would all fail if the check itself prevented to use the port.
+        let mut errors = Vec::new();
+        for _ in 0..10 {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let result = check_port_available(port)
+                .map_err(|err| err.to_string())
+                .and_then(|_| {
+                    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|err| err.to_string())
+                });
+            match result {
+                Ok(_) => return,
+                Err(err) => errors.push(err),
+            }
+        }
+        panic!("{:?}", errors);
     }
 }
