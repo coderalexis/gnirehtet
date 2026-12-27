@@ -101,8 +101,9 @@ and extract the following files to the _gnirehtet_ directory:
 
 _Gnirehtet_ uses the first `adb` found in these locations:
 
- 1. the environment variable `ADB` (the path of the executable, or its name in
-    `PATH`). If it is defined but invalid, this is an error;
+ 1. the environment variable `ADB`: the path of the executable, or a simple name which
+    is only searched in `PATH` (use `./name` for the current directory). If it is
+    defined but invalid, this is an error;
  2. the directory of _gnirehtet_, and its subdirectory `platform-tools`;
  3. the directories of `PATH`;
  4. the subdirectory `platform-tools` of `ANDROID_HOME`, then of `ANDROID_SDK_ROOT`;

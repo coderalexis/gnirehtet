@@ -20,7 +20,7 @@ use log::*;
 use std::env;
 use std::ffi::OsString;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::sync::OnceLock;
 
 const TAG: &str = "Adb";
@@ -130,6 +130,8 @@ impl SearchLocations {
         }
     }
 
+    /// The returned path is always absolute: a relative one would be ambiguous, because depending on
+    /// the platform, a simple name is searched in `PATH` when it is executed.
     fn find(&self) -> Result<Adb, AdbNotFound> {
         if let Some(ref value) = self.adb_variable {
             return match self.find_adb_variable(Path::new(value)) {
@@ -163,21 +165,18 @@ impl SearchLocations {
             .ok_or_else(|| AdbNotFound::NotFound(self.describe()))
     }
 
-    /// As in a shell, a simple name is searched in `PATH`, anything else is the path of a file.
+    /// As in a shell, a simple name is only searched in `PATH`, anything else is the path of a file.
     fn find_adb_variable(&self, value: &Path) -> Option<PathBuf> {
         if value.components().count() == 1 && value.file_name() == Some(value.as_os_str()) {
-            let found = self
-                .search_path()
-                .find_map(|directory| executable(&directory.join(value)));
-            if found.is_some() {
-                return found;
-            }
+            self.search_path()
+                .find_map(|directory| executable(&directory.join(value)))
+        } else {
+            executable(value)
         }
-        executable(value)
     }
 
     /// An empty item of `PATH` designates the current directory: ignore it, as executing a file found
-    /// there would be surprising.
+    /// there would be surprising. A relative one is explicit, so it is honored, as in a shell.
     fn search_path(&self) -> impl Iterator<Item = &PathBuf> {
         self.path
             .iter()
@@ -223,13 +222,15 @@ impl SearchLocations {
     }
 }
 
-/// Return the path if it is an executable file, possibly after having added the extension (`.exe`).
+/// Return the absolute path if it is an executable file, possibly after having added the extension
+/// (`.exe`).
 fn executable(path: &Path) -> Option<PathBuf> {
     let mut with_extension = path.as_os_str().to_os_string();
     with_extension.push(env::consts::EXE_SUFFIX);
     [PathBuf::from(with_extension), path.to_path_buf()]
         .into_iter()
         .find(|path| is_executable(path))
+        .and_then(|path| path::absolute(path).ok())
 }
 
 #[cfg(unix)]
@@ -356,6 +357,41 @@ mod tests {
         assert!(error.to_string().contains("ADB is set to"));
         // a directory is not an executable
         assert!(find(root.join("path1")).is_err());
+    }
+
+    /// These tests do not change the current directory, which is shared by all the threads: this is the
+    /// directory of the crate.
+    #[test]
+    fn relative_paths() {
+        let current = env::current_dir().unwrap();
+        let temp = TempDir::new_in(&current.join("target"), "adb-relative");
+        let relative = temp.path().strip_prefix(&current).unwrap();
+        let path = create_executable(temp.path(), "my-adb");
+        let find = |adb_variable: &Path, path: Vec<PathBuf>| {
+            let locations = SearchLocations {
+                adb_variable: Some(adb_variable.as_os_str().to_os_string()),
+                path,
+                ..locations(&temp.path().join("missing"))
+            };
+            locations.find().map(|adb| adb.path)
+        };
+        assert_eq!(Ok(path.clone()), find(&relative.join("my-adb"), vec![]));
+        // as in a shell, a relative directory of PATH is honored
+        let name = Path::new("my-adb");
+        assert_eq!(Ok(path), find(name, vec![relative.to_path_buf()]));
+
+        // a simple name is never searched in the current directory
+        let file = current.join(format!(
+            "gnirehtet-test-{}{}",
+            std::process::id(),
+            env::consts::EXE_SUFFIX
+        ));
+        create_executable(&current, file.file_stem().unwrap().to_str().unwrap());
+        let simple_name = find(Path::new(file.file_name().unwrap()), vec![PathBuf::new()]);
+        let explicit = find(&Path::new(".").join(file.file_name().unwrap()), vec![]);
+        fs::remove_file(&file).unwrap();
+        assert!(simple_name.is_err());
+        assert_eq!(Ok(file), explicit);
     }
 
     #[test]

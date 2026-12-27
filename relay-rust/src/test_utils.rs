@@ -27,7 +27,11 @@ pub struct TempDir(PathBuf);
 impl TempDir {
     /// `name` must be different for every test: they are executed in parallel.
     pub fn new(name: &str) -> Self {
-        let path = env::temp_dir().join(format!("gnirehtet-test-{}-{}", process::id(), name));
+        Self::new_in(&env::temp_dir(), name)
+    }
+
+    pub fn new_in(parent: &Path, name: &str) -> Self {
+        let path = parent.join(format!("gnirehtet-test-{}-{}", process::id(), name));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }

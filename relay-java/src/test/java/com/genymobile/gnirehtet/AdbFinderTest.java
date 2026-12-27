@@ -26,6 +26,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -119,6 +120,38 @@ public class AdbFinderTest {
         // an empty variable is ignored
         environment.put("ADB", "");
         Assert.assertEquals(AdbFinder.Source.PATH, createFinder().find().source());
+    }
+
+    // The current directory of the tests is the one of the module.
+    @Test
+    public void testRelativePaths() throws IOException {
+        Path current = Paths.get("").toAbsolutePath();
+        Path directory = Files.createTempDirectory(Files.createDirectories(current.resolve("build")), "adb-relative");
+        Path file = null;
+        try {
+            Path path = createExecutable(directory, "my-adb");
+            String relative = current.relativize(directory).toString();
+            environment.put("ADB", relative + File.separator + "my-adb");
+            Assert.assertEquals(path, createFinder().find().path());
+            // as in a shell, a relative directory of PATH is honored
+            environment.put("ADB", "my-adb");
+            environment.put("PATH", relative);
+            Assert.assertEquals(path, createFinder().find().path());
+
+            // a simple name is never searched in the current directory
+            file = createExecutable(current, directory.getFileName().toString());
+            environment.put("ADB", file.getFileName().toString());
+            environment.put("PATH", File.pathSeparator);
+            Assert.assertTrue(getError().contains("ADB is set to"));
+            environment.put("ADB", "." + File.separator + file.getFileName());
+            Assert.assertEquals(file, createFinder().find().path().normalize());
+        } finally {
+            if (file != null) {
+                Files.delete(file);
+            }
+            Files.deleteIfExists(directory.resolve("my-adb" + suffix));
+            Files.delete(directory);
+        }
     }
 
     @Test

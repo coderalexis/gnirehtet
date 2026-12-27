@@ -142,6 +142,8 @@ public final class AdbFinder {
         }
     }
 
+    // The returned path is always absolute: a relative one would be ambiguous, because depending on the platform, a simple name is searched in
+    // PATH when it is executed.
     Adb find() throws AdbNotFoundException {
         String variable = environment.apply("ADB");
         if (variable != null) {
@@ -187,24 +189,27 @@ public final class AdbFinder {
         }
     }
 
-    // As in a shell, a simple name is searched in PATH, anything else is the path of a file.
+    // As in a shell, a simple name is only searched in PATH, anything else is the path of a file.
     private Path findAdbVariable(String value) {
         Path path = toPath(value);
         if (path == null) {
             return null;
         }
-        if (value.indexOf('/') == -1 && value.indexOf(File.separatorChar) == -1) {
-            for (Path directory : getSearchPath()) {
-                Path found = findExecutable(directory.resolve(value));
-                if (found != null) {
-                    return found;
-                }
+        // the root is a drive on Windows ("C:adb" is relative to the current directory of this drive)
+        if (value.indexOf('/') != -1 || value.indexOf(File.separatorChar) != -1 || path.getRoot() != null) {
+            return findExecutable(path);
+        }
+        for (Path directory : getSearchPath()) {
+            Path found = findExecutable(directory.resolve(path));
+            if (found != null) {
+                return found;
             }
         }
-        return findExecutable(path);
+        return null;
     }
 
-    // An empty item of PATH designates the current directory: ignore it, as executing a file found there would be surprising.
+    // An empty item of PATH designates the current directory: ignore it, as executing a file found there would be surprising. A relative one
+    // is explicit, so it is honored, as in a shell.
     private List<Path> getSearchPath() {
         String value = environment.apply("PATH");
         if (value == null) {
@@ -235,12 +240,12 @@ public final class AdbFinder {
         }
     }
 
-    // Return the path if it is an executable file, possibly after having added the extension (".exe").
+    // Return the absolute path if it is an executable file, possibly after having added the extension (".exe").
     private Path findExecutable(Path path) {
         Path withExtension = path.resolveSibling(path.getFileName() + executableSuffix);
         for (Path candidate : new Path[] {withExtension, path}) {
             if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
-                return candidate;
+                return candidate.toAbsolutePath();
             }
         }
         return null;
