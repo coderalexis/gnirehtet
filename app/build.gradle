@@ -22,6 +22,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+    testOptions {
+        // the methods of the Android framework (typically Log) do nothing in unit tests, instead of throwing
+        unitTests.returnDefaultValues = true
+    }
     buildTypes {
         release {
             minifyEnabled = false

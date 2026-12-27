@@ -222,7 +222,7 @@ public class GnirehtetService extends VpnService {
     }
 
     private void startForwarding() {
-        forwarder = new Forwarder(this, vpnInterface.getFileDescriptor(), new RelayTunnelListener(handler));
+        forwarder = new Forwarder(this, vpnInterface.getFileDescriptor(), new RelayTunnelListener(handler), false);
         forwarder.forward();
     }
 

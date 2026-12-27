@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2017 Genymobile
+ * Copyright (C) 2026 David MANZI
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,7 +24,9 @@ import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -37,7 +40,8 @@ public class Forwarder {
 
     private static final String TAG = Forwarder.class.getSimpleName();
 
-    private static final int BUFSIZE = 0x10000;
+    // IPPacketOutputStream does not accept more bytes at once
+    static final int BUFSIZE = IPPacketOutputStream.MAX_IP_PACKET_LENGTH;
 
     private static final byte[] DUMMY_ADDRESS = {42, 42, 42, 42};
     private static final int DUMMY_PORT = 4242;
@@ -45,12 +49,22 @@ public class Forwarder {
 
     private final FileDescriptor vpnFileDescriptor;
     private final PersistentRelayTunnel tunnel;
+    private final boolean ipv6;
 
     private Future<?> deviceToTunnelFuture;
     private Future<?> tunnelToDeviceFuture;
 
-    public Forwarder(VpnService vpnService, FileDescriptor vpnFileDescriptor, RelayTunnelListener listener) {
+    /**
+     * Create a forwarder.
+     *
+     * @param vpnService        the VPN service
+     * @param vpnFileDescriptor the VPN interface
+     * @param listener          the listener to notify when the relay server is connected or disconnected
+     * @param ipv6              whether the IPv6 packets must be forwarded to the relay server (otherwise, they are dropped)
+     */
+    public Forwarder(VpnService vpnService, FileDescriptor vpnFileDescriptor, RelayTunnelListener listener, boolean ipv6) {
         this.vpnFileDescriptor = vpnFileDescriptor;
+        this.ipv6 = ipv6;
         tunnel = new PersistentRelayTunnel(vpnService, listener);
     }
 
@@ -59,7 +73,7 @@ public class Forwarder {
             @Override
             public void run() {
                 try {
-                    forwardDeviceToTunnel(tunnel);
+                    forwardDeviceToTunnel();
                 } catch (InterruptedIOException e) {
                     Log.d(TAG, "Device to tunnel interrupted");
                 } catch (IOException e) {
@@ -71,7 +85,7 @@ public class Forwarder {
             @Override
             public void run() {
                 try {
-                    forwardTunnelToDevice(tunnel);
+                    forwardTunnelToDevice();
                 } catch (InterruptedIOException e) {
                     Log.d(TAG, "Tunnel to device interrupted");
                 } catch (IOException e) {
@@ -92,60 +106,76 @@ public class Forwarder {
         wakeUpReadWorkaround();
     }
 
-    @SuppressWarnings("checkstyle:MagicNumber")
-    private void forwardDeviceToTunnel(Tunnel tunnel) throws IOException {
+    private void forwardDeviceToTunnel() throws IOException {
         Log.d(TAG, "Device to tunnel forwarding started");
         try (FileInputStream vpnInput = new FileInputStream(vpnFileDescriptor)) {
-            byte[] buffer = new byte[BUFSIZE];
-            boolean unexpectedVersionLogged = false;
-            while (true) {
-                // blocking read
-                int r = vpnInput.read(buffer);
-                if (r == -1) {
-                    Log.d(TAG, "VPN closed");
-                    break;
-                }
-                if (r > 0) {
-                    int version = buffer[0] >> 4;
-                    if (version == 4) {
-                        // blocking send
-                        tunnel.send(buffer, r);
-                    } else if (!unexpectedVersionLogged) {
-                        // see <https://github.com/Genymobile/gnirehtet/issues/69>
-                        // The system keeps sending IPv6 packets (several per second): log only the first one.
-                        Log.w(TAG, "Dropping packets with unexpected IP version: " + version + " (logged only once)");
-                        unexpectedVersionLogged = true;
-                    }
-                } else {
-                    Log.d(TAG, "Empty read");
-                }
-            }
+            forwardDeviceToTunnel(vpnInput, tunnel, ipv6);
         }
         Log.d(TAG, "Device to tunnel forwarding stopped");
     }
 
-    private void forwardTunnelToDevice(Tunnel tunnel) throws IOException {
+    private void forwardTunnelToDevice() throws IOException {
         Log.d(TAG, "Tunnel to device forwarding started");
         try (FileOutputStream vpnOutput = new FileOutputStream(vpnFileDescriptor)) {
-            IPPacketOutputStream packetOutputStream = new IPPacketOutputStream(vpnOutput);
-
-            byte[] buffer = new byte[BUFSIZE];
-            while (true) {
-                // blocking receive
-                int w = tunnel.receive(buffer);
-                if (w == -1) {
-                    Log.d(TAG, "Tunnel closed");
-                    break;
-                }
-                if (w > 0) {
-                    // blocking write
-                    packetOutputStream.write(buffer, 0, w);
-                } else {
-                    Log.d(TAG, "Empty write");
-                }
-            }
+            forwardTunnelToDevice(tunnel, vpnOutput);
         }
         Log.d(TAG, "Tunnel to device forwarding stopped");
+    }
+
+    @SuppressWarnings("checkstyle:MagicNumber")
+    static void forwardDeviceToTunnel(InputStream vpnInput, Tunnel tunnel, boolean ipv6) throws IOException {
+        byte[] buffer = new byte[BUFSIZE];
+        boolean unexpectedVersionLogged = false;
+        while (true) {
+            // blocking read (of exactly one packet)
+            int r = vpnInput.read(buffer);
+            if (r == -1) {
+                Log.d(TAG, "VPN closed");
+                break;
+            }
+            if (r > 0) {
+                int version = (buffer[0] & 0xf0) >> 4;
+                if (version == 4 || (version == 6 && ipv6)) {
+                    // blocking send
+                    tunnel.send(buffer, r);
+                } else if (!unexpectedVersionLogged) {
+                    // see <https://github.com/Genymobile/gnirehtet/issues/69>
+                    // The system keeps sending IPv6 packets (several per second) even if the VPN has no IPv6 address, but
+                    // the relay server may not support them: log only the first one.
+                    Log.w(TAG, "Dropping packets with unexpected IP version: " + version + " (logged only once)");
+                    unexpectedVersionLogged = true;
+                }
+            } else {
+                Log.d(TAG, "Empty read");
+            }
+        }
+    }
+
+    static void forwardTunnelToDevice(PersistentRelayTunnel tunnel, OutputStream vpnOutput) throws IOException {
+        IPPacketOutputStream packetOutputStream = new IPPacketOutputStream(vpnOutput);
+
+        byte[] buffer = new byte[BUFSIZE];
+        while (true) {
+            // blocking receive
+            int w = tunnel.receive(buffer);
+            if (w == -1) {
+                Log.d(TAG, "Tunnel closed");
+                break;
+            }
+            if (w == PersistentRelayTunnel.RECONNECTED) {
+                // the end of the last packet of the previous connection will never be received
+                packetOutputStream.reset();
+                continue;
+            }
+            try {
+                // blocking write
+                packetOutputStream.write(buffer, 0, w);
+            } catch (InvalidPacketException e) {
+                // The boundaries of the next packets are unknown: start again from a new connection
+                Log.e(TAG, "Unexpected data received from the relay server, reconnecting", e);
+                tunnel.reconnect();
+            }
+        }
     }
 
     /**

@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2017 Genymobile
+ * Copyright (C) 2026 David MANZI
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,14 +24,23 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 
 /**
- * Wrapper for writing one IP packet at a time to an {@link OutputStream}.
+ * Wrapper for writing one IP packet (v4 or v6) at a time to an {@link OutputStream}.
+ * <p>
+ * The input is a stream of packets without any delimiter: the length of every packet is read from its header. As a
+ * consequence, if a header is invalid, then there is no way to know where the next packet starts, so
+ * {@code write()} throws an {@link InvalidPacketException}, and the stream must not be used anymore until
+ * {@link #reset()} is called.
  */
 @SuppressWarnings("checkstyle:MagicNumber")
 public class IPPacketOutputStream extends OutputStream {
 
     private static final String TAG = IPPacketOutputStream.class.getSimpleName();
 
-    private static final int MAX_IP_PACKET_LENGTH = 1 << 16; // packet length is stored on 16 bits
+    private static final int IPV4_MIN_HEADER_LENGTH = 20;
+    private static final int IPV6_HEADER_LENGTH = 40;
+
+    // The length is stored on 16 bits, but contrary to IPv4, the length of an IPv6 packet does not include its header
+    static final int MAX_IP_PACKET_LENGTH = IPV6_HEADER_LENGTH + 65535;
 
     private final OutputStream target;
     // must always accept 1 full packet + any partial packet
@@ -48,6 +58,13 @@ public class IPPacketOutputStream extends OutputStream {
     @Override
     public void flush() throws IOException {
         target.flush();
+    }
+
+    /**
+     * Forget the partial packet received so far (if any): the next byte written is the first one of a packet.
+     */
+    public void reset() {
+        buffer.clear();
     }
 
     @Override
@@ -86,17 +103,6 @@ public class IPPacketOutputStream extends OutputStream {
     }
 
     private boolean sinkPacket() throws IOException {
-        int version = readPacketVersion(buffer);
-        if (version == -1) {
-            // no packet at all
-            return false;
-        }
-        if (version != 4) {
-            Log.e(TAG, "Unsupported packet received, IP version is:" + version);
-            Log.d(TAG, "Clearing buffer");
-            buffer.clear();
-            return false;
-        }
         int packetLength = readPacketLength(buffer);
         if (packetLength == -1 || packetLength > buffer.remaining()) {
             // no packet
@@ -109,7 +115,7 @@ public class IPPacketOutputStream extends OutputStream {
     }
 
     /**
-     * Read the packet IP version, assuming that an IP packets is stored at absolute position 0.
+     * Read the packet IP version, assuming that an IP packets is stored at the current position.
      *
      * @param buffer the buffer
      * @return the IP version, or {@code -1} if not available
@@ -125,17 +131,37 @@ public class IPPacketOutputStream extends OutputStream {
     }
 
     /**
-     * Read the packet length, assuming thatan IP packet is stored at absolute position 0.
+     * Read the packet length, assuming that an IP packet is stored at the current position.
      *
      * @param buffer the buffer
-     * @return the packet length, or {@code -1} if not available
+     * @return the packet length (including the IP header), or {@code -1} if not available
+     * @throws InvalidPacketException if the buffer does not contain an IP packet
      */
-    public static int readPacketLength(ByteBuffer buffer) {
-        if (buffer.limit() < buffer.position() + 4) {
-            // buffer does not even contains the length field
-            return -1;
+    public static int readPacketLength(ByteBuffer buffer) throws InvalidPacketException {
+        int version = readPacketVersion(buffer);
+        switch (version) {
+            case -1:
+                return -1;
+            case 4:
+                if (buffer.remaining() < 4) {
+                    // buffer does not even contain the length field
+                    return -1;
+                }
+                // packet length is 16 bits starting at offset 2
+                int packetLength = Binary.unsigned(buffer.getShort(buffer.position() + 2));
+                if (packetLength < IPV4_MIN_HEADER_LENGTH) {
+                    throw new InvalidPacketException("Invalid IPv4 packet length: " + packetLength);
+                }
+                return packetLength;
+            case 6:
+                if (buffer.remaining() < 6) {
+                    // buffer does not even contain the length field
+                    return -1;
+                }
+                // payload length is 16 bits starting at offset 4
+                return IPV6_HEADER_LENGTH + Binary.unsigned(buffer.getShort(buffer.position() + 4));
+            default:
+                throw new InvalidPacketException("Unsupported IP version: " + version);
         }
-        // packet length is 16 bits starting at offset 2
-        return Binary.unsigned(buffer.getShort(buffer.position() + 2));
     }
 }

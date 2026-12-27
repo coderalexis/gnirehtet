@@ -29,12 +29,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class PersistentRelayTunnel implements Tunnel {
 
+    /**
+     * Value returned by {@link #receive(byte[])} when the connection has been replaced by a new one.
+     */
+    public static final int RECONNECTED = 0;
+
     private static final String TAG = PersistentRelayTunnel.class.getSimpleName();
     private static final long BASE_RETRY_DELAY_MS = 100;
     private static final long MAX_RETRY_DELAY_MS = 1600;
 
     private final RelayTunnelProvider provider;
     private final AtomicBoolean stopped = new AtomicBoolean();
+
+    // the last tunnel used by receive(), only accessed from the receiving thread
+    private Tunnel receivingTunnel;
 
     public PersistentRelayTunnel(VpnService vpnService, RelayTunnelListener listener) {
         provider = new RelayTunnelProvider(vpnService, listener);
@@ -63,6 +71,14 @@ public class PersistentRelayTunnel implements Tunnel {
         throw new InterruptedIOException("Persistent tunnel stopped");
     }
 
+    /**
+     * Receive some bytes. They may contain several packets, and start or end in the middle of a packet.
+     *
+     * @param packet the array to write to
+     * @return the number of bytes received, or {@link #RECONNECTED} if the connection has been replaced by a new one: the
+     *         next bytes received will be the start of a packet, not the continuation of the previous ones
+     * @throws IOException if the tunnel is closed
+     */
     @Override
     public int receive(byte[] packet) throws IOException {
         int failures = 0;
@@ -70,6 +86,13 @@ public class PersistentRelayTunnel implements Tunnel {
             Tunnel tunnel = null;
             try {
                 tunnel = provider.getCurrentTunnel();
+                if (tunnel != receivingTunnel) {
+                    boolean reconnected = receivingTunnel != null;
+                    receivingTunnel = tunnel;
+                    if (reconnected) {
+                        return RECONNECTED;
+                    }
+                }
                 int r = tunnel.receive(packet);
                 if (r == -1) {
                     failures++;
@@ -91,6 +114,13 @@ public class PersistentRelayTunnel implements Tunnel {
             }
         }
         throw new InterruptedIOException("Persistent tunnel stopped");
+    }
+
+    /**
+     * Drop the current connection: a new one is opened by the next call to {@link #send} or {@link #receive}.
+     */
+    public void reconnect() {
+        provider.invalidateTunnel();
     }
 
     @Override
