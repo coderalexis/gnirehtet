@@ -135,8 +135,8 @@ are still available [on its own releases page][upstream-releases].
 | Windows (ARM64) | - | `gnirehtet-rust-win-arm64` |
 | Linux (x86-64) | `gnirehtet-rust-linux64` | `gnirehtet-rust-linux64` |
 | Linux (ARM64) | - | `gnirehtet-rust-linux-arm64` |
-| MacOS (Apple Silicon) | `gnirehtet-rust-macos-arm64` | `gnirehtet-rust-macos-arm64` |
-| MacOS (Intel) | - | `gnirehtet-rust-macos-x86_64` |
+| MacOS (Apple Silicon) | `gnirehtet-rust-macos-arm64` | `gnirehtet-rust-macos-arm64` (if available) |
+| MacOS (Intel) | - | `gnirehtet-rust-macos-x86_64` (if available) |
 | Any other one, with _Java 21_ | `gnirehtet-java` | `gnirehtet-java` |
 
 If there is no archive for your computer yet, use the _Java_ version or
@@ -201,8 +201,9 @@ attribute is removed:
 
     xattr -d com.apple.quarantine gnirehtet
 
-On an Intel Mac (the next releases will contain a binary for it, which will not have
-been run either), or if this binary does not work, there are two alternatives:
+On an Intel Mac (the next releases may contain a binary for it, depending on the
+availability of the GitHub runners), or if this binary does not work, there are two
+alternatives:
 
  - use the _Java_ version (it only requires Java 21 or later, for instance
    `brew install openjdk@21`);

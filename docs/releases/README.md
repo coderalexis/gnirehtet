@@ -17,13 +17,27 @@ El funcionamiento del workflow está en [DEVELOP.md](../../DEVELOP.md#releases).
 | `gnirehtet-rust-linux-arm64-…zip` | sí | arquitectura, arranque y `cargo test` |
 | `gnirehtet-java-…zip` | sí | arranque en Linux x86-64 |
 | `gnirehtet-rust-macos-arm64-…zip` | no | arquitectura, arranque y `cargo test` |
-| `gnirehtet-rust-macos-x86_64-…zip` | no | solo arquitectura: **compilado, no ejecutado** |
+| `gnirehtet-rust-macos-x86_64-…zip` | no | arquitectura, arranque y `cargo test` |
 | `SHA256SUMS` | sí | — |
 
 «Arranque» es que el relay muestra la ayuda, escucha y acepta un cliente. **No
 incluye tráfico de un teléfono.** Eso solo se ha probado en Windows x86-64 (teléfono
 y emulador) y en Linux x86-64 (emulador de GitHub), con binarios compilados aparte,
 no con los de estos archivos. En ARM64 y en macOS no se ha probado nunca.
+
+Si un binario se compila en un ejecutor de otra arquitectura (`run: false` en
+`release.yml`), no se ejecuta, y la tabla de las notas lo marca como **compilado, no
+ejecutado**.
+
+GitHub no siempre tiene ejecutores de macOS libres. En ese caso esos trabajos se cancelan
+solos a los 15 minutos y la versión se prepara sin ellos. Para incluirlos, hay que borrar
+el borrador y repetir la ejecución completa (_Re-run all jobs_) en otro momento, antes de
+publicar.
+
+El 27 de diciembre de 2026 se probó dos veces con `mode=unsigned-test`: todo correcto en
+Windows y Linux (x86-64 y ARM64) y con Java, pero no hubo ejecutores de macOS, ni de Apple
+Silicon ni de Intel. Quedan sin comprobar los binarios de macOS de este workflow, la firma y
+la creación del borrador.
 
 ## 1. Preparar la clave de firma (solo la primera vez)
 
