@@ -1,9 +1,10 @@
 # Publicar una versión
 
 - [`plantilla.md`](plantilla.md): plantilla de las notas de versión.
-- `vX.Y.Z.md`: notas de cada versión. El workflow _Release_ las usa para el borrador
-  y sustituye la línea `<!-- ARCHIVOS -->` por la tabla de los archivos generados,
-  con lo que se ha ejecutado y lo que solo se ha compilado.
+- `vX.Y.Z.md`: notas de cada versión, en inglés como las ya publicadas. El workflow
+  _Release_ las usa para el borrador y sustituye la línea `<!-- ARCHIVES -->` por la
+  tabla de los archivos generados, con lo que se ha ejecutado y lo que solo se ha
+  compilado.
 
 El funcionamiento del workflow está en [DEVELOP.md](../../DEVELOP.md#releases).
 
@@ -20,14 +21,17 @@ El funcionamiento del workflow está en [DEVELOP.md](../../DEVELOP.md#releases).
 | `gnirehtet-rust-macos-x86_64-…zip` | no | arquitectura, arranque y `cargo test` |
 | `SHA256SUMS` | sí | — |
 
+Cada zip contiene el relay, la aplicación (`gnirehtet.apk`) y la licencia (`LICENSE`); el
+workflow falla si falta alguno.
+
 «Arranque» es que el relay muestra la ayuda, escucha y acepta un cliente. **No
 incluye tráfico de un teléfono.** Eso solo se ha probado en Windows x86-64 (teléfono
 y emulador) y en Linux x86-64 (emulador de GitHub), con binarios compilados aparte,
 no con los de estos archivos. En ARM64 y en macOS no se ha probado nunca.
 
 Si un binario se compila en un ejecutor de otra arquitectura (`run: false` en
-`release.yml`), no se ejecuta, y la tabla de las notas lo marca como **compilado, no
-ejecutado**.
+`release.yml`), no se ejecuta, y la tabla de las notas lo marca como **built, not
+executed**.
 
 GitHub no siempre tiene ejecutores de macOS libres. En ese caso esos trabajos se cancelan
 solos a los 15 minutos y la versión se prepara sin ellos. Para incluirlos, hay que borrar
@@ -74,7 +78,10 @@ Los comandos están en [DEVELOP.md](../../DEVELOP.md#release-key).
   - [ ] _End-to-end tests_ (se lanza a mano);
   - [ ] _Release_ con `mode=signed-test`. Los trabajos de macOS pueden faltar: GitHub
         marca entonces la ejecución en rojo, así que hay que mirar los demás uno a uno.
-- [ ] `scripts/e2e-test` en un teléfono real, con los dos relays.
+- [ ] `scripts/e2e-test` en un teléfono real, con los dos relays, y
+      `scripts/e2e-multi-device` con ese teléfono y un emulador.
+- [ ] Lo que falta en [`pendiente-hardware.md`](../benchmarks/pendiente-hardware.md), o
+      dejarlo como no probado en las notas.
 - [ ] Las notas `docs/releases/vX.Y.Z.md` están completas, sin comentarios
       `PENDIENTE`, y describen lo que hay en `master`.
 - [ ] Las notas dicen qué no se ha probado (macOS, ARM64, IPv6 hacia Internet…).

@@ -1,47 +1,47 @@
 <!--
-Plantilla de las notas de versión. Copiar como vX.Y.Z.md y completar.
+Plantilla de las notas de versión. Copiar como vX.Y.Z.md y completar, en inglés.
 
 - Solo hechos: lo que está en `git log` y lo que se ha medido (docs/benchmarks).
-- La línea ARCHIVOS se sustituye sola por la tabla de los archivos generados.
+- La línea ARCHIVES se sustituye sola por la tabla de los archivos generados.
 - Escribir PENDIENTE donde falte algo: no debe quedar ninguno al publicar.
 -->
-Versión de [coderalexis/gnirehtet](https://github.com/coderalexis/gnirehtet), un fork de
-[Genymobile/gnirehtet](https://github.com/Genymobile/gnirehtet).
+This is a release of [coderalexis/gnirehtet](https://github.com/coderalexis/gnirehtet), a fork
+of [Genymobile/gnirehtet](https://github.com/Genymobile/gnirehtet).
 
-_Gnirehtet_ fue creado por [Romain Vimont](https://github.com/rom1v) en Genymobile: la
-herramienta, su diseño y su código son obra suya. Este fork solo intenta mejorarla un poco
-y mantenerla al día con las versiones recientes de Android, Java y Rust.
+_Gnirehtet_ was created by [Romain Vimont](https://github.com/rom1v) at Genymobile: the tool,
+its design and its code are their work. This fork only tries to improve it a little, and to keep
+it working with recent versions of Android, Java and Rust.
 
-## Antes de actualizar
+## Before upgrading
 
 PENDIENTE: ¿hay que desinstalar la aplicación anterior? ¿Cambia algo incompatible?
 
-## Novedades
+## New features
 
 PENDIENTE
 
-## Correcciones
+## Fixes
 
 PENDIENTE
 
-## Qué se ha probado
+## What has been tested
 
 PENDIENTE: dispositivos, versiones de Android y sistemas del PC, y qué no se ha probado.
 
-## Archivos
+## Archives
 
-<!-- ARCHIVOS -->
+<!-- ARCHIVES -->
 
-Cada archivo contiene el relay y la aplicación (`gnirehtet.apk`) de la misma versión: no
-se deben mezclar con los de otra. `SHA256SUMS` permite comprobar las descargas:
-`sha256sum -c --ignore-missing SHA256SUMS`.
+Each archive contains the relay server and the application (`gnirehtet.apk`) of the same version:
+do not mix them with the ones of another version. `SHA256SUMS` allows to check the downloaded
+files: `sha256sum -c --ignore-missing SHA256SUMS`.
 
-## Requisitos
+## Requirements
 
-- Android 5.0 o posterior, con la depuración USB activada.
-- `adb` en el ordenador.
-- Solo para la versión Java: Java 21 o posterior.
+- Android 5.0 or later, with USB debugging enabled
+- `adb` on the computer (`gnirehtet install-adb` downloads it)
+- for the Java version only: Java 21 or later
 
-Google Play Protect puede mostrar un aviso, porque la aplicación no viene de Play Store y
-pide permiso de VPN. Ver el
+Google Play Protect may display a warning, because the application does not come from the Play
+Store and requests the VPN permission. See the
 [README](https://github.com/coderalexis/gnirehtet#google-play-protect).

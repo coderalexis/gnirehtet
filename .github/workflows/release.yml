@@ -317,6 +317,15 @@ jobs:
           python3 scripts/package-release.py --version "$VERSION" --out dist --report report.md \
             --apk "$APK" --jar artifacts/relay-java/gnirehtet.jar "${args[@]}"
           (cd dist && sha256sum --check --strict SHA256SUMS)
+          for archive in dist/*.zip; do
+            for file in LICENSE gnirehtet.apk; do
+              # no "grep -q": unzip would fail if its output is not read until the end
+              if ! unzip -Z1 "$archive" | grep "^[^/]*/$file\$" > /dev/null; then
+                echo "::error::$archive does not contain $file"
+                exit 1
+              fi
+            done
+          done
           {
             echo "### Archives"
             cat report.md
@@ -371,8 +380,12 @@ jobs:
           (cd dist && sha256sum --check --strict SHA256SUMS)
           notes="docs/releases/$GITHUB_REF_NAME.md"
           if [ -f "$notes" ]; then
+            if ! grep -q '^<!-- ARCHIVES -->$' "$notes"; then
+              echo "::error::$notes does not contain the line <!-- ARCHIVES -->"
+              exit 1
+            fi
             # the table of the archives replaces a line of the notes
-            sed -e '/^<!-- ARCHIVOS -->$/{r report.md' -e 'd}' "$notes" > notes.md
+            sed -e '/^<!-- ARCHIVES -->$/{r report.md' -e 'd}' "$notes" > notes.md
             gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
               --title "Gnirehtet ${GITHUB_REF_NAME#v}" --notes-file notes.md
           else
