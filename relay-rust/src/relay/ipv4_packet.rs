@@ -58,11 +58,6 @@ impl<'a> Ipv4Packet<'a> {
         self.raw
     }
 
-    #[inline]
-    pub fn headers_data(&self) -> (&Ipv4HeaderData, Option<&TransportHeaderData>) {
-        (&self.ipv4_header_data, self.transport_header_data.as_ref())
-    }
-
     pub fn headers(&self) -> (Ipv4Header<'_>, Option<TransportHeader<'_>>) {
         let transport_index = self.ipv4_header_data.header_length() as usize;
         if let Some(ref transport_header_data) = self.transport_header_data {

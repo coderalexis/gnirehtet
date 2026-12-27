@@ -15,11 +15,13 @@
  * limitations under the License.
  */
 
-use super::ipv4_header::{self, IPV4_MIN_HEADER_LENGTH};
+use super::ipv4_header::{self, Protocol, IPV4_MIN_HEADER_LENGTH};
 use super::ipv4_packet::Ipv4Packet;
 use super::ipv6_header::{self, IPV6_HEADER_LENGTH};
 use super::ipv6_packet::Ipv6Packet;
+use super::transport_header::TransportHeaderData;
 use std::io;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// Maximum length of an IPv4 packet, including its header.
 pub const MAX_IPV4_PACKET_LENGTH: usize = 65535;
@@ -68,6 +70,38 @@ impl<'a> IpPacket<'a> {
         match *self {
             IpPacket::V4(ref p) => p.payload(),
             IpPacket::V6(ref p) => p.payload(),
+        }
+    }
+
+    #[inline]
+    pub fn transport_header_data(&self) -> Option<&TransportHeaderData> {
+        match *self {
+            IpPacket::V4(ref p) => p.transport_header_data(),
+            IpPacket::V6(ref p) => p.transport_header_data(),
+        }
+    }
+
+    #[inline]
+    pub fn protocol(&self) -> Protocol {
+        match *self {
+            IpPacket::V4(ref p) => p.ipv4_header_data().protocol(),
+            IpPacket::V6(ref p) => p.ipv6_header_data().protocol(),
+        }
+    }
+
+    #[inline]
+    pub fn source(&self) -> IpAddr {
+        match *self {
+            IpPacket::V4(ref p) => Ipv4Addr::from(p.ipv4_header_data().source()).into(),
+            IpPacket::V6(ref p) => p.ipv6_header_data().source().into(),
+        }
+    }
+
+    #[inline]
+    pub fn destination(&self) -> IpAddr {
+        match *self {
+            IpPacket::V4(ref p) => Ipv4Addr::from(p.ipv4_header_data().destination()).into(),
+            IpPacket::V6(ref p) => p.ipv6_header_data().destination().into(),
         }
     }
 

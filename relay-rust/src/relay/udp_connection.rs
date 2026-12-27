@@ -94,7 +94,7 @@ impl UdpConnection {
     fn create_socket(id: &ConnectionId) -> io::Result<UdpSocket> {
         let autobind_addr = SocketAddr::new(Ipv4Addr::new(0, 0, 0, 0).into(), 0);
         let udp_socket = UdpSocket::bind(autobind_addr)?;
-        udp_socket.connect(id.rewritten_destination().into())?;
+        udp_socket.connect(id.rewritten_destination())?;
         Ok(udp_socket)
     }
 

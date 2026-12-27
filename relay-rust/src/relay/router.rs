@@ -29,7 +29,7 @@ use super::ipv4_header::Protocol;
 use super::ipv4_packet::Ipv4Packet;
 use super::selector::Selector;
 use super::tcp_connection::TcpConnection;
-use super::transport_header::TransportHeader;
+use super::transport_header::TransportHeaderData;
 use super::udp_connection::UdpConnection;
 
 const TAG: &str = "Router";
@@ -67,94 +67,78 @@ impl Router {
                 return;
             }
         };
-        if ipv4_packet.is_valid() {
-            if self.is_stray_tcp_packet(ipv4_packet) {
-                debug!(
-                    target: TAG,
-                    "Rejecting a TCP packet which does not belong to any connection"
-                );
-                TcpConnection::reject(selector, client_channel, ipv4_packet);
+        let id = match ConnectionId::from_packet(ip_packet) {
+            Some(id) => id,
+            None => {
+                warn!(target: TAG, "Dropping invalid packet");
+                if log_enabled!(target: TAG, Level::Trace) {
+                    trace!(
+                        target: TAG,
+                        "{}",
+                        binary::build_packet_string(ip_packet.raw())
+                    );
+                }
                 return;
             }
-            match self.connection(selector, ipv4_packet) {
-                Ok(index) => {
-                    let closed = {
-                        let connection_ref = &self.connections[index];
-                        let mut connection = connection_ref.borrow_mut();
-                        connection.send_to_network(selector, client_channel, ipv4_packet);
-                        if connection.is_closed() {
-                            debug!(
-                                target: TAG,
-                                "Removing connection from router: {}",
-                                connection.id()
-                            );
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if closed {
-                        // the connection is closed, remove it
-                        self.connections.swap_remove(index);
-                        self.reindex_after_swap_remove(index);
-                    }
-                }
-                Err(err) => error!(target: TAG, "Cannot create route, dropping packet: {}", err),
-            }
-        } else {
-            warn!(target: TAG, "Dropping invalid packet");
-            if log_enabled!(target: TAG, Level::Trace) {
-                trace!(
-                    target: TAG,
-                    "{}",
-                    binary::build_packet_string(ipv4_packet.raw())
-                );
-            }
-        }
-    }
-
-    /// Indicate whether the packet is a TCP packet which neither belongs to a known connection nor
-    /// opens one (typically a packet received after its connection has been closed).
-    ///
-    /// No connection to the network must be opened for such a packet.
-    fn is_stray_tcp_packet(&self, ipv4_packet: &Ipv4Packet) -> bool {
-        if let Some(TransportHeader::Tcp(tcp_header)) = ipv4_packet.transport_header() {
-            if tcp_header.is_syn() {
-                return false;
-            }
-            let (ipv4_header_data, transport_header_data) = ipv4_packet.headers_data();
-            let transport_header_data = transport_header_data.expect("No transport");
-            let id = ConnectionId::from_headers(ipv4_header_data, transport_header_data);
-            self.find_index(&id).is_none()
-        } else {
-            false
-        }
-    }
-
-    fn connection(
-        &mut self,
-        selector: &mut Selector,
-        ipv4_packet: &Ipv4Packet,
-    ) -> io::Result<usize> {
-        let (ipv4_header_data, transport_header_data) = ipv4_packet.headers_data();
-        let transport_header_data = transport_header_data.expect("No transport");
-        let id = ConnectionId::from_headers(ipv4_header_data, transport_header_data);
+        };
         let index = match self.find_index(&id) {
             Some(index) => index,
             None => {
-                let connection = Self::create_connection(
-                    selector,
-                    id.clone(),
-                    self.client.clone(),
-                    ipv4_packet,
-                )?;
-                let index = self.connections.len();
-                self.connections.push(connection);
-                self.connections_by_id.insert(id, index);
-                index
+                if !Self::may_open_connection(ipv4_packet) {
+                    debug!(
+                        target: TAG,
+                        "Rejecting a TCP packet which does not belong to any connection"
+                    );
+                    TcpConnection::reject(selector, client_channel, ipv4_packet);
+                    return;
+                }
+                match Self::create_connection(selector, id, self.client.clone(), ipv4_packet) {
+                    Ok(connection) => self.add(id, connection),
+                    Err(err) => {
+                        error!(target: TAG, "Cannot create route, dropping packet: {}", err);
+                        return;
+                    }
+                }
             }
         };
-        Ok(index)
+
+        let closed = {
+            let mut connection = self.connections[index].borrow_mut();
+            connection.send_to_network(selector, client_channel, ipv4_packet);
+            if connection.is_closed() {
+                debug!(
+                    target: TAG,
+                    "Removing connection from router: {}",
+                    connection.id()
+                );
+                true
+            } else {
+                false
+            }
+        };
+        if closed {
+            // the connection is closed, remove it
+            self.connections.swap_remove(index);
+            self.reindex_after_swap_remove(index);
+        }
+    }
+
+    /// Indicate whether a packet which does not belong to a known connection may open one.
+    ///
+    /// No connection to the network must be opened for a TCP packet without the SYN flag (typically
+    /// received after its connection has been closed).
+    fn may_open_connection(ipv4_packet: &Ipv4Packet) -> bool {
+        match ipv4_packet.transport_header_data() {
+            Some(TransportHeaderData::Tcp(tcp_header_data)) => tcp_header_data.is_syn(),
+            _ => true,
+        }
+    }
+
+    fn add(&mut self, id: ConnectionId, connection: Rc<RefCell<dyn Connection>>) -> usize {
+        let index = self.connections.len();
+        self.connections.push(connection);
+        self.connections_by_id.insert(id, index);
+        index
     }
 
     fn create_connection(
@@ -263,7 +247,7 @@ impl Router {
         self.connections_by_id
             .retain(|_, index| *index != removed_index);
         if removed_index < self.connections.len() {
-            let moved_id = self.connections[removed_index].borrow().id().clone();
+            let moved_id = *self.connections[removed_index].borrow().id();
             self.connections_by_id.insert(moved_id, removed_index);
         }
     }

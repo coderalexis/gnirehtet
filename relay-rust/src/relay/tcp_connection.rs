@@ -348,7 +348,7 @@ impl TcpConnection {
     }
 
     fn create_stream(id: &ConnectionId) -> io::Result<TcpStream> {
-        TcpStream::connect(id.rewritten_destination().into())
+        TcpStream::connect(id.rewritten_destination())
     }
 
     fn remove_from_router(&self) {

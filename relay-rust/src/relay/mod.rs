@@ -36,7 +36,6 @@ mod ipv4_packet;
 mod ipv6_header;
 #[allow(dead_code)] // not used yet
 mod ipv6_packet;
-mod net;
 mod packet_source;
 mod packetizer;
 #[allow(clippy::module_inception)] // relay.rs is in relay/

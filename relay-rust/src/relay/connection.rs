@@ -15,18 +15,19 @@
  */
 
 use std::fmt;
-use std::net::SocketAddrV4;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Instant;
 
 use super::client::ClientChannel;
-use super::ipv4_header::{Ipv4HeaderData, Protocol};
+use super::ip_packet::IpPacket;
+use super::ipv4_header::Protocol;
 use super::ipv4_packet::Ipv4Packet;
-use super::net;
 use super::selector::Selector;
-use super::transport_header::TransportHeaderData;
 
-const LOCALHOST_FORWARD: u32 = 0x0A_00_02_02; // 10.0.2.2
-const LOCALHOST: u32 = 0x7F_00_00_01; // 127.0.0.1
+// These addresses are mapped to the loopback interface of the computer: from the device, "localhost"
+// is the device itself
+const LOCALHOST_FORWARD_IPV4: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
+const LOCALHOST_FORWARD_IPV6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
 
 pub trait Connection {
     fn id(&self) -> &ConnectionId;
@@ -52,57 +53,46 @@ pub trait Connection {
     fn is_closed(&self) -> bool;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ConnectionId {
     protocol: Protocol,
-    source_ip: u32,
-    source_port: u16,
-    destination_ip: u32,
-    destination_port: u16,
-    id_string: String,
+    source: SocketAddr,
+    destination: SocketAddr,
 }
 
 impl ConnectionId {
-    pub fn from_headers(
-        ipv4_header_data: &Ipv4HeaderData,
-        transport_header_data: &TransportHeaderData,
-    ) -> Self {
-        let source_ip = ipv4_header_data.source();
-        let source_port = transport_header_data.source_port();
-        let destination_ip = ipv4_header_data.destination();
-        let destination_port = transport_header_data.destination_port();
-        let id_string = format!(
-            "{} -> {}",
-            net::to_socket_addr(source_ip, source_port),
-            net::to_socket_addr(destination_ip, destination_port)
-        );
-        Self {
-            protocol: ipv4_header_data.protocol(),
-            source_ip,
-            source_port,
-            destination_ip,
-            destination_port,
-            id_string,
-        }
+    /// Return the id of the connection a packet belongs to, or `None` if its protocol is not
+    /// supported.
+    pub fn from_packet(ip_packet: &IpPacket) -> Option<Self> {
+        let transport_header_data = ip_packet.transport_header_data()?;
+        Some(Self {
+            protocol: ip_packet.protocol(),
+            source: SocketAddr::new(ip_packet.source(), transport_header_data.source_port()),
+            destination: SocketAddr::new(
+                ip_packet.destination(),
+                transport_header_data.destination_port(),
+            ),
+        })
     }
 
     pub fn protocol(&self) -> Protocol {
         self.protocol
     }
 
-    pub fn rewritten_destination(&self) -> SocketAddrV4 {
-        let ip = if self.destination_ip == LOCALHOST_FORWARD {
-            LOCALHOST
-        } else {
-            self.destination_ip
+    /// Return the address to connect to from this computer.
+    pub fn rewritten_destination(&self) -> SocketAddr {
+        let ip = match self.destination.ip() {
+            IpAddr::V4(LOCALHOST_FORWARD_IPV4) => Ipv4Addr::LOCALHOST.into(),
+            IpAddr::V6(LOCALHOST_FORWARD_IPV6) => Ipv6Addr::LOCALHOST.into(),
+            ip => ip,
         };
-        net::to_socket_addr(ip, self.destination_port)
+        SocketAddr::new(ip, self.destination.port())
     }
 }
 
 impl fmt::Display for ConnectionId {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", self.id_string)
+        write!(f, "{} -> {}", self.source, self.destination)
     }
 }
 
@@ -144,5 +134,94 @@ macro_rules! cx_warn {
 macro_rules! cx_error {
     (target: $target:expr_2021, $id:expr_2021, $($arg:tt)*) => {
         log::error!(target: $target, "{}", cx_format!($id, $($arg)+))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn create_ipv4_packet(protocol: u8, destination: Ipv4Addr) -> Vec<u8> {
+        let mut raw = vec![4u8 << 4 | 5, 0, 0, 40];
+        raw.extend_from_slice(&[0, 0, 0, 0, 64, protocol, 0, 0]);
+        raw.extend_from_slice(&[10, 0, 0, 2]);
+        raw.extend_from_slice(&destination.octets());
+        write_transport_header_to(&mut raw);
+        raw
+    }
+
+    fn create_ipv6_packet(protocol: u8, destination: Ipv6Addr) -> Vec<u8> {
+        let mut raw = vec![6u8 << 4, 0, 0, 0, 0, 20, protocol, 64];
+        raw.extend_from_slice(&Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 2).octets());
+        raw.extend_from_slice(&destination.octets());
+        write_transport_header_to(&mut raw);
+        raw
+    }
+
+    // valid for both UDP and TCP (only the ports matter)
+    fn write_transport_header_to(raw: &mut Vec<u8>) {
+        raw.extend_from_slice(&1234u16.to_be_bytes());
+        raw.extend_from_slice(&80u16.to_be_bytes());
+        raw.extend_from_slice(&[0, 20, 0, 0, 0, 0, 0, 0, 5 << 4, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    fn id_of(mut raw: Vec<u8>) -> Option<ConnectionId> {
+        ConnectionId::from_packet(&IpPacket::parse(&mut raw).unwrap())
+    }
+
+    #[test]
+    fn id_of_ipv4_packet() {
+        let id = id_of(create_ipv4_packet(6, Ipv4Addr::new(1, 2, 3, 4))).unwrap();
+        assert_eq!(Protocol::Tcp, id.protocol());
+        assert_eq!("10.0.0.2:1234 -> 1.2.3.4:80", id.to_string());
+        assert_eq!("1.2.3.4:80", id.rewritten_destination().to_string());
+    }
+
+    #[test]
+    fn id_of_ipv6_packet() {
+        let id = id_of(create_ipv6_packet(17, "2001:db8::1".parse().unwrap())).unwrap();
+        assert_eq!(Protocol::Udp, id.protocol());
+        assert_eq!("[fd00::2]:1234 -> [2001:db8::1]:80", id.to_string());
+        assert_eq!("[2001:db8::1]:80", id.rewritten_destination().to_string());
+    }
+
+    #[test]
+    fn no_id_for_unsupported_protocols() {
+        // ICMP, ICMPv6 and IPv6 fragment
+        assert!(id_of(create_ipv4_packet(1, Ipv4Addr::new(1, 2, 3, 4))).is_none());
+        assert!(id_of(create_ipv6_packet(58, "2001:db8::1".parse().unwrap())).is_none());
+        assert!(id_of(create_ipv6_packet(44, "2001:db8::1".parse().unwrap())).is_none());
+    }
+
+    #[test]
+    fn localhost_is_rewritten() {
+        let id = id_of(create_ipv4_packet(6, Ipv4Addr::new(10, 0, 2, 2))).unwrap();
+        assert_eq!("127.0.0.1:80", id.rewritten_destination().to_string());
+
+        let id = id_of(create_ipv6_packet(6, "fd00::1".parse().unwrap())).unwrap();
+        assert_eq!("[::1]:80", id.rewritten_destination().to_string());
+
+        // only this address is concerned
+        let id = id_of(create_ipv6_packet(6, "fd00::3".parse().unwrap())).unwrap();
+        assert_eq!("[fd00::3]:80", id.rewritten_destination().to_string());
+    }
+
+    #[test]
+    fn ids_are_distinct() {
+        let ids: HashSet<ConnectionId> = [
+            create_ipv4_packet(6, Ipv4Addr::new(1, 2, 3, 4)),
+            create_ipv4_packet(17, Ipv4Addr::new(1, 2, 3, 4)),
+            create_ipv4_packet(17, Ipv4Addr::new(1, 2, 3, 5)),
+            // same bits as 1.2.3.4
+            create_ipv6_packet(6, "::102:304".parse().unwrap()),
+            create_ipv6_packet(6, "::ffff:1.2.3.4".parse().unwrap()),
+            // duplicate
+            create_ipv4_packet(6, Ipv4Addr::new(1, 2, 3, 4)),
+        ]
+        .into_iter()
+        .map(|raw| id_of(raw).unwrap())
+        .collect();
+        assert_eq!(5, ids.len());
     }
 }

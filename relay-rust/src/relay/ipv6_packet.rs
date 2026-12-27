@@ -59,11 +59,6 @@ impl<'a> Ipv6Packet<'a> {
         self.raw
     }
 
-    #[inline]
-    pub fn headers_data(&self) -> (&Ipv6HeaderData, Option<&TransportHeaderData>) {
-        (&self.ipv6_header_data, self.transport_header_data.as_ref())
-    }
-
     pub fn headers(&self) -> (Ipv6Header<'_>, Option<TransportHeader<'_>>) {
         let transport_index = IPV6_HEADER_LENGTH;
         if let Some(ref transport_header_data) = self.transport_header_data {
