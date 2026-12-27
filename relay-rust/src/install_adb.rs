@@ -571,8 +571,11 @@ mod tests {
             );
             assert!(err.contains(expected), "{}", err);
         };
-        let redirect =
-            |url: &str| serve_with_headers("302 Found", &format!("Location: {}\r\n", url), b"");
+        let redirect = |url: &str| {
+            // without the length, some versions of curl wait for the end of the connection
+            let headers = format!("Location: {}\r\nContent-Length: 0\r\n", url);
+            serve_with_headers("302 Found", &headers, b"")
+        };
 
         download(&serve("200 OK", ARCHIVE), &file, false, &LIMITS).unwrap();
         assert_eq!(ARCHIVE, fs::read(&file).unwrap());
