@@ -88,8 +88,13 @@ public class UDPConnection extends AbstractConnection {
     private DatagramChannel createChannel() throws IOException {
         logi(TAG, "Open");
         DatagramChannel datagramChannel = DatagramChannel.open();
-        datagramChannel.configureBlocking(false);
-        datagramChannel.connect(getRewrittenDestination());
+        try {
+            datagramChannel.configureBlocking(false);
+            datagramChannel.connect(getRewrittenDestination());
+        } catch (IOException e) {
+            datagramChannel.close();
+            throw e;
+        }
         return datagramChannel;
     }
 

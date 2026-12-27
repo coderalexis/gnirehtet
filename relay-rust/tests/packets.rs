@@ -551,11 +551,23 @@ fn tcp_refused(network: Network) {
 }
 
 /// The connection fails for another reason (it is not possible to connect to the port 0).
-///
-/// Depending on the platform, the error is reported either immediately (as if there was no route to
-/// the destination) or asynchronously.
 fn tcp_connection_error(network: Network) {
+    tcp_connection_error_to(network, SocketAddr::new(network.host, 0));
+}
+
+/// It is not possible to connect to a broadcast address either.
+///
+/// There is no equivalent in IPv6: a TCP packet to a multicast address is dropped.
+#[test]
+fn ipv4_tcp_broadcast() {
+    tcp_connection_error_to(IPV4, SocketAddr::from((Ipv4Addr::BROADCAST, 80)));
+}
+
+/// Depending on the platform and on the destination, the error is reported either immediately (as if
+/// there was no route to the destination) or asynchronously.
+fn tcp_connection_error_to(network: Network, destination: SocketAddr) {
     let mut tcp_client = TcpClient::new(network, 0);
+    tcp_client.destination = destination;
     tcp_client.send(SYN, &SYN_OPTIONS, &[]);
     let packet = tcp_client.receive();
     assert_eq!(RST | ACK, packet.flags());
@@ -933,6 +945,7 @@ tests!(
     super::IPV4,
     tcp_syn_ack,
     tcp_refused,
+    tcp_connection_error,
     tcp_stray_packet,
     tcp_transfer,
     tcp_retransmission_after_duplicate_acks,

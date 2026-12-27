@@ -149,7 +149,7 @@ impl<'a> IpPacket<'a> {
         }
     }
 
-    #[inline]
+    #[cfg(test)]
     pub fn version(&self) -> u8 {
         match *self {
             IpPacket::V4(_) => 4,

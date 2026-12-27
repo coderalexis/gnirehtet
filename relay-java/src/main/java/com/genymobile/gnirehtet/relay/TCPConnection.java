@@ -184,8 +184,10 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     }
 
     /**
-     * Reject a packet which does not belong to any connection and does not open one (typically a packet received after its connection has
-     * been closed), without connecting to the network.
+     * Reject a packet which does not belong to any connection, without connecting to the network.
+     * <p>
+     * Either the packet does not open a connection (typically, it has been received after its connection has been closed), or its
+     * connection cannot be opened.
      *
      * @param client the client which sent the packet
      * @param packet the packet to reject
@@ -198,10 +200,17 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
         }
         Packetizer packetizer = createPacketizer(packet.getIpv4Header(), tcpHeader);
         TCPHeader responseHeader = (TCPHeader) packetizer.getResponseTransportHeader();
-        // make a RST in the window client
-        responseHeader.setSequenceNumber(tcpHeader.getAcknowledgementNumber());
-        responseHeader.setAcknowledgementNumber(0);
-        responseHeader.setFlags(TCPHeader.FLAG_RST);
+        if (tcpHeader.isSyn()) {
+            // the RST must acknowledge the SYN, otherwise the client ignores it (RFC 793)
+            responseHeader.setSequenceNumber(0);
+            responseHeader.setAcknowledgementNumber(tcpHeader.getSequenceNumber() + 1);
+            responseHeader.setFlags(TCPHeader.FLAG_RST | TCPHeader.FLAG_ACK);
+        } else {
+            // make a RST in the window client
+            responseHeader.setSequenceNumber(tcpHeader.getAcknowledgementNumber());
+            responseHeader.setAcknowledgementNumber(0);
+            responseHeader.setFlags(TCPHeader.FLAG_RST);
+        }
         // losing this packet is harmless
         client.sendToClient(packetizer.packetizeEmptyPayload());
     }
@@ -455,8 +464,13 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     private SocketChannel createChannel() throws IOException {
         logi(TAG, "Open");
         SocketChannel socketChannel = SocketChannel.open();
-        socketChannel.configureBlocking(false);
-        socketChannel.connect(getRewrittenDestination());
+        try {
+            socketChannel.configureBlocking(false);
+            socketChannel.connect(getRewrittenDestination());
+        } catch (IOException e) {
+            socketChannel.close();
+            throw e;
+        }
         return socketChannel;
     }
 

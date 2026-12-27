@@ -441,6 +441,11 @@ These identifiers are stored in a _connection id_
 ([`ConnectionId`][java/ConnectionId] | [`ConnectionId`][rust/connection]),
 used as a key to find or create the associated _connection_.
 
+If a TCP connection to the destination cannot be opened, even if the error is
+immediate (typically because there is no route), then the relay server replies
+with a RST, so that the applications know it without waiting for a timeout. In
+particular, they may fall back to the other IP version.
+
 [java/Router]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/Router.java
 [java/ConnectionId]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/ConnectionId.java
 [rust/Router]: relay-rust/src/relay/router.rs
@@ -573,10 +578,6 @@ The differences with IPv4 are:
  - The IP header has no checksum. The checksum of UDP, which is optional over IPv4
    (the relay server does not compute it), is mandatory.
  - `fd00::1` is mapped to `::1`, like `10.0.2.2` to `127.0.0.1`.
- - If the connection to the destination fails immediately (typically because there
-   is no route), then the relay server replies with a RST, so that the applications
-   fall back to IPv4 without waiting for a timeout. With IPv4, it drops the packet,
-   and the client tries again.
 
 The scope is the same as for IPv4: TCP and UDP connections initiated by the device,
 through the sockets of the computer. The following packets are dropped, and logged

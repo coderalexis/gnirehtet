@@ -57,6 +57,11 @@ public class Router {
             connection.sendToNetwork(packet);
         } catch (IOException e) {
             Log.e(TAG, "Cannot create connection, dropping packet", e);
+            if (packet.getTransportHeader() instanceof TCPHeader) {
+                // Typically, there is no route to the destination. The applications must know it immediately, instead of waiting for a
+                // timeout.
+                TCPConnection.reject(client, packet);
+            }
         }
     }
 

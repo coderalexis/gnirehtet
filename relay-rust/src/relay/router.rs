@@ -86,11 +86,10 @@ impl Router {
                     Ok(connection) => self.add(id, connection),
                     Err(err) => {
                         error!(target: TAG, "Cannot create route, dropping packet: {}", err);
-                        if ip_packet.version() == 6 && id.protocol() == Protocol::Tcp {
-                            // If this computer has no IPv6 connectivity, then the applications must
-                            // know it immediately, so that they use IPv4 instead of waiting for a
-                            // timeout. (There is no alternative to IPv4, so the packet is just
-                            // dropped: the client will try again.)
+                        if id.protocol() == Protocol::Tcp {
+                            // Typically, there is no route to the destination. The applications must
+                            // know it immediately, instead of waiting for a timeout. In particular,
+                            // they may then use the other IP version.
                             TcpConnection::reject(selector, client_channel, ip_packet);
                         }
                         return;
