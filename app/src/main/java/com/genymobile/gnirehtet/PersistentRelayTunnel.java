@@ -45,7 +45,11 @@ public class PersistentRelayTunnel implements Tunnel {
     private Tunnel receivingTunnel;
 
     public PersistentRelayTunnel(VpnService vpnService, RelayTunnelListener listener) {
-        provider = new RelayTunnelProvider(vpnService, listener);
+        this(new RelayTunnelProvider(vpnService, listener));
+    }
+
+    PersistentRelayTunnel(RelayTunnelProvider provider) {
+        this.provider = provider;
     }
 
     @Override

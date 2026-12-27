@@ -40,7 +40,7 @@ public class RelayTunnelProvider {
         this.listener = listener;
     }
 
-    public RelayTunnel getCurrentTunnel() throws IOException, InterruptedException {
+    public Tunnel getCurrentTunnel() throws IOException, InterruptedException {
         /*
          * To make sure that both the sending and receiving threads use the same tunnel, we must
          * guarantee that this method may not be called several times concurrently.
