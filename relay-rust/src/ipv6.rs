@@ -63,6 +63,19 @@ where
     Ok(format!("{},{}", routes, DEFAULT_IPV6_ROUTE))
 }
 
+/// Indicate whether an address of this computer may be used to reach the Internet.
+///
+/// A router may announce a unique local prefix (`fc00::/7`) and a default route while it has no
+/// IPv6 access to the Internet: having only such an address is not sufficient. (Some networks
+/// translate these addresses, but it is very uncommon, and an explicit route is still possible.)
+fn is_global(address: &Ipv6Addr) -> bool {
+    !address.is_unspecified()
+        && !address.is_loopback()
+        && !address.is_unicast_link_local()
+        && !address.is_unique_local()
+        && address.to_ipv4_mapped().is_none()
+}
+
 /// Check whether this computer has a route to the IPv6 Internet.
 ///
 /// Nothing is sent: connecting a UDP socket only selects a route and a local address.
@@ -70,13 +83,7 @@ pub fn check_connectivity() -> io::Result<()> {
     let socket = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))?;
     socket.connect((INTERNET_ADDRESS, 53))?;
     match socket.local_addr()? {
-        SocketAddr::V6(address)
-            if !address.ip().is_unspecified()
-                && !address.ip().is_loopback()
-                && !address.ip().is_unicast_link_local() =>
-        {
-            Ok(())
-        }
+        SocketAddr::V6(address) if is_global(address.ip()) => Ok(()),
         address => Err(io::Error::other(format!(
             "no global IPv6 address, only {}",
             address.ip()
@@ -180,6 +187,26 @@ mod tests {
             (vec![], vec!["fd00::1"]),
             split_dns_servers("fd00::1", Some("0.0.0.0/0"))
         );
+    }
+
+    #[test]
+    fn global_addresses() {
+        for address in ["2001:db8::1", "2a00:1450:4003:80e::200e", "2620:fe::fe"] {
+            assert!(is_global(&address.parse().unwrap()), "{}", address);
+        }
+        for address in [
+            "::",
+            "::1",
+            "fe80::1234",
+            // unique local addresses
+            "fc00::1",
+            "fd00::2",
+            "fd12:3456:789a:1::1",
+            "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "::ffff:192.168.1.2",
+        ] {
+            assert!(!is_global(&address.parse().unwrap()), "{}", address);
+        }
     }
 
     #[test]

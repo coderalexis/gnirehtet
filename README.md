@@ -327,7 +327,8 @@ its IPv6 traffic, add `-6` (or `--ipv6`) to `run`, `autorun`, `start`,
 This requires:
  - the **Rust** version of _Gnirehtet_ (the Java version only supports IPv4, so it
    reports an error);
- - **IPv6 connectivity on the computer**. Otherwise, the applications of the
+ - **IPv6 connectivity on the computer** (with a global address: a unique local
+   one, `fd…`, is not sufficient). Otherwise, the applications of the
    device would try to use IPv6 and wait for timeouts, so an error is printed,
    and only the IPv4 traffic is redirected. `./gnirehtet status` indicates
    whether the computer has IPv6 connectivity.
