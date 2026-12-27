@@ -110,33 +110,120 @@ started manually from the _Actions_ tab.
 
 #### Releases
 
-On GitHub, the workflow _Release_ builds everything (the application, the Java
-relay server, and the Rust relay server for Linux, Windows and macOS), creates
-the archives with [`scripts/package-release.py`](scripts/package-release.py),
-and creates a **draft** release with them. It is started by pushing a tag:
+On GitHub, the workflow [_Release_](.github/workflows/release.yml) builds
+everything: the application, the Java relay server, and the Rust relay server for
+Linux, Windows (x86-64 and ARM64) and macOS (Apple Silicon and Intel). It is
+started by pushing a tag, which must be the version of the sources:
 
     git tag -a v2.7.0 -m "Gnirehtet 2.7.0"
     git push origin v2.7.0
 
-Then review the draft release on GitHub, complete its notes, and publish it.
+It then:
+
+ 1. checks that the tag and all the versions declared by the sources are
+    consistent ([`scripts/release_info.py`](scripts/release_info.py));
+ 2. builds the relay servers, checks the format and the architecture of each
+    binary, and executes it if the runner supports it
+    ([`scripts/check-relay.py`](scripts/check-relay.py));
+ 3. waits for an approval, then signs the application with the release key;
+ 4. creates the archives and `SHA256SUMS`, provided that the application has the
+    version code required by the relay servers
+    ([`scripts/package-release.py`](scripts/package-release.py));
+ 5. creates a **draft** release, whose notes are `docs/releases/<tag>.md`,
+    completed by the list of the archives and by what has been executed or only
+    built.
+
+The macOS builds are optional: if there is no available runner, the release does
+not contain them (and the notes indicate it), but GitHub may report the whole run
+as failed. All the other jobs are mandatory.
+
+Before pushing the tag, and before publishing the draft, follow the checklist in
+[`docs/releases`](docs/releases/README.md).
+
+
+##### Test the workflow
+
+From the _Actions_ tab (_Run workflow_), or with `gh`, the workflow may be started
+for any branch. It never creates any tag or release in that case, the archives are
+only attached to the run:
+
+    # without the release key: the archives contain a debug application, signed with
+    # a temporary key. They must not be distributed.
+    gh workflow run release.yml --ref <branch> -f mode=unsigned-test
+
+    # with the release key (requires the environment below)
+    gh workflow run release.yml --ref master -f mode=signed-test
+
+
+##### Release key
 
 The application must be signed with a release key. Android only upgrades an
 installed application if the new version is signed with the same key, so
-create this key once, and keep the keystore and its passwords in a safe place:
+create this key once, and keep the keystore and its passwords in a safe place (with
+a backup: if it is lost, no installed application can be upgraded anymore):
 
     keytool -genkeypair -v -keystore gnirehtet-release.keystore \
         -alias gnirehtet -keyalg RSA -keysize 4096 -validity 10000
 
-Never commit the keystore. Give it to the workflow through the secrets of the
-repository:
+`keytool` asks for a single password, used for both the keystore and the key. Never
+commit the keystore. To know the fingerprint of the certificate, which is not
+secret:
 
-    base64 -w0 gnirehtet-release.keystore | gh secret set RELEASE_KEYSTORE_BASE64
-    gh secret set RELEASE_KEY_ALIAS --body gnirehtet
-    gh secret set RELEASE_STORE_PASSWORD
-    gh secret set RELEASE_KEY_PASSWORD
+    keytool -list -v -keystore gnirehtet-release.keystore -alias gnirehtet
 
-To build a signed application locally, pass the same values to gradle (or put
-them in `~/.gradle/gradle.properties`):
+The workflow reads the key from the secrets of an _environment_ named `release`.
+Unlike the secrets of the repository, they are only available to the job which signs
+the application, once it has been approved. **Create the environment before starting
+the workflow with the key**: otherwise, GitHub creates it without any protection.
+
+In the settings of the repository on GitHub:
+
+ 1. _Environments_ → _New environment_, named `release`;
+ 2. enable _Required reviewers_, add yourself, and keep _Prevent self-review_
+    disabled (if you are alone, nobody else can approve);
+ 3. in _Deployment branches and tags_, choose _Selected branches and tags_, then add
+    the branch `master` and the tag `v*`;
+ 4. _Save protection rules_.
+
+Or with `gh`:
+
+    gh api --method PUT repos/coderalexis/gnirehtet/environments/release --input - <<EOF
+    {
+      "reviewers": [{"type": "User", "id": $(gh api user --jq .id)}],
+      "prevent_self_review": false,
+      "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}
+    }
+    EOF
+    gh api --method POST -f name=master -f type=branch \
+        repos/coderalexis/gnirehtet/environments/release/deployment-branch-policies
+    gh api --method POST -f name='v*' -f type=tag \
+        repos/coderalexis/gnirehtet/environments/release/deployment-branch-policies
+
+Then add the secrets to this environment (_Add environment secret_, or the
+following commands: `gh` asks for the passwords, so that they are not stored in the
+history of the shell):
+
+    base64 -w0 gnirehtet-release.keystore |
+        gh secret set RELEASE_KEYSTORE_BASE64 --env release --repo coderalexis/gnirehtet
+    gh secret set RELEASE_KEY_ALIAS --env release --repo coderalexis/gnirehtet --body gnirehtet
+    gh secret set RELEASE_STORE_PASSWORD --env release --repo coderalexis/gnirehtet
+    gh secret set RELEASE_KEY_PASSWORD --env release --repo coderalexis/gnirehtet
+
+Do not define them in the secrets of the repository.
+
+Finally, start the workflow with `mode=signed-test`, approve the job _Sign the
+application_, and check that the fingerprint printed in the summary of the run is
+the one of your certificate.
+
+The releases up to v2.6.2 of this fork were signed with a development key: the
+first release signed with the release key cannot replace them, so the
+application must be uninstalled once (`gnirehtet uninstall`).
+
+
+##### Local builds
+
+To build a signed application locally, pass the values to gradle (or put them in
+`~/.gradle/gradle.properties`):
 
     ./gradlew :app:assembleRelease \
         -PRELEASE_STORE_FILE=/path/to/gnirehtet-release.keystore \
@@ -144,9 +231,10 @@ them in `~/.gradle/gradle.properties`):
         -PRELEASE_KEY_ALIAS=gnirehtet \
         -PRELEASE_KEY_PASSWORD=...
 
-The releases up to v2.6.2 of this fork were signed with a development key: the
-first release signed with the release key cannot replace them, so the
-application must be uninstalled once (`gnirehtet uninstall`).
+The script `./release` builds the archives locally, for Linux and Windows x86-64
+only. The binaries are not the ones of the workflow (the Linux one is not statically
+linked, and the Windows one is [cross-compiled](#cross-compile-the-rust-relay-server-from-linux-to-windows)),
+so it is not used to make the releases.
 
 
 #### Cross-compile the Rust relay server from Linux to Windows
