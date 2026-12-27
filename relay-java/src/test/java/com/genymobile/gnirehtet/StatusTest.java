@@ -102,6 +102,15 @@ public class StatusTest {
     }
 
     @Test
+    public void testUserLocked() {
+        Assert.assertTrue(Status.isUserLocked("RUNNING_LOCKED\n"));
+        Assert.assertTrue(Status.isUserLocked("RUNNING_UNLOCKING\n"));
+        Assert.assertFalse(Status.isUserLocked("RUNNING_UNLOCKED\n"));
+        Assert.assertFalse(Status.isUserLocked("Error: unknown command 'get-started-user-state'\n"));
+        Assert.assertFalse(Status.isUserLocked(""));
+    }
+
+    @Test
     public void testAdbVersion() {
         Assert.assertEquals(new Status.AdbVersion("1.0.41", "36.0.2-14143358"), Status.parseAdbVersion(TestData.read("adb/version.txt")));
         // before 1.0.36, there was only one line

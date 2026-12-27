@@ -575,13 +575,17 @@ fn cmd_autostart(options: &StartOptions) -> Result<(), CommandExecutionError> {
     Ok(())
 }
 
-/// Wait until Android has started: a device is available via adb several seconds before the
-/// application can be installed or started.
+/// Wait until the application can be started: a device is available via adb several seconds before
+/// the end of its boot.
+///
+/// In addition, if it is protected (by a PIN code for example), then no application can be started
+/// before the user unlocks it for the first time.
 fn wait_until_booted(serial: &str) -> Result<(), CommandExecutionError> {
-    const TIMEOUT: Duration = Duration::from_secs(180);
-    const INTERVAL: Duration = Duration::from_secs(1);
+    const BOOT_TIMEOUT: Duration = Duration::from_secs(180);
+    const BOOT_INTERVAL: Duration = Duration::from_secs(1);
+    const LOCKED_INTERVAL: Duration = Duration::from_secs(3);
 
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + BOOT_TIMEOUT;
     let mut waiting = false;
     // if the device is disconnected, then this is an error: it will be detected again
     while adb_output(Some(serial), vec!["shell", "getprop", "sys.boot_completed"])?.trim() != "1" {
@@ -591,9 +595,27 @@ fn wait_until_booted(serial: &str) -> Result<(), CommandExecutionError> {
         }
         if Instant::now() > deadline {
             warn!(target: TAG, "Device {} is still starting, trying anyway", serial);
-            break;
+            return Ok(());
         }
-        thread::sleep(INTERVAL);
+        thread::sleep(BOOT_INTERVAL);
+    }
+
+    let mut waiting = false;
+    // this command does not exist before Android 7, neither does this kind of protection
+    while adb_output(
+        Some(serial),
+        vec!["shell", "am", "get-started-user-state", "0"],
+    )
+    .is_ok_and(|state| status::is_user_locked(&state))
+    {
+        if !waiting {
+            info!(
+                target: TAG,
+                "Device {} has been restarted: unlock it to start the client", serial
+            );
+            waiting = true;
+        }
+        thread::sleep(LOCKED_INTERVAL);
     }
     Ok(())
 }

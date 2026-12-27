@@ -42,6 +42,7 @@ public final class Main {
 
     private static final int BOOT_TIMEOUT_MS = 180000;
     private static final int BOOT_POLL_INTERVAL_MS = 1000;
+    private static final int LOCKED_POLL_INTERVAL_MS = 3000;
 
     private Main() {
         // not instantiable
@@ -351,7 +352,10 @@ public final class Main {
     }
 
     /**
-     * Wait until Android has started: a device is available via adb several seconds before the application can be installed or started.
+     * Wait until the application can be started: a device is available via adb several seconds before the end of its boot.
+     * <p>
+     * In addition, if it is protected (by a PIN code for example), then no application can be started before the user unlocks it for the
+     * first time.
      */
     private static void waitUntilBooted(String serial) throws InterruptedException, IOException, CommandExecutionException {
         long start = System.nanoTime();
@@ -364,9 +368,19 @@ public final class Main {
             }
             if (System.nanoTime() - start > TimeUnit.MILLISECONDS.toNanos(BOOT_TIMEOUT_MS)) {
                 Log.w(TAG, "Device " + serial + " is still starting, trying anyway");
-                break;
+                return;
             }
             Thread.sleep(BOOT_POLL_INTERVAL_MS);
+        }
+
+        waiting = false;
+        // this command does not exist before Android 7, neither does this kind of protection
+        while (Status.isUserLocked(adbOutput(serial, "shell", "am", "get-started-user-state", "0"))) {
+            if (!waiting) {
+                Log.i(TAG, "Device " + serial + " has been restarted: unlock it to start the client");
+                waiting = true;
+            }
+            Thread.sleep(LOCKED_POLL_INTERVAL_MS);
         }
     }
 

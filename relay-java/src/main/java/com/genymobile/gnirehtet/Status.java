@@ -201,6 +201,16 @@ public final class Status {
     }
 
     /**
+     * Indicate whether the device has not been unlocked since its boot.
+     *
+     * @param state the output of {@code am get-started-user-state}
+     * @return {@code true} if no application can be started yet
+     */
+    public static boolean isUserLocked(String state) {
+        return List.of("BOOTING", "RUNNING_LOCKED", "RUNNING_UNLOCKING").contains(state.trim());
+    }
+
+    /**
      * Parse the output of {@code adb version}.
      *
      * @param output the output

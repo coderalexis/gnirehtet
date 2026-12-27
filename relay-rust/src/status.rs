@@ -123,6 +123,12 @@ pub fn parse_devices(devices: &str) -> Vec<Device> {
         .collect()
 }
 
+/// Indicate whether the device has not been unlocked since its boot, from the output of
+/// `am get-started-user-state`.
+pub fn is_user_locked(state: &str) -> bool {
+    ["BOOTING", "RUNNING_LOCKED", "RUNNING_UNLOCKING"].contains(&state.trim())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdbVersion {
     /// Version of adb, like `1.0.41`.
@@ -320,6 +326,17 @@ mod tests {
         }
         let missing = "Unable to find package: com.genymobile.gnirehtet\n";
         assert_eq!(None, parse_version_code(missing));
+    }
+
+    #[test]
+    fn user_locked() {
+        assert!(is_user_locked("RUNNING_LOCKED\n"));
+        assert!(is_user_locked("RUNNING_UNLOCKING\n"));
+        assert!(!is_user_locked("RUNNING_UNLOCKED\n"));
+        assert!(!is_user_locked(
+            "Error: unknown command 'get-started-user-state'\n"
+        ));
+        assert!(!is_user_locked(""));
     }
 
     #[test]
