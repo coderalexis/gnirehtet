@@ -83,12 +83,33 @@ It is available in the [Android SDK platform tools][platform-tools].
 On Debian-based distros, you can alternatively install the package
 `android-tools-adb`.
 
-On Windows, if you need `adb` only for this application, just download the
-[platform-tools][platform-tools-windows] and extract the following files to the
-_gnirehtet_ directory:
+If you need `adb` only for this application, _gnirehtet_ can download it for you
+(on Windows, on MacOS and on Linux x86-64):
+
+    ./gnirehtet install-adb
+
+It is never downloaded automatically. This command displays the URL (the
+[platform-tools] published by Google), the license, the files and the directory
+where they will be installed (`platform-tools`, next to _gnirehtet_), then asks for a
+confirmation. In scripts, add `--yes`: this implies that you accept the license.
+
+To do it manually on Windows, download the [platform-tools][platform-tools-windows]
+and extract the following files to the _gnirehtet_ directory:
  - `adb.exe`
  - `AdbWinApi.dll`
  - `AdbWinUsbApi.dll`
+
+_Gnirehtet_ uses the first `adb` found in these locations:
+
+ 1. the environment variable `ADB` (the path of the executable, or its name in
+    `PATH`). If it is defined but invalid, this is an error;
+ 2. the directory of _gnirehtet_, and its subdirectory `platform-tools`;
+ 3. the directories of `PATH`;
+ 4. the subdirectory `platform-tools` of `ANDROID_HOME`, then of `ANDROID_SDK_ROOT`;
+ 5. the default directory of the Android SDK: `%LOCALAPPDATA%\Android\Sdk` on
+    Windows, `~/Library/Android/sdk` on MacOS, `~/Android/Sdk` on Linux.
+
+`./gnirehtet status --json` indicates which one is used.
 
 Make sure you [enabled adb debugging][enable-adb] on your device(s).
 
@@ -105,8 +126,8 @@ Make sure you [enabled adb debugging][enable-adb] on your device(s).
 Download the [latest release][latest] of this fork in the flavor you want.
 
 _The source code contains changes which are not released yet (retransmission of
-lost packets, `status` command, automatic DNS servers, IPv6...). To use them,
-[build the project from sources](#build-this-fork)._
+lost packets, `status` command, automatic DNS servers, IPv6, `install-adb`...). To
+use them, [build the project from sources](#build-this-fork)._
 
 [latest]: https://github.com/coderalexis/gnirehtet/releases/latest
 
@@ -142,8 +163,8 @@ are still available [on its own releases page][upstream-releases].
 If there is no archive for your computer yet, use the _Java_ version or
 [build the project from sources](#build-this-fork).
 
-Each archive contains both the relay server and the application, and the release
-also contains the SHA-256 of all the archives. To check a downloaded file:
+Each archive contains both the relay server and the application (and, from the next
+releases, the license), and the release also contains the SHA-256 of all the archives. To check a downloaded file:
 
     sha256sum gnirehtet-rust-linux64-v2.6.2.zip      # Linux
     shasum -a 256 gnirehtet-rust-macos-arm64-v2.6.2.zip      # MacOS
@@ -309,11 +330,14 @@ Alternatively, you can enable reverse tethering for all connected devices
 
     ./gnirehtet autorun
 
+It handles each device independently: it sets up its connection again if it is
+unplugged and plugged back, or if `adb` is restarted. If a device is restarted, then
+it waits until you unlock it.
+
 
 ## Run
 
-You can execute the actions separately (it may be useful if you want to reverse
-tether several devices simultaneously).
+You can execute the actions separately.
 
 Start the relay server and keep it open:
 
@@ -321,44 +345,78 @@ Start the relay server and keep it open:
 
 Install the `apk` on your Android device:
 
-    ./gnirehtet install [serial]
+    ./gnirehtet install
 
 In another terminal, for each client, execute:
 
-    ./gnirehtet start [serial]
+    ./gnirehtet start
 
 To stop a client:
 
-    ./gnirehtet stop [serial]
+    ./gnirehtet stop
 
 To reset the tunnel (useful to get the connection back when a device is
 unplugged and plugged back while gnirehtet is active):
 
-    ./gnirehtet tunnel [serial]
+    ./gnirehtet tunnel
 
-With `gnirehtet run`, this is done automatically whenever the device is plugged
-back.
+With `gnirehtet run` and `gnirehtet autorun`, this is done automatically.
 
 If something does not work, check every link of the chain (device, client,
 tunnel, relay server, VPN, DNS servers):
 
-    ./gnirehtet status [serial]
+    ./gnirehtet status
 
 It reports what is wrong, and how to fix it. For more details about what
 happens, add `-v` (or `-vv`) to any command to print debug logs.
+
+To use the result in a program, call `./gnirehtet status --json`. It reports the
+state of all the devices, in a [documented format](DEVELOP.md#status-as-json).
 
 By default, the device uses the DNS servers of the computer (or `8.8.8.8` if
 they cannot be detected). To use other ones:
 
     ./gnirehtet run -d 1.1.1.1,8.8.8.8
 
-The _serial_ parameter is required only if `adb devices` outputs more than one
-device.
-
 For advanced options, call `./gnirehtet` without arguments to get more details.
 
-In scripts, note that the exit code is not 0 on error, in particular 1 if the
-command does not exist, and 2 if its arguments are invalid.
+
+### Several devices
+
+If `adb devices` outputs more than one device, then select one by its serial with
+`-s` (or without: `./gnirehtet start 0123456789abcdef`):
+
+    ./gnirehtet start -s 0123456789abcdef
+
+This does not change anything on the other devices. `run` always handles a single
+device: without any serial, it fails if there are several ones.
+
+A single relay server handles all the devices. To reverse tether several ones, either
+execute `./gnirehtet autorun`, or start the relay server once, then start each client:
+
+    ./gnirehtet relay
+    ./gnirehtet start -s 0123456789abcdef      # in another terminal
+    ./gnirehtet start -s emulator-5554
+
+Several relay servers may also be executed at the same time, but on different ports,
+for example `./gnirehtet run -s 0123456789abcdef` and
+`./gnirehtet run -s emulator-5554 -p 31417`.
+
+
+### Exit codes
+
+| Exit code | Meaning |
+|---|---|
+| 0 | success (also after _Ctrl+C_ with the Rust version) |
+| 1 | the command does not exist |
+| 2 | the arguments are invalid |
+| 3 | the execution failed (`adb` is not found or fails, the port is not available, `install-adb` is cancelled...) |
+
+`status` and `status --json` return 0 whenever they have printed their report, even
+if something does not work: read the report to know it.
+
+These codes are the same for the Rust and Java versions (in the releases up to v2.6.2, the
+Java version returns 0 instead of 1 or 2, and 1 instead of 3).
 
 
 ### IPv6
@@ -431,7 +489,8 @@ To stop a client:
 
 ## Environment variables
 
-`ADB` defines a custom path to the `adb` executable:
+`ADB` defines a custom path to the `adb` executable (see [where it is searched
+otherwise](#adb)):
 
 ```bash
 ADB=/path/to/my/adb ./gnirehtet run

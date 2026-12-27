@@ -107,6 +107,18 @@ between two executions. The reference results are in
 On GitHub, the workflow _End-to-end tests_ runs it on an emulator; it must be
 started manually from the _Actions_ tab.
 
+Another script, [`scripts/e2e-multi-device`](scripts/e2e-multi-device), requires two
+devices connected at the same time (for example a phone and an emulator). It executes
+the commands on one of them, and checks that the connection of the other one is not
+disturbed. It also restarts the adb server:
+
+    E2E_SERIALS="0123456789abcdef emulator-5554" \
+        scripts/e2e-multi-device relay-rust/target/release/gnirehtet
+
+What cannot be tested automatically (unplugging the cable, suspending the computer...) is
+listed in [`docs/benchmarks/pendiente-hardware.md`](docs/benchmarks/pendiente-hardware.md)
+(in Spanish).
+
 
 #### Releases
 
@@ -126,7 +138,8 @@ It then:
     binary, and executes it if the runner supports it
     ([`scripts/check-relay.py`](scripts/check-relay.py));
  3. waits for an approval, then signs the application with the release key;
- 4. creates the archives and `SHA256SUMS`, provided that the application has the
+ 4. creates the archives (containing the relay server, the application and the
+    [license](LICENSE)) and `SHA256SUMS`, provided that the application has the
     version code required by the relay servers
     ([`scripts/package-release.py`](scripts/package-release.py));
  5. creates a **draft** release, whose notes are `docs/releases/<tag>.md`,
@@ -370,6 +383,189 @@ synchronization to handle packets.
 [asynchronous I/O]: https://en.wikipedia.org/wiki/Asynchronous_I/O
 [Java NIO]: https://en.wikipedia.org/wiki/New_I/O_%28Java%29
 [Rust mio]: https://docs.rs/mio/0.6.10/mio/
+
+
+### Command line
+
+The relay server and the commands which control the devices are in the same program. The
+commands execute `adb` ([`Main`][java/Main] | [`main.rs`][rust/main]), which is searched
+by [`AdbFinder`][java/AdbFinder] | [`adb.rs`][rust/adb] (the locations are listed in the
+[README](README.md#adb)).
+
+[java/Main]: relay-java/src/main/java/com/genymobile/gnirehtet/Main.java
+[rust/main]: relay-rust/src/main.rs
+[java/AdbFinder]: relay-java/src/main/java/com/genymobile/gnirehtet/AdbFinder.java
+[rust/adb]: relay-rust/src/adb.rs
+
+
+#### Detection of the devices
+
+`run`, `autorun` and `autostart` are notified when a device is connected
+([`AdbMonitor`][java/AdbMonitor] | [`adb_monitor.rs`][rust/adb-monitor]): they connect to
+the adb server (on the port `ANDROID_ADB_SERVER_PORT`, or 5037) and send the request
+`host:track-devices`. The adb server then sends the list of devices whenever it changes.
+
+If the connection is lost, the adb server is started again, and the devices are considered
+as new ones, even if they are the same as before: the tunnels do not survive to a restart of
+the adb server. There is always a delay before a new attempt, from 1 to 30 seconds
+depending on the number of consecutive failures.
+
+`autostart` then waits for the end of the boot of the device, and for its first unlock:
+no application can be started before.
+
+[java/AdbMonitor]: relay-java/src/main/java/com/genymobile/gnirehtet/AdbMonitor.java
+[rust/adb-monitor]: relay-rust/src/adb_monitor.rs
+
+
+#### Status as JSON
+
+`gnirehtet status --json` prints a JSON object on the standard output (the logs are printed
+on the standard error). It only contains ASCII characters. For example:
+
+```json
+{
+  "schema": 1,
+  "relay_type": "rust",
+  "ok": false,
+  "adb": {
+    "found": true,
+    "path": "/usr/bin/adb",
+    "source": "path",
+    "version": "1.0.41",
+    "platform_tools_version": "36.0.2-14143358",
+    "error": null
+  },
+  "relay": {
+    "port": 31416,
+    "listening": true
+  },
+  "required_apk_version_code": 15,
+  "dns": {
+    "source": "detected",
+    "servers": [
+      {
+        "address": "192.168.0.1",
+        "answers": true
+      }
+    ]
+  },
+  "ipv6": {
+    "supported": true,
+    "connectivity": false,
+    "error": "Network is unreachable (os error 101)"
+  },
+  "devices": [
+    {
+      "serial": "0123456789abcdef",
+      "state": "device",
+      "ok": true,
+      "apk": {
+        "installed": true,
+        "version_code": 15,
+        "compatible": true
+      },
+      "tunnel": {
+        "present": true,
+        "port": 31416
+      },
+      "vpn": {
+        "active": true,
+        "families": [
+          "ipv4"
+        ],
+        "dns": [
+          "192.168.0.1"
+        ]
+      }
+    },
+    {
+      "serial": "emulator-5554",
+      "state": "offline",
+      "ok": false,
+      "apk": null,
+      "tunnel": null,
+      "vpn": null
+    }
+  ]
+}
+```
+
+All the fields are always present, possibly `null`:
+
+| Field | Type | Description |
+|---|---|---|
+| `schema` | number | version of this format, see below |
+| `relay_type` | string | `rust` or `java` |
+| `ok` | boolean | the relay server listens, there is at least one device, and all the reported ones are `ok` |
+| `adb.found` | boolean | adb has been found |
+| `adb.path` | string or null | path of adb |
+| `adb.source` | string or null | how it has been found: `adb_variable`, `program_directory`, `path`, `android_home`, `android_sdk_root` or `default_sdk` |
+| `adb.version` | string or null | version of adb (`null` if it could not be executed) |
+| `adb.platform_tools_version` | string or null | version of the platform tools (`null` if it is not printed by this version of adb) |
+| `adb.error` | string or null | why adb is not found or not usable |
+| `relay.port` | number | the port given by `-p`, or the default one |
+| `relay.listening` | boolean | something listens on this port of this computer |
+| `required_apk_version_code` | number | version code of the application required by this relay server |
+| `dns.source` | string | `detected` (the DNS servers of this computer), `option` (`-d`) or `default` (8.8.8.8, because they could not be detected) |
+| `dns.servers[].address` | string | IP address |
+| `dns.servers[].answers` | boolean | it answers to a query sent by this computer |
+| `ipv6.supported` | boolean | this relay server supports IPv6 (`false` for the Java version) |
+| `ipv6.connectivity` | boolean or null | this computer has IPv6 connectivity, so `-6` can be used (`null` for the Java version, which does not check it) |
+| `ipv6.error` | string or null | why IPv6 is not available |
+| `devices[]` | array | all the devices listed by adb, or only the one given by its serial |
+| `devices[].serial` | string | serial of the device |
+| `devices[].state` | string | state reported by adb: `device` (usable), `unauthorized`, `offline`, `no permissions`... or `not_found` if the requested serial is not listed |
+| `devices[].ok` | boolean | the application is compatible, the tunnel targets `relay.port` and the VPN is active |
+| `devices[].apk` | object or null | the application |
+| `devices[].apk.installed` | boolean | it is installed |
+| `devices[].apk.version_code` | number or null | version code of the installed application |
+| `devices[].apk.compatible` | boolean | this is the required version code |
+| `devices[].tunnel` | object or null | the `adb reverse` tunnel |
+| `devices[].tunnel.present` | boolean | it is set up |
+| `devices[].tunnel.port` | number or null | port of this computer targeted by the tunnel |
+| `devices[].vpn` | object or null | the VPN of the application |
+| `devices[].vpn.active` | boolean | it is active |
+| `devices[].vpn.families` | array of strings | IP versions redirected by the VPN: `ipv4`, `ipv6` |
+| `devices[].vpn.dns` | array of strings or null | DNS servers used by the VPN (`null` if it is not active, or if they could not be read on this version of Android) |
+
+`apk`, `tunnel` and `vpn` are `null` if the state of the device is not `device`, or if the
+information could not be retrieved.
+
+`schema` is incremented if a field is removed or if its meaning changes, but not if a field or
+a possible value of `state` or `source` is added: ignore the unknown ones. The exit code is 0
+if the report has been printed, whatever it contains (see the
+[exit codes](README.md#exit-codes)).
+
+The parsers are tested with outputs of real devices, and both versions must generate the files
+of [`testdata/status`](testdata).
+
+
+#### Installation of adb
+
+`install-adb` ([`AdbInstaller`][java/AdbInstaller] | [`install_adb.rs`][rust/install-adb])
+downloads the archive of the platform tools published by Google for the current system, and
+only extracts adb, the files it requires and its notices. They are written to the
+directory `platform-tools` next to the program: this is where the program itself is, so the
+user knows about it and can remove it easily, and it is one of the first locations searched.
+
+The archive has no published checksum (this is always the latest version), so its
+authenticity only relies on HTTPS. The checksum of each extracted file is verified, and
+nothing is written to the destination if the archive is not the expected one.
+
+In **Java**, the runtime provides everything. In **Rust**, the download is delegated to
+`curl`, provided by Windows and macOS (or to `wget`, on the Linux distributions which do
+not install `curl`), because an implementation of TLS would be far bigger than the rest of the
+program. The archive is read by [`zip.rs`][rust/zip], and decompressed by `miniz_oxide`: there
+is no common tool to extract a ZIP file on every system. All of this adds about 80 KB to the
+executable.
+
+For the tests, `GNIREHTET_TEST_ADB_URL` replaces the URL of the directory containing the
+archives, so that nothing is downloaded from the Internet. Do not use it for anything else: it
+also allows HTTP.
+
+[java/AdbInstaller]: relay-java/src/main/java/com/genymobile/gnirehtet/AdbInstaller.java
+[rust/install-adb]: relay-rust/src/install_adb.rs
+[rust/zip]: relay-rust/src/zip.rs
 
 
 ### Selector
