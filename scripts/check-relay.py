@@ -12,6 +12,9 @@ The last argument is the file to check. Its header must match the target. With
 which accepts a client. Without --run, it is recorded as "not executed": only
 use it if this computer cannot execute this architecture.
 
+The version code of the application required by the relay server is read from
+the output of "status --json" with --run, and from the sources otherwise.
+
 scripts/package-release.py --report reads the resulting JSON file.
 """
 import argparse
@@ -30,6 +33,7 @@ import release_info
 from release_info import ReleaseError
 
 START_TIMEOUT = 30  # seconds
+STATUS_TIMEOUT = 60  # it waits for the answers of the DNS servers
 
 ELF_MACHINES = {62: "x86_64", 183: "aarch64"}
 PE_MACHINES = {0x8664: "x86_64", 0xAA64: "aarch64"}
@@ -103,6 +107,28 @@ def check_usage(command, arguments):
                            % (command + arguments, result.returncode, output))
 
 
+def read_required_version_code(command):
+    """Ask the relay server for the version code of the application it requires."""
+    # adb is not necessary: do not start it
+    env = dict(os.environ, ADB=os.path.join(tempfile.gettempdir(), "gnirehtet-missing-adb"))
+    result = subprocess.run(command + ["status", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            env=env, timeout=STATUS_TIMEOUT)
+    try:
+        return str(int(json.loads(result.stdout)["required_apk_version_code"]))
+    except (ValueError, KeyError, TypeError) as e:
+        raise ReleaseError("Could not read the output of status --json (exit code %d): %r\n%s"
+                           % (result.returncode, e, result.stdout.decode(errors="replace")))
+
+
+def kill_tree(process):
+    """Kill a process and its children: java may be a launcher which starts the actual one."""
+    if os.name == "nt" and process.poll() is None:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], stdout=subprocess.DEVNULL, check=False)
+    # harmless if it is already terminated
+    process.kill()
+    process.wait()
+
+
 def connect(process, port):
     """Connect as the Android application does, and return the client id sent by the relay server."""
     deadline = time.monotonic() + START_TIMEOUT
@@ -137,8 +163,7 @@ def check_relay(command):
                 raise ReleaseError("The relay server stopped (exit code %d)" % process.returncode)
             print("The relay server accepted the client #%d" % client_id)
         finally:
-            process.kill()
-            process.wait()
+            kill_tree(process)
             log.seek(0)
             print(log.read().decode(errors="replace"))
 
@@ -161,10 +186,15 @@ def main():
     description = check_header(path, data, args.target)
     print("%s: %s, %d bytes" % (path, description, len(data)))
 
+    required_version_code = release_info.required_version_code("java" if args.target == "java" else "rust")
     if args.run:
         command = args.command[:-1] + [os.path.abspath(path)]
         check_usage(command, [])
         check_usage(command, ["--help"])
+        actual = read_required_version_code(command)
+        if actual != required_version_code:
+            raise ReleaseError("%s requires the version code %s, but the sources declare %s: it is not up to date"
+                               % (path, actual, required_version_code))
         check_relay(command)
 
     info = {
@@ -175,7 +205,8 @@ def main():
         "executed": args.run,
         "runner": " ".join(filter(None, (os.environ.get("RUNNER_OS"), os.environ.get("RUNNER_ARCH")))),
         "commit": os.environ.get("GITHUB_SHA", ""),
-        "required_apk_version_code": release_info.required_version_code("java" if args.target == "java" else "rust"),
+        "required_apk_version_code": required_version_code,
+        "required_apk_version_code_source": "binary" if args.run else "sources",
         "size": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
     }

@@ -136,7 +136,8 @@ It then:
     consistent ([`scripts/release_info.py`](scripts/release_info.py));
  2. builds the relay servers, checks the format and the architecture of each
     binary, and executes it if the runner supports it
-    ([`scripts/check-relay.py`](scripts/check-relay.py));
+    ([`scripts/check-relay.py`](scripts/check-relay.py)): it must start, accept a
+    client, and require the expected version of the application;
  3. waits for an approval, then signs the application with the release key;
  4. creates the archives (containing the relay server, the application and the
     [license](LICENSE)) and `SHA256SUMS`, provided that the application has the

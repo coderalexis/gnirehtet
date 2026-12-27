@@ -14,6 +14,10 @@ name: Release
 #   RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS,
 #   RELEASE_KEY_PASSWORD
 # Only the job "sign" can read them, after the approval required by the environment.
+#
+# The actions are designated by the hash of a commit: a tag may be moved. To update them,
+# find the hash of the new version with:
+#   gh api repos/<owner>/<action>/commits/<tag> --jq .sha
 on:
   push:
     tags:
@@ -44,18 +48,23 @@ jobs:
       mode: ${{ steps.prepare.outputs.mode }}
       version: ${{ steps.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check the versions
         id: prepare
         env:
-          MODE: ${{ inputs.mode || 'unsigned-test' }}
+          MODE: ${{ inputs.mode }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
             MODE=release
             python3 scripts/release_info.py --tag "$GITHUB_REF_NAME"
             version="$GITHUB_REF_NAME"
           else
+            # in particular, "release" must never be accepted here
+            case "$MODE" in
+              unsigned-test | signed-test) ;;
+              *) echo "::error::Unexpected mode"; exit 1 ;;
+            esac
             name="$(python3 scripts/release_info.py)"
             version="v$name-$MODE-${GITHUB_SHA::7}"
           fi
@@ -131,7 +140,7 @@ jobs:
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust (stable)
         run: |
@@ -159,7 +168,7 @@ jobs:
             --info out/build-info.json out/${{ matrix.binary }}
 
       - name: Upload the binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-${{ matrix.name }}
           path: out/
@@ -170,16 +179,20 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Set up Gradle (with cache)
-        uses: gradle/actions/setup-gradle@v6
+      # Without any cache: the application to be signed must not depend on what another
+      # workflow has written.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-disabled: true
 
       # the release key is not available here: the application is signed by the next job
       - name: Build
@@ -193,14 +206,14 @@ jobs:
             --info java/build-info.json java -jar java/gnirehtet.jar
 
       - name: Upload the Java relay
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: relay-java
           path: java/
           if-no-files-found: error
 
       - name: Upload the unsigned application
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-unsigned
           path: app/build/outputs/apk/release/gnirehtet-release-unsigned.apk
@@ -208,7 +221,7 @@ jobs:
 
       - name: Upload the debug application (not for distribution)
         if: needs.prepare.outputs.mode == 'unsigned-test'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-debug
           path: app/build/outputs/apk/debug/gnirehtet-debug.apk
@@ -218,12 +231,12 @@ jobs:
   sign:
     name: Sign the application
     needs: [prepare, app-and-relay-java]
-    if: needs.prepare.outputs.mode != 'unsigned-test'
+    if: needs.prepare.outputs.mode == 'signed-test' || needs.prepare.outputs.mode == 'release'
     runs-on: ubuntu-latest
     environment: release
     steps:
       - name: Download the unsigned application
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: app-unsigned
 
@@ -250,7 +263,7 @@ jobs:
             --out gnirehtet.apk gnirehtet-release-unsigned.apk
 
       - name: Upload the signed application
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-signed
           path: gnirehtet.apk
@@ -269,10 +282,10 @@ jobs:
       MODE: ${{ needs.prepare.outputs.mode }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download the artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
 
@@ -335,14 +348,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the archives
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ needs.prepare.outputs.mode == 'release' && 'release-archives' || format('NOT-FOR-DISTRIBUTION-{0}', needs.prepare.outputs.mode) }}
           path: dist/
           if-no-files-found: error
 
       - name: Upload the report
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: report
           path: report.md
@@ -360,16 +373,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download the archives
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-archives
           path: dist
 
       - name: Download the report
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: report
 
