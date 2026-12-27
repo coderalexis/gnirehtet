@@ -38,6 +38,9 @@
 #                   (anyway, it is not installed again if it is identical)
 #   GNIREHTET_TEST_DROP_EVERY=N  make the relay server drop one data packet out
 #                   of N, to test its retransmission
+#   E2E_VERBOSE     if set to 1, print the debug logs of the relay server, to
+#                   check the number of retransmitted packets (this is slower:
+#                   do not compare the throughput with other executions)
 #   ADB             path to adb (default: adb)
 
 set -u
@@ -221,7 +224,9 @@ report info "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" "commit=$(git -C "$SCRIPTS" de
 
 # --- start -----------------------------------------------------------------
 
-"${RELAY[@]}" relay > "$RELAY_LOG" 2>&1 &
+relay_args=(relay)
+[ "${E2E_VERBOSE:-}" = 1 ] && relay_args+=(-v)
+"${RELAY[@]}" "${relay_args[@]}" > "$RELAY_LOG" 2>&1 &
 relay_pid=$!
 sleep 3
 if ! kill -0 "$relay_pid" 2> /dev/null; then
@@ -253,8 +258,12 @@ for i in $(seq 1 20); do
     sleep 0.5
 done
 check "the VPN is active after 'start'" tun_up
+dev ip addr show tun0 | grep -q 'inet6 fd00::2'
+has_ipv6=$?
 if [[ $families == *6* ]]; then
-    check "the VPN has an IPv6 address" sh -c "echo '$(dev ip addr show tun0)' | grep -q 'inet6 fd00::2'"
+    check "the VPN has an IPv6 address" [ $has_ipv6 -eq 0 ]
+else
+    check "the VPN has no IPv6 address" [ $has_ipv6 -ne 0 ]
 fi
 
 status=$(relay status 2>&1)
@@ -452,6 +461,16 @@ check "the server did not get any unexpected or aborted connection ($errors)" [ 
 
 relay stop > /dev/null 2>&1
 sleep 4
+if [ "${E2E_VERBOSE:-}" = 1 ]; then
+    # logged for every connection when it is closed
+    retransmitted=$(sed -n 's/.* data packets sent to client, including \([0-9]*\) retransmitted.*/\1/p' "$RELAY_LOG" |
+        awk '{ sum += $1 } END { print sum + 0 }')
+    if [ -n "${GNIREHTET_TEST_DROP_EVERY:-}" ]; then
+        check "the relay server retransmitted some packets ($retransmitted)" [ "$retransmitted" -gt 0 ]
+    else
+        echo "[INFO] the relay server retransmitted $retransmitted packets"
+    fi
+fi
 tun_up
 check "the VPN is closed after 'stop'" [ $? -ne 0 ]
 relay stop > /dev/null 2>&1
