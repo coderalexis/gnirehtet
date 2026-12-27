@@ -573,7 +573,7 @@ impl TcpConnection {
         let data_offset = ((raw.len() - tcp_index) / 4) as u8;
         raw[tcp_index + 12] = (raw[tcp_index + 12] & 0x0F) | (data_offset << 4);
 
-        let mut ipv4_packet = Ipv4Packet::parse(&mut raw);
+        let mut ipv4_packet = Ipv4Packet::parse(&mut raw).expect("Invalid SYN/ACK packet");
         ipv4_packet.compute_checksums();
         if let Err(err) = Self::send_to_client(&self.client, selector, &ipv4_packet) {
             // the client will retransmit its SYN

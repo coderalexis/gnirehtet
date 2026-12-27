@@ -44,13 +44,29 @@ pub enum Protocol {
     Other,
 }
 
+pub const IPV4_MIN_HEADER_LENGTH: usize = 20;
+
 #[allow(dead_code)]
 impl Ipv4HeaderData {
-    pub fn parse(raw: &[u8]) -> Self {
-        Self {
-            _version: raw[0] >> 4,
-            header_length: (raw[0] & 0xf) << 2,
-            total_length: BigEndian::read_u16(&raw[2..4]),
+    /// Parse the header of a packet.
+    ///
+    /// Return `None` if it is malformed (the total length may exceed the available bytes, though).
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.len() < IPV4_MIN_HEADER_LENGTH || raw[0] >> 4 != 4 {
+            return None;
+        }
+        let header_length = (raw[0] & 0xf) << 2;
+        let total_length = BigEndian::read_u16(&raw[2..4]);
+        if usize::from(header_length) < IPV4_MIN_HEADER_LENGTH
+            || usize::from(header_length) > raw.len()
+            || u16::from(header_length) > total_length
+        {
+            return None;
+        }
+        Some(Self {
+            _version: 4,
+            header_length,
+            total_length,
             protocol: match raw[9] {
                 6 => Protocol::Tcp,
                 17 => Protocol::Udp,
@@ -58,7 +74,7 @@ impl Ipv4HeaderData {
             },
             source: BigEndian::read_u32(&raw[12..16]),
             destination: BigEndian::read_u32(&raw[16..20]),
-        }
+        })
     }
 
     pub fn bind<'c, 'a: 'c, 'b: 'c>(&'a self, raw: &'b [u8]) -> Ipv4Header<'c> {
@@ -226,7 +242,7 @@ mod tests {
     #[test]
     fn parse_header() {
         let raw = &create_header()[..];
-        let data = Ipv4HeaderData::parse(raw);
+        let data = Ipv4HeaderData::parse(raw).unwrap();
         assert_eq!(4, data._version);
         assert_eq!(20, data.header_length);
         assert_eq!(28, data.total_length);
@@ -236,9 +252,34 @@ mod tests {
     }
 
     #[test]
+    fn parse_malformed_header() {
+        let valid = create_header();
+        assert!(Ipv4HeaderData::parse(&valid).is_some());
+        for length in 0..valid.len() {
+            assert!(Ipv4HeaderData::parse(&valid[..length]).is_none());
+        }
+
+        let mut raw = valid.clone();
+        raw[0] = 6 << 4 | 5;
+        assert!(Ipv4HeaderData::parse(&raw).is_none(), "version");
+
+        let mut raw = valid.clone();
+        raw[0] = 4 << 4 | 4;
+        assert!(Ipv4HeaderData::parse(&raw).is_none(), "short header");
+
+        let mut raw = valid.clone();
+        raw[0] = 4 << 4 | 6;
+        assert!(Ipv4HeaderData::parse(&raw).is_none(), "truncated header");
+
+        let mut raw = valid;
+        raw[3] = 19;
+        assert!(Ipv4HeaderData::parse(&raw).is_none(), "total length");
+    }
+
+    #[test]
     fn edit_header() {
         let raw = &mut create_header()[..];
-        let mut header_data = Ipv4HeaderData::parse(raw);
+        let mut header_data = Ipv4HeaderData::parse(raw).unwrap();
         let mut header = header_data.bind_mut(raw);
 
         header.set_source(0x87654321);
@@ -270,7 +311,7 @@ mod tests {
     #[test]
     fn compute_checksum() {
         let raw = &mut create_header()[..];
-        let mut header_data = Ipv4HeaderData::parse(raw);
+        let mut header_data = Ipv4HeaderData::parse(raw).unwrap();
         let mut header = header_data.bind_mut(raw);
 
         // set a fake checksum value to assert that it is correctly computed

@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2017 Genymobile
+ * Copyright (C) 2026 David MANZI
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,6 +16,7 @@
  */
 
 use super::ipv4_header::{Ipv4HeaderData, Protocol};
+use super::ipv6_header::Ipv6HeaderData;
 use super::tcp_header::{TcpHeader, TcpHeaderData, TcpHeaderMut};
 use super::udp_header::{UdpHeader, UdpHeaderData, UdpHeaderMut, UDP_HEADER_LENGTH};
 
@@ -36,10 +38,13 @@ pub enum TransportHeaderData {
 
 #[allow(dead_code)]
 impl TransportHeaderData {
+    /// Parse a transport header, `raw` being the whole payload of the IP packet.
+    ///
+    /// Return `None` if the protocol is not supported or if the header is malformed.
     pub fn parse(protocol: Protocol, raw: &[u8]) -> Option<Self> {
         match protocol {
-            Protocol::Udp => Some(UdpHeaderData::parse(raw).into()),
-            Protocol::Tcp => Some(TcpHeaderData::parse(raw).into()),
+            Protocol::Udp => UdpHeaderData::parse(raw).map(Into::into),
+            Protocol::Tcp => TcpHeaderData::parse(raw).map(Into::into),
             _ => None,
         }
     }
@@ -195,6 +200,18 @@ impl<'a> TransportHeaderMut<'a> {
             }
             TransportHeaderMut::Udp(ref mut udp_header) => {
                 udp_header.update_checksum(ipv4_header_data, payload)
+            }
+        }
+    }
+
+    #[inline]
+    pub fn update_checksum_v6(&mut self, ipv6_header_data: &Ipv6HeaderData, payload: &[u8]) {
+        match *self {
+            TransportHeaderMut::Tcp(ref mut tcp_header) => {
+                tcp_header.update_checksum_v6(ipv6_header_data, payload)
+            }
+            TransportHeaderMut::Udp(ref mut udp_header) => {
+                udp_header.update_checksum_v6(ipv6_header_data, payload)
             }
         }
     }

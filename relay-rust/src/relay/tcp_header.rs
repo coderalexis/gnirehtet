@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2017 Genymobile
+ * Copyright (C) 2026 David MANZI
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,6 +16,7 @@
  */
 
 use super::ipv4_header::Ipv4HeaderData;
+use super::ipv6_header::Ipv6HeaderData;
 use byteorder::{BigEndian, ByteOrder};
 use std::mem;
 
@@ -99,19 +101,30 @@ pub fn window_scale_option(shift: u8) -> [u8; 4] {
     ]
 }
 
+pub const TCP_MIN_HEADER_LENGTH: usize = 20;
+
 #[allow(dead_code)]
 impl TcpHeaderData {
-    pub fn parse(raw: &[u8]) -> Self {
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.len() < TCP_MIN_HEADER_LENGTH {
+            return None;
+        }
         let data_offset_and_flags = BigEndian::read_u16(&raw[12..14]);
-        Self {
+        let header_length = ((data_offset_and_flags & 0xF000) >> 10) as u8;
+        if usize::from(header_length) < TCP_MIN_HEADER_LENGTH
+            || usize::from(header_length) > raw.len()
+        {
+            return None;
+        }
+        Some(Self {
             source_port: BigEndian::read_u16(&raw[0..2]),
             destination_port: BigEndian::read_u16(&raw[2..4]),
             sequence_number: BigEndian::read_u32(&raw[4..8]),
             acknowledgement_number: BigEndian::read_u32(&raw[8..12]),
-            header_length: ((data_offset_and_flags & 0xF000) >> 10) as u8,
+            header_length,
             flags: data_offset_and_flags & 0x1FF,
             window: BigEndian::read_u16(&raw[14..16]),
-        }
+        })
     }
 
     #[inline]
@@ -377,6 +390,29 @@ impl<'a> TcpHeaderMut<'a> {
         sum += destination & 0xFFFF;
         sum += u32::from(transport_length);
 
+        self.update_checksum_from(sum, payload);
+    }
+
+    pub fn update_checksum_v6(&mut self, ipv6_header_data: &Ipv6HeaderData, payload: &[u8]) {
+        // pseudo-header checksum (cf RFC 8200 section 8.1)
+        let transport_length = u32::from(self.header_length()) + payload.len() as u32;
+        let source = ipv6_header_data.source().segments();
+        let destination = ipv6_header_data.destination().segments();
+
+        let mut sum = 6u32; // protocol: TCP = 6
+        sum += transport_length; // it does not exceed 16 bits
+        sum += source.into_iter().map(u32::from).sum::<u32>();
+        sum += destination.into_iter().map(u32::from).sum::<u32>();
+
+        self.update_checksum_from(sum, payload);
+    }
+
+    /// Compute the checksum, given the sum of the words of the pseudo-header.
+    fn update_checksum_from(&mut self, pseudo_header_sum: u32, payload: &[u8]) {
+        let mut sum = pseudo_header_sum;
+        let header_length = self.header_length();
+        let payload_length = payload.len();
+
         // reset checksum field, so that it can be added with other bytes
         self.set_checksum(0);
 
@@ -394,17 +430,19 @@ impl<'a> TcpHeaderMut<'a> {
                 p = p.offset(2);
             }
 
-            let mut p = payload.as_ptr();
-            // -1 to ignore the last if payload_length is odd
-            let end = p.offset(payload_length as isize - 1);
-            while p < end {
-                hsum += u32::from(*p);
-                sum += u32::from(*p.offset(1));
-                p = p.offset(2);
-            }
-            if !payload_length.is_multiple_of(2) {
-                // if payload length is odd, the last byte is considered high-order
-                hsum += u32::from(*payload.get_unchecked((payload_length - 1) as usize));
+            if payload_length > 0 {
+                let mut p = payload.as_ptr();
+                // -1 to ignore the last if payload_length is odd
+                let end = p.offset(payload_length as isize - 1);
+                while p < end {
+                    hsum += u32::from(*p);
+                    sum += u32::from(*p.offset(1));
+                    p = p.offset(2);
+                }
+                if !payload_length.is_multiple_of(2) {
+                    // if payload length is odd, the last byte is considered high-order
+                    hsum += u32::from(*payload.get_unchecked(payload_length - 1));
+                }
             }
         }
 
@@ -526,7 +564,7 @@ mod tests {
     #[test]
     fn edit_header() {
         let raw = &mut create_tcp_header()[..];
-        let mut header_data = TcpHeaderData::parse(raw);
+        let mut header_data = TcpHeaderData::parse(raw).unwrap();
         let mut header = header_data.bind_mut(raw);
 
         header.set_source_port(1111);
@@ -572,7 +610,7 @@ mod tests {
     #[test]
     fn compute_checksum() {
         let raw = &mut create_packet()[..];
-        let mut ipv4_packet = Ipv4Packet::parse(raw);
+        let mut ipv4_packet = Ipv4Packet::parse(raw).unwrap();
         let (ipv4_header, mut transport) = ipv4_packet.split_mut();
         if let Some((TransportHeaderMut::Tcp(ref mut tcp_header), ref payload)) = transport {
             // set a fake checksum value to assert that it is correctly computed
@@ -614,7 +652,7 @@ mod tests {
     #[test]
     fn compute_checksum_odd() {
         let raw = &mut create_odd_packet()[..];
-        let mut ipv4_packet = Ipv4Packet::parse(raw);
+        let mut ipv4_packet = Ipv4Packet::parse(raw).unwrap();
         let (ipv4_header, mut transport) = ipv4_packet.split_mut();
         if let Some((TransportHeaderMut::Tcp(ref mut tcp_header), ref payload)) = transport {
             // set a fake checksum value to assert that it is correctly computed
@@ -656,7 +694,7 @@ mod tests {
     #[test]
     fn compute_checksum_empty_payload() {
         let raw = &mut create_empty_packet()[..];
-        let mut ipv4_packet = Ipv4Packet::parse(raw);
+        let mut ipv4_packet = Ipv4Packet::parse(raw).unwrap();
         let (ipv4_header, mut transport) = ipv4_packet.split_mut();
         if let Some((TransportHeaderMut::Tcp(ref mut tcp_header), ref payload)) = transport {
             // set a fake checksum value to assert that it is correctly computed
@@ -689,6 +727,50 @@ mod tests {
             assert_eq!(expected_checksum, checksum);
         } else {
             panic!("Not a TCP packet");
+        }
+    }
+
+    // Compute the checksum of a TCP packet from [fd00::2]:0x1234 to
+    // [2001:db8:1234:5678:9abc:def0:1357:2468]:0x5678
+    fn compute_checksum_v6(payload: &[u8]) -> u16 {
+        let mut raw_ipv6 = [0u8; 40];
+        raw_ipv6[0] = 6 << 4;
+        let mut ipv6_header_data = Ipv6HeaderData::parse(&raw_ipv6).unwrap();
+        let mut ipv6_header = ipv6_header_data.bind_mut(&mut raw_ipv6);
+        ipv6_header.set_source("fd00::2".parse().unwrap());
+        ipv6_header.set_destination("2001:db8:1234:5678:9abc:def0:1357:2468".parse().unwrap());
+
+        let mut raw = create_tcp_header();
+        let mut header_data = TcpHeaderData::parse(&raw).unwrap();
+        let mut header = header_data.bind_mut(&mut raw);
+        header.set_acknowledgement_number(0xffff_fff0);
+        header.set_flags(FLAG_ACK | FLAG_PSH);
+        header.set_window(0xffff);
+        // set a fake checksum value to assert that it is correctly computed
+        header.set_checksum(0x79);
+        header.update_checksum_v6(ipv6_header.data(), payload);
+        header.checksum()
+    }
+
+    #[test]
+    fn checksum_v6() {
+        // the expected values have been computed by another implementation
+        assert_eq!(0x014a, compute_checksum_v6(&[]));
+        assert_eq!(0x0124, compute_checksum_v6(&[0x11, 0x22, 0xee, 0xff]));
+        assert_eq!(0x7922, compute_checksum_v6(&[0x11, 0x22, 0xee, 0xff, 0x88]));
+    }
+
+    #[test]
+    fn parse_malformed_header() {
+        let valid = create_tcp_header();
+        assert!(TcpHeaderData::parse(&valid).is_some());
+        for length in 0..valid.len() {
+            assert!(TcpHeaderData::parse(&valid[..length]).is_none());
+        }
+        for data_offset in [0, 4, 6, 15] {
+            let mut raw = valid.clone();
+            raw[12] = data_offset << 4;
+            assert!(TcpHeaderData::parse(&raw).is_none(), "{}", data_offset);
         }
     }
 
@@ -729,7 +811,7 @@ mod tests {
     #[test]
     fn bench_checksum() {
         let raw = &mut create_long_packet()[..];
-        let mut ipv4_packet = Ipv4Packet::parse(raw);
+        let mut ipv4_packet = Ipv4Packet::parse(raw).unwrap();
         let (ipv4_header, mut transport) = ipv4_packet.split_mut();
         if let Some((TransportHeaderMut::Tcp(ref mut tcp_header), ref payload)) = transport {
             use std::time::Instant;

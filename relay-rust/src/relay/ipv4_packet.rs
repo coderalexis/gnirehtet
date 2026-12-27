@@ -26,17 +26,21 @@ pub struct Ipv4Packet<'a> {
 }
 
 impl<'a> Ipv4Packet<'a> {
-    pub fn parse(raw: &'a mut [u8]) -> Self {
-        let ipv4_header_data = Ipv4HeaderData::parse(raw);
+    /// Parse a raw packet (the bytes following it are ignored).
+    ///
+    /// Return `None` if its IP header is malformed, or if it is truncated.
+    pub fn parse(raw: &'a mut [u8]) -> Option<Self> {
+        let ipv4_header_data = Ipv4HeaderData::parse(raw)?;
+        let raw = raw.get_mut(..ipv4_header_data.total_length() as usize)?;
         let transport_header_data = {
             let payload = &raw[ipv4_header_data.header_length() as usize..];
             TransportHeaderData::parse(ipv4_header_data.protocol(), payload)
         };
-        Self {
-            raw: &mut raw[..ipv4_header_data.total_length() as usize],
+        Some(Self {
+            raw,
             ipv4_header_data,
             transport_header_data,
-        }
+        })
     }
 
     pub fn new(
@@ -196,8 +200,8 @@ impl<'a> Ipv4Packet<'a> {
     }
 
     #[inline]
-    pub fn length(&self) -> u16 {
-        self.ipv4_header_data.total_length()
+    pub fn length(&self) -> usize {
+        self.ipv4_header_data.total_length() as usize
     }
 
     pub fn payload(&self) -> Option<&[u8]> {
@@ -259,7 +263,7 @@ mod tests {
     #[test]
     fn parse_headers() {
         let raw = &mut create_packet()[..];
-        let ipv4_packet = Ipv4Packet::parse(raw);
+        let ipv4_packet = Ipv4Packet::parse(raw).unwrap();
 
         {
             let ipv4_header = ipv4_packet.ipv4_header();
@@ -282,7 +286,26 @@ mod tests {
     #[test]
     fn payload() {
         let raw = &mut create_packet()[..];
-        let ipv4_packet = Ipv4Packet::parse(raw);
+        let ipv4_packet = Ipv4Packet::parse(raw).unwrap();
         assert_eq!([0x11, 0x22, 0x33, 0x44], ipv4_packet.payload().unwrap());
+    }
+
+    #[test]
+    fn parse_truncated_packet() {
+        let packet = create_packet();
+        for length in 0..packet.len() {
+            assert!(Ipv4Packet::parse(&mut packet[..length].to_vec()).is_none());
+        }
+    }
+
+    #[test]
+    fn parse_malformed_transport_header() {
+        // too short to contain a UDP header
+        let mut raw = create_packet();
+        raw[3] = 27;
+        let packet = Ipv4Packet::parse(&mut raw).unwrap();
+        assert_eq!(27, packet.length());
+        assert!(!packet.is_valid());
+        assert!(packet.payload().is_none());
     }
 }

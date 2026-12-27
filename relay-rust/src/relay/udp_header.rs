@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2017 Genymobile
+ * Copyright (C) 2026 David MANZI
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,10 +16,21 @@
  */
 
 use super::ipv4_header::Ipv4HeaderData;
+use super::ipv6_header::Ipv6HeaderData;
 use byteorder::{BigEndian, ByteOrder};
 use std::mem;
 
 pub const UDP_HEADER_LENGTH: u8 = 8;
+
+/// Sum the 16-bit big-endian words (if the length is odd, the last byte is considered high-order).
+fn sum_bytes(data: &[u8]) -> u32 {
+    let (words, last) = data.as_chunks::<2>();
+    let sum: u32 = words
+        .iter()
+        .map(|&word| u32::from(u16::from_be_bytes(word)))
+        .sum();
+    sum + last.first().map_or(0, |&byte| u32::from(byte) << 8)
+}
 
 pub struct UdpHeader<'a> {
     raw: &'a [u8],
@@ -38,11 +50,14 @@ pub struct UdpHeaderData {
 
 #[allow(dead_code)]
 impl UdpHeaderData {
-    pub fn parse(raw: &[u8]) -> Self {
-        Self {
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.len() < UDP_HEADER_LENGTH as usize {
+            return None;
+        }
+        Some(Self {
             source_port: BigEndian::read_u16(&raw[0..2]),
             destination_port: BigEndian::read_u16(&raw[2..4]),
-        }
+        })
     }
 
     #[inline]
@@ -150,6 +165,29 @@ impl<'a> UdpHeaderMut<'a> {
         // disable checksum validation
         self.set_checksum(0);
     }
+
+    /// Contrary to IPv4, the checksum is mandatory over IPv6 (RFC 8200 section 8.1).
+    pub fn update_checksum_v6(&mut self, ipv6_header_data: &Ipv6HeaderData, payload: &[u8]) {
+        let transport_length = u32::from(UDP_HEADER_LENGTH) + payload.len() as u32;
+
+        // pseudo-header (the length does not exceed 16 bits)
+        let mut sum = 17u32; // protocol: UDP = 17
+        sum += transport_length;
+        sum += sum_bytes(&ipv6_header_data.source().octets());
+        sum += sum_bytes(&ipv6_header_data.destination().octets());
+
+        // reset checksum field, so that it can be added with other bytes
+        self.set_checksum(0);
+        sum += sum_bytes(self.raw);
+        sum += sum_bytes(payload);
+        while (sum & !0xFFFF) != 0 {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+        let checksum = !sum as u16;
+        // 0 means "no checksum", which is forbidden, so it is represented by its other value in
+        // ones' complement
+        self.set_checksum(if checksum == 0 { 0xFFFF } else { checksum });
+    }
 }
 
 #[cfg(test)]
@@ -169,7 +207,7 @@ mod tests {
     #[test]
     fn parse_header() {
         let raw = &create_header()[..];
-        let data = UdpHeaderData::parse(raw);
+        let data = UdpHeaderData::parse(raw).unwrap();
         assert_eq!(1234, data.source_port());
         assert_eq!(5678, data.destination_port());
     }
@@ -177,7 +215,7 @@ mod tests {
     #[test]
     fn edit_header() {
         let raw = &mut create_header()[..];
-        let mut header_data = UdpHeaderData::parse(raw);
+        let mut header_data = UdpHeaderData::parse(raw).unwrap();
         let mut header = header_data.bind_mut(raw);
 
         header.set_source_port(1111);
@@ -207,5 +245,52 @@ mod tests {
         let raw_destination_port = BigEndian::read_u16(&raw[2..4]);
         assert_eq!(2222, raw_source_port);
         assert_eq!(1111, raw_destination_port);
+    }
+
+    #[test]
+    fn parse_truncated_header() {
+        let raw = create_header();
+        for length in 0..raw.len() {
+            assert!(UdpHeaderData::parse(&raw[..length]).is_none());
+        }
+    }
+
+    // Compute the checksum of a UDP packet from [fd00::2]:1234 to
+    // [2001:db8:1234:5678:9abc:def0:1357:2468]:53
+    fn compute_checksum_v6(payload: &[u8]) -> u16 {
+        let mut raw_ipv6 = [0u8; 40];
+        raw_ipv6[0] = 6 << 4;
+        let mut ipv6_header_data = Ipv6HeaderData::parse(&raw_ipv6).unwrap();
+        let mut ipv6_header = ipv6_header_data.bind_mut(&mut raw_ipv6);
+        ipv6_header.set_source("fd00::2".parse().unwrap());
+        ipv6_header.set_destination("2001:db8:1234:5678:9abc:def0:1357:2468".parse().unwrap());
+
+        // the header contains an invalid checksum, which must be ignored
+        let mut raw = [0x04, 0xd2, 0, 53, 0, 0, 0x12, 0x34];
+        let mut header_data = UdpHeaderData::parse(&raw).unwrap();
+        let mut header = header_data.bind_mut(&mut raw);
+        header.set_payload_length(payload.len() as u16);
+        header.update_checksum_v6(ipv6_header.data(), payload);
+        BigEndian::read_u16(&raw[6..8])
+    }
+
+    #[test]
+    fn checksum_v6() {
+        // the expected values have been computed by another implementation
+        assert_eq!(0x7194, compute_checksum_v6(&[0x11, 0x22, 0x33, 0x44]));
+        assert_eq!(0x1c92, compute_checksum_v6(&[0x11, 0x22, 0x33, 0x44, 0x55]));
+    }
+
+    #[test]
+    fn checksum_v6_is_never_zero() {
+        // the checksum of this packet is 0, but this value is reserved
+        assert_eq!(0xffff, compute_checksum_v6(&[0xb5, 0xfe]));
+    }
+
+    #[test]
+    fn checksum_v6_maximum_payload() {
+        // all the bits set, to check that the sum does not overflow
+        let payload = vec![0xffu8; 65535 - 8];
+        assert_ne!(0, compute_checksum_v6(&payload));
     }
 }

@@ -141,7 +141,7 @@ impl<'a> ClientChannel<'a> {
         ipv4_packet: &Ipv4Packet,
         reserve: usize,
     ) -> io::Result<()> {
-        if ipv4_packet.length() as usize + reserve <= self.network_to_client.remaining() {
+        if ipv4_packet.length() + reserve <= self.network_to_client.remaining() {
             self.network_to_client.read_from(ipv4_packet.raw());
             self.update_interests(selector);
             Ok(())
