@@ -26,9 +26,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Scanner;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public final class Main {
     private static final String TAG = "Gnirehtet";
@@ -444,21 +441,34 @@ public final class Main {
 
     // Execute adb and return what it printed on its standard output (or an empty string on error).
     private static String adbOutput(String serial, String... adbArgs) {
-        List<String> command = createAdbCommand(serial, adbArgs);
-        Log.d(TAG, "Execute: " + command);
         try {
-            ProcessBuilder processBuilder = new ProcessBuilder(command);
-            processBuilder.redirectError(ProcessBuilder.Redirect.DISCARD);
-            Process process = processBuilder.start();
-            process.getOutputStream().close();
-            String output = SystemDns.readAll(process.getInputStream());
-            return process.waitFor() == 0 ? output : "";
-        } catch (IOException e) {
+            return execOutput(createAdbCommand(serial, adbArgs));
+        } catch (IOException | CommandExecutionException e) {
             return "";
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return "";
         }
+    }
+
+    /**
+     * Execute a command and return what it printed on its standard output.
+     * <p>
+     * The output is always read until the end, even if only the beginning is useful: otherwise, the command would block forever once the
+     * pipe is full, so it would never terminate.
+     */
+    static String execOutput(List<String> command) throws InterruptedException, IOException, CommandExecutionException {
+        Log.d(TAG, "Execute: " + command);
+        ProcessBuilder processBuilder = new ProcessBuilder(command);
+        processBuilder.redirectError(ProcessBuilder.Redirect.DISCARD);
+        Process process = processBuilder.start();
+        process.getOutputStream().close();
+        String output = SystemDns.readAll(process.getInputStream());
+        int exitCode = process.waitFor();
+        if (exitCode != 0) {
+            throw new CommandExecutionException(command, exitCode);
+        }
+        return output;
     }
 
     private static void cmdRelay(int port) throws IOException {
@@ -509,30 +519,10 @@ public final class Main {
 
     private static boolean mustInstallClient(String serial) throws InterruptedException, IOException, CommandExecutionException {
         Log.i(TAG, "Checking gnirehtet client...");
-        List<String> command = createAdbCommand(serial, "shell", "dumpsys", "package", "com.genymobile.gnirehtet");
-        Log.d(TAG, "Execute: " + command);
-        Process process = new ProcessBuilder(command).start();
-        try {
-            Scanner scanner = new Scanner(process.getInputStream());
-            // read the versionCode of the installed package
-            Pattern pattern = Pattern.compile("^    versionCode=(\\p{Digit}+).*");
-            while (scanner.hasNextLine()) {
-                Matcher matcher = pattern.matcher(scanner.nextLine());
-                if (matcher.matches()) {
-                    String installedVersionCode = matcher.group(1);
-                    return !REQUIRED_APK_VERSION_CODE.equals(installedVersionCode);
-                }
-            }
-        } finally {
-            int exitCode = process.waitFor();
-            if (exitCode != 0) {
-                // Overwrite any pending exception, the command just failed
-                throw new CommandExecutionException(command, exitCode);
-            }
-        }
-        return true;
+        String dumpsys = execOutput(createAdbCommand(serial, "shell", "dumpsys", "package", "com.genymobile.gnirehtet"));
+        // read the versionCode of the installed package
+        return !REQUIRED_APK_VERSION_CODE.equals(Status.parseVersionCode(dumpsys));
     }
-
 
     private static void printUsage() {
         StringBuilder builder = new StringBuilder("Syntax: gnirehtet (");
