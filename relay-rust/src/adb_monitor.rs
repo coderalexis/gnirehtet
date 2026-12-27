@@ -236,7 +236,7 @@ impl AdbMonitor {
     }
 
     fn repair_adb_daemon(failures: u32) {
-        if Self::start_adb_daemon() {
+        if Self::start_adb_daemon(failures) {
             thread::sleep(Duration::from_millis(Self::compute_retry_delay(
                 Self::RETRY_DELAY_ADB_DAEMON_OK,
                 failures,
@@ -255,13 +255,17 @@ impl AdbMonitor {
         (base_delay.saturating_mul(factor)).min(Self::RETRY_DELAY_MAX_MS)
     }
 
-    fn start_adb_daemon() -> bool {
+    fn start_adb_daemon(failures: u32) -> bool {
         info!(target: TAG, "Restarting adb daemon");
         let adb = match adb::find() {
             Ok(adb) => adb,
-            Err(_) => {
-                // where it has been searched is already explained by the commands
-                error!(target: TAG, "Could not restart adb daemon: adb not found");
+            Err(err) => {
+                // only explain where it has been searched once
+                if failures <= 1 {
+                    error!(target: TAG, "Could not restart adb daemon: {}", err);
+                } else {
+                    error!(target: TAG, "Could not restart adb daemon: adb not found");
+                }
                 return false;
             }
         };

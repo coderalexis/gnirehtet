@@ -229,7 +229,7 @@ public class AdbMonitor {
     }
 
     private static void repairAdbDaemon(int failures) {
-        if (startAdbDaemon()) {
+        if (startAdbDaemon(failures)) {
             sleep(computeRetryDelay(RETRY_DELAY_ADB_DAEMON_OK, failures));
         } else {
             sleep(computeRetryDelay(RETRY_DELAY_ADB_DAEMON_KO, failures));
@@ -243,7 +243,7 @@ public class AdbMonitor {
         return Math.min(RETRY_DELAY_MAX, baseDelay * factor);
     }
 
-    private static boolean startAdbDaemon() {
+    private static boolean startAdbDaemon(int failures) {
         Log.i(TAG, "Restarting adb deamon");
         try {
             Process process = new ProcessBuilder(AdbFinder.getAdb().path().toString(), "start-server")
@@ -256,8 +256,8 @@ public class AdbMonitor {
             }
             return true;
         } catch (AdbFinder.AdbNotFoundException e) {
-            // where it has been searched is already explained by the commands
-            Log.e(TAG, "Could not restart adb daemon: adb not found");
+            // only explain where it has been searched once
+            Log.e(TAG, "Could not restart adb daemon: " + (failures <= 1 ? e.getMessage() : "adb not found"));
             return false;
         } catch (InterruptedException | IOException e) {
             Log.e(TAG, "Could not restart adb daemon", e);
