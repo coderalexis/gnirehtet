@@ -32,6 +32,10 @@ public final class Main {
     private static final String NL = System.lineSeparator();
     private static final String REQUIRED_APK_VERSION_CODE = "15";
 
+    // exit codes (same values as the Rust version)
+    private static final int EXIT_UNKNOWN_COMMAND = 1;
+    private static final int EXIT_INVALID_ARGUMENTS = 2;
+
     private Main() {
         // not instantiable
     }
@@ -590,11 +594,20 @@ public final class Main {
         return remaining.toArray(new String[0]);
     }
 
-    public static void main(String... rawArgs) throws Exception {
+    public static void main(String... args) throws Exception {
+        int exitCode = execute(args);
+        if (exitCode != 0) {
+            // on success, do not exit explicitly: some threads may still be running
+            System.exit(exitCode);
+        }
+    }
+
+    // Return the exit code.
+    private static int execute(String... rawArgs) throws Exception {
         String[] args = consumeVerbosityOptions(rawArgs);
         if (args.length == 0) {
             printUsage();
-            return;
+            return 0;
         }
 
         String cmd = args[0];
@@ -609,11 +622,11 @@ public final class Main {
                 } catch (IllegalArgumentException e) {
                     Log.e(TAG, e.getMessage());
                     printCommandUsage(command);
-                    return;
+                    return EXIT_INVALID_ARGUMENTS;
                 }
 
                 command.execute(arguments);
-                return;
+                return 0;
             }
         }
 
@@ -624,5 +637,6 @@ public final class Main {
             Log.e(TAG, "Unknown command: " + cmd);
             printUsage();
         }
+        return EXIT_UNKNOWN_COMMAND;
     }
 }

@@ -52,10 +52,33 @@ public class MainTest {
         }
     }
 
-    private static List<String> createCommand(int lines, int exitCode) {
+    private static List<String> createJavaCommand(Class<?> mainClass, String... args) {
         String java = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
-        return new ArrayList<>(Arrays.asList(java, "-cp", System.getProperty("java.class.path"), FakeAdb.class.getName(),
-                String.valueOf(lines), String.valueOf(exitCode)));
+        List<String> command = new ArrayList<>(Arrays.asList(java, "-cp", System.getProperty("java.class.path"), mainClass.getName()));
+        command.addAll(Arrays.asList(args));
+        return command;
+    }
+
+    private static List<String> createCommand(int lines, int exitCode) {
+        return createJavaCommand(FakeAdb.class, String.valueOf(lines), String.valueOf(exitCode));
+    }
+
+    private static void assertExitCode(int expected, String... args) throws Exception {
+        ProcessBuilder processBuilder = new ProcessBuilder(createJavaCommand(Main.class, args));
+        processBuilder.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
+        Assert.assertEquals(Arrays.toString(args), expected, processBuilder.start().waitFor());
+    }
+
+    // The same exit codes are used by the Rust version.
+    @Test(timeout = 60000)
+    public void testExitCodeOnUsageError() throws Exception {
+        assertExitCode(0);
+        assertExitCode(1, "unknown");
+        assertExitCode(1, "rt");
+        assertExitCode(2, "start", "-6");
+        assertExitCode(2, "run", "-r", "10.0.0.1/8");
+        assertExitCode(2, "stop", "serial", "unexpected");
+        assertExitCode(2, "relay", "-p", "abc", "-v");
     }
 
     // On some devices, "dumpsys package" prints far more text after the version code than what a pipe may contain.

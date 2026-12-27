@@ -315,6 +315,9 @@ device.
 
 For advanced options, call `./gnirehtet` without arguments to get more details.
 
+In scripts, note that the exit code is not 0 on error, in particular 1 if the
+command does not exist, and 2 if its arguments are invalid.
+
 
 ### IPv6
 
