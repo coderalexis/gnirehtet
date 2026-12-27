@@ -223,7 +223,7 @@ mod tests {
             packet_buffer.read_from(&mut &raw[raw.len() - 1..]).unwrap();
             let packet = packet_buffer.as_ip_packet().unwrap().unwrap();
             assert_eq!(raw.len(), packet.length());
-            assert!(!packet.is_valid());
+            assert!(packet.transport_header_data().is_none());
         }
     }
 

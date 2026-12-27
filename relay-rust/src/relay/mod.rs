@@ -28,7 +28,6 @@ mod forced_loss;
 #[macro_use]
 mod interrupt;
 mod ip_header;
-#[allow(dead_code)] // not entirely used yet
 mod ip_packet;
 mod ip_packet_buffer;
 mod ipv4_header;

@@ -23,7 +23,7 @@
 //! The packets are intentionally built and checked without any code of the relay server.
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -63,6 +63,13 @@ const IPV4: Network = Network {
     host: IpAddr::V4(Ipv4Addr::new(10, 0, 2, 2)),
     localhost: IpAddr::V4(Ipv4Addr::LOCALHOST),
     header_length: 20,
+};
+
+const IPV6: Network = Network {
+    device: IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 2)),
+    host: IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)),
+    localhost: IpAddr::V6(Ipv6Addr::LOCALHOST),
+    header_length: 40,
 };
 
 // --- packets
@@ -543,6 +550,19 @@ fn tcp_refused(network: Network) {
     assert_eq!(network.header_length + 20, packet.raw.len());
 }
 
+/// The connection fails for another reason (it is not possible to connect to the port 0).
+///
+/// Depending on the platform, the error is reported either immediately (as if there was no route to
+/// the destination) or asynchronously.
+fn tcp_connection_error(network: Network) {
+    let mut tcp_client = TcpClient::new(network, 0);
+    tcp_client.send(SYN, &SYN_OPTIONS, &[]);
+    let packet = tcp_client.receive();
+    assert_eq!(RST | ACK, packet.flags());
+    assert_eq!(tcp_client.sequence_number, packet.acknowledgement_number());
+    assert_eq!(network.header_length + 20, packet.raw.len());
+}
+
 fn tcp_stray_packet(network: Network) {
     // a packet which does not belong to any connection
     let mut tcp_client = TcpClient::new(network, 12345);
@@ -818,4 +838,17 @@ tests!(
     partial_reads,
     invalid_stream,
     malformed_packets,
+);
+
+tests!(
+    ipv6,
+    super::IPV6,
+    tcp_syn_ack,
+    tcp_refused,
+    tcp_connection_error,
+    tcp_stray_packet,
+    tcp_transfer,
+    tcp_retransmission_after_duplicate_acks,
+    tcp_retransmission_of_many_packets,
+    tcp_retransmission_after_timeout,
 );

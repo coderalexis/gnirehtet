@@ -35,6 +35,7 @@ pub struct Ipv6HeaderMut<'a> {
 #[derive(Clone)]
 pub struct Ipv6HeaderData {
     payload_length: u16,
+    next_header: u8,
     protocol: Protocol,
     source: Ipv6Addr,
     destination: Ipv6Addr,
@@ -54,6 +55,7 @@ impl Ipv6HeaderData {
         }
         Some(Self {
             payload_length: BigEndian::read_u16(&raw[4..6]),
+            next_header: raw[6],
             // the extension headers (including fragments) are not supported
             protocol: match raw[6] {
                 6 => Protocol::Tcp,
@@ -89,6 +91,11 @@ impl Ipv6HeaderData {
 
     pub fn protocol(&self) -> Protocol {
         self.protocol
+    }
+
+    /// Raw value of the field described by `protocol()`.
+    pub fn next_header(&self) -> u8 {
+        self.next_header
     }
 
     pub fn source(&self) -> Ipv6Addr {
@@ -216,6 +223,7 @@ mod tests {
         assert_eq!(12, data.payload_length());
         assert_eq!(52, data.total_length());
         assert_eq!(Protocol::Udp, data.protocol());
+        assert_eq!(17, data.next_header());
         assert_eq!("fd00::2".parse::<Ipv6Addr>().unwrap(), data.source());
         assert_eq!(
             "2001:db8::1".parse::<Ipv6Addr>().unwrap(),

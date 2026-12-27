@@ -21,7 +21,6 @@ use std::time::Instant;
 use super::client::ClientChannel;
 use super::ip_packet::IpPacket;
 use super::ipv4_header::Protocol;
-use super::ipv4_packet::Ipv4Packet;
 use super::selector::Selector;
 
 // These addresses are mapped to the loopback interface of the computer: from the device, "localhost"
@@ -35,7 +34,7 @@ pub trait Connection {
         &mut self,
         selector: &mut Selector,
         client_channel: &mut ClientChannel,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     );
     fn close(&mut self, selector: &mut Selector);
 

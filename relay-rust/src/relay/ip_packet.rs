@@ -150,14 +150,6 @@ impl<'a> IpPacket<'a> {
     }
 
     #[inline]
-    pub fn is_valid(&self) -> bool {
-        match *self {
-            IpPacket::V4(ref p) => p.is_valid(),
-            IpPacket::V6(ref p) => p.is_valid(),
-        }
-    }
-
-    #[inline]
     pub fn version(&self) -> u8 {
         match *self {
             IpPacket::V4(_) => 4,

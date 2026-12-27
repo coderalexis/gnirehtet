@@ -18,16 +18,15 @@ use log::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
+use std::net::IpAddr;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use super::binary;
 use super::client::{Client, ClientChannel};
 use super::connection::{Connection, ConnectionId};
-use super::ip_header::IpHeader;
 use super::ip_packet::IpPacket;
 use super::ipv4_header::Protocol;
-use super::ipv4_packet::Ipv4Packet;
 use super::selector::Selector;
 use super::tcp_connection::TcpConnection;
 use super::transport_header::TransportHeaderData;
@@ -61,42 +60,43 @@ impl Router {
         client_channel: &mut ClientChannel,
         ip_packet: &IpPacket,
     ) {
-        let ipv4_packet = match *ip_packet {
-            IpPacket::V4(ref ipv4_packet) => ipv4_packet,
-            IpPacket::V6(_) => {
-                debug!(target: TAG, "Dropping IPv6 packet (not supported yet)");
-                return;
-            }
-        };
         let id = match ConnectionId::from_packet(ip_packet) {
             Some(id) => id,
             None => {
-                warn!(target: TAG, "Dropping invalid packet");
-                if log_enabled!(target: TAG, Level::Trace) {
-                    trace!(
-                        target: TAG,
-                        "{}",
-                        binary::build_packet_string(ip_packet.raw())
-                    );
-                }
+                Self::log_unsupported_packet(ip_packet);
                 return;
             }
         };
+        if !Self::is_routable(ip_packet) {
+            debug!(target: TAG, "Dropping packet to a link-local destination: {}", id);
+            return;
+        }
+        if ip_packet.version() == 6 && id.protocol() == Protocol::Udp {
+            debug!(target: TAG, "Dropping IPv6 UDP packet (not supported yet)");
+            return;
+        }
         let index = match self.find_index(&id) {
             Some(index) => index,
             None => {
-                if !Self::may_open_connection(ipv4_packet) {
+                if !Self::may_open_connection(ip_packet) {
                     debug!(
                         target: TAG,
                         "Rejecting a TCP packet which does not belong to any connection"
                     );
-                    TcpConnection::reject(selector, client_channel, ipv4_packet);
+                    TcpConnection::reject(selector, client_channel, ip_packet);
                     return;
                 }
-                match Self::create_connection(selector, id, self.client.clone(), ipv4_packet) {
+                match Self::create_connection(selector, id, self.client.clone(), ip_packet) {
                     Ok(connection) => self.add(id, connection),
                     Err(err) => {
                         error!(target: TAG, "Cannot create route, dropping packet: {}", err);
+                        if ip_packet.version() == 6 && id.protocol() == Protocol::Tcp {
+                            // If this computer has no IPv6 connectivity, then the applications must
+                            // know it immediately, so that they use IPv4 instead of waiting for a
+                            // timeout. (There is no alternative to IPv4, so the packet is just
+                            // dropped: the client will try again.)
+                            TcpConnection::reject(selector, client_channel, ip_packet);
+                        }
                         return;
                     }
                 }
@@ -105,7 +105,7 @@ impl Router {
 
         let closed = {
             let mut connection = self.connections[index].borrow_mut();
-            connection.send_to_network(selector, client_channel, ipv4_packet);
+            connection.send_to_network(selector, client_channel, ip_packet);
             if connection.is_closed() {
                 debug!(
                     target: TAG,
@@ -128,10 +128,44 @@ impl Router {
     ///
     /// No connection to the network must be opened for a TCP packet without the SYN flag (typically
     /// received after its connection has been closed).
-    fn may_open_connection(ipv4_packet: &Ipv4Packet) -> bool {
-        match ipv4_packet.transport_header_data() {
+    fn may_open_connection(ip_packet: &IpPacket) -> bool {
+        match ip_packet.transport_header_data() {
             Some(TransportHeaderData::Tcp(tcp_header_data)) => tcp_header_data.is_syn(),
             _ => true,
+        }
+    }
+
+    /// Indicate whether the destination has a meaning outside the link of the device.
+    ///
+    /// The system sends IPv6 packets to multicast and link-local addresses on the VPN interface.
+    fn is_routable(ip_packet: &IpPacket) -> bool {
+        match ip_packet.destination() {
+            IpAddr::V4(_) => true,
+            IpAddr::V6(destination) => {
+                !destination.is_multicast()
+                    && !destination.is_unicast_link_local()
+                    && !destination.is_unspecified()
+            }
+        }
+    }
+
+    fn log_unsupported_packet(ip_packet: &IpPacket) {
+        match *ip_packet {
+            IpPacket::V4(_) => warn!(target: TAG, "Dropping invalid packet"),
+            // This is expected: the system regularly sends ICMPv6 packets. The extension headers
+            // (including fragments) are not supported.
+            IpPacket::V6(ref ipv6_packet) => debug!(
+                target: TAG,
+                "Dropping unsupported IPv6 packet (next header: {})",
+                ipv6_packet.ipv6_header_data().next_header()
+            ),
+        }
+        if log_enabled!(target: TAG, Level::Trace) {
+            trace!(
+                target: TAG,
+                "{}",
+                binary::build_packet_string(ip_packet.raw())
+            );
         }
     }
 
@@ -146,10 +180,9 @@ impl Router {
         selector: &mut Selector,
         id: ConnectionId,
         client: Weak<RefCell<Client>>,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) -> io::Result<Rc<RefCell<dyn Connection>>> {
-        let (ipv4_header, transport_header) = ipv4_packet.headers();
-        let ip_header = IpHeader::V4(ipv4_header);
+        let (ip_header, transport_header) = ip_packet.headers();
         let transport_header = transport_header.expect("No transport");
         match id.protocol() {
             Protocol::Tcp => Ok(TcpConnection::create(

@@ -29,8 +29,7 @@ use super::client::{Client, ClientChannel};
 use super::connection::{Connection, ConnectionId};
 use super::datagram_buffer::DatagramBuffer;
 use super::ip_header::IpHeader;
-use super::ip_packet::MAX_PACKET_LENGTH;
-use super::ipv4_packet::Ipv4Packet;
+use super::ip_packet::{IpPacket, MAX_PACKET_LENGTH};
 use super::packetizer::Packetizer;
 use super::selector::Selector;
 use super::transport_header::TransportHeader;
@@ -262,11 +261,11 @@ impl Connection for UdpConnection {
         &mut self,
         selector: &mut Selector,
         _: &mut ClientChannel,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) {
         match self
             .client_to_network
-            .read_from(ipv4_packet.payload().expect("No payload"))
+            .read_from(ip_packet.payload().expect("No payload"))
         {
             Ok(_) => {
                 self.update_interests(selector);

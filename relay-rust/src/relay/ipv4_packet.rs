@@ -188,11 +188,6 @@ impl<'a> Ipv4Packet<'a> {
     }
 
     #[inline]
-    pub fn is_valid(&self) -> bool {
-        self.transport_header_data.is_some()
-    }
-
-    #[inline]
     pub fn length(&self) -> usize {
         self.ipv4_header_data.total_length() as usize
     }
@@ -298,7 +293,7 @@ mod tests {
         raw[3] = 27;
         let packet = Ipv4Packet::parse(&mut raw).unwrap();
         assert_eq!(27, packet.length());
-        assert!(!packet.is_valid());
+        assert!(packet.transport_header_data().is_none());
         assert!(packet.payload().is_none());
     }
 }

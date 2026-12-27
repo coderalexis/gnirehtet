@@ -33,7 +33,6 @@ use super::connection::{Connection, ConnectionId};
 use super::forced_loss::ForcedLoss;
 use super::ip_header::IpHeader;
 use super::ip_packet::{IpPacket, MAX_PACKET_LENGTH};
-use super::ipv4_packet::Ipv4Packet;
 use super::packet_source::PacketSource;
 use super::packetizer::Packetizer;
 use super::selector::Selector;
@@ -139,6 +138,9 @@ pub struct TcpConnection {
     last_progress: Instant,
     // current retransmission timeout
     rto: Duration,
+    // number of data packets sent to the client, and how many of them contained data already sent
+    data_packets: u32,
+    retransmitted_packets: u32,
     // only used for testing
     forced_loss: ForcedLoss,
     closed: bool,
@@ -273,6 +275,8 @@ impl TcpConnection {
             pending: false,
             last_progress: Instant::now(),
             rto: INITIAL_RTO,
+            data_packets: 0,
+            retransmitted_packets: 0,
             forced_loss: ForcedLoss::new(test_drop_interval()),
             closed: false,
             tcb: Tcb::new(),
@@ -318,15 +322,16 @@ impl TcpConnection {
         Packetizer::new(ip_header, &shrinked_transport_header)
     }
 
-    /// Reject a packet which does not belong to any connection and does not open one (typically a
-    /// packet received after its connection has been closed), without connecting to the network.
+    /// Reject a packet which does not belong to any connection, without connecting to the network.
+    ///
+    /// Either the packet does not open a connection (typically, it has been received after its
+    /// connection has been closed), or its connection cannot be opened.
     pub fn reject(
         selector: &mut Selector,
         client_channel: &mut ClientChannel,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) {
-        let (ipv4_header, transport_header) = ipv4_packet.headers();
-        let ip_header = IpHeader::V4(ipv4_header);
+        let (ip_header, transport_header) = ip_packet.headers();
         let tcp_header = Self::tcp_header_of_transport(transport_header.expect("No transport"));
         if tcp_header.is_rst() {
             // never reply to a RST
@@ -336,10 +341,18 @@ impl TcpConnection {
         {
             let mut response_header =
                 Self::tcp_header_of_transport_mut(packetizer.transport_header_mut());
-            // make a RST in the window client
-            response_header.set_sequence_number(tcp_header.acknowledgement_number());
-            response_header.set_acknowledgement_number(0);
-            response_header.set_flags(tcp_header::FLAG_RST);
+            if tcp_header.is_syn() {
+                // the RST must acknowledge the SYN, otherwise the client ignores it (RFC 793)
+                let acknowledgement_number = Wrapping(tcp_header.sequence_number()) + Wrapping(1);
+                response_header.set_sequence_number(0);
+                response_header.set_acknowledgement_number(acknowledgement_number.0);
+                response_header.set_flags(tcp_header::FLAG_RST | tcp_header::FLAG_ACK);
+            } else {
+                // make a RST in the window client
+                response_header.set_sequence_number(tcp_header.acknowledgement_number());
+                response_header.set_acknowledgement_number(0);
+                response_header.set_flags(tcp_header::FLAG_RST);
+            }
         }
         let response = packetizer.packetize_empty_payload();
         // losing this packet is harmless
@@ -670,6 +683,10 @@ impl TcpConnection {
                 len,
                 self.tcb.numbers()
             );
+            self.data_packets += 1;
+            if self.is_retransmitting() {
+                self.retransmitted_packets += 1;
+            }
             self.advance_sequence_number(len as u32);
         }
 
@@ -707,10 +724,14 @@ impl TcpConnection {
             self.rto = INITIAL_RTO;
         }
         self.tcb.sequence_number += Wrapping(len);
-        // the sequence number may be lower than send_max during a retransmission
-        if (self.tcb.sequence_number - self.send_max).0 as i32 > 0 {
+        if !self.is_retransmitting() {
             self.send_max = self.tcb.sequence_number;
         }
+    }
+
+    /// Whether the next byte to send has already been sent.
+    fn is_retransmitting(&self) -> bool {
+        ((self.tcb.sequence_number - self.send_max).0 as i32) < 0
     }
 
     /// Handle the acknowledgement number of a packet received from the client.
@@ -812,8 +833,8 @@ impl TcpConnection {
     }
 
     #[inline]
-    fn tcp_header_of_packet<'a>(ipv4_packet: &'a Ipv4Packet) -> TcpHeader<'a> {
-        if let Some(TransportHeader::Tcp(tcp_header)) = ipv4_packet.transport_header() {
+    fn tcp_header_of_packet<'a>(ip_packet: &'a IpPacket) -> TcpHeader<'a> {
+        if let Some(TransportHeader::Tcp(tcp_header)) = ip_packet.transport_header() {
             tcp_header
         } else {
             panic!("Not a TCP packet");
@@ -831,16 +852,16 @@ impl TcpConnection {
         &mut self,
         selector: &mut Selector,
         client_channel: &mut ClientChannel,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) {
-        let tcp_header = Self::tcp_header_of_packet(ipv4_packet);
+        let tcp_header = Self::tcp_header_of_packet(ip_packet);
         if self.tcb.state == TcpState::Init {
-            self.handle_first_packet(selector, client_channel, ipv4_packet);
+            self.handle_first_packet(selector, client_channel, ip_packet);
             return;
         }
 
         if tcp_header.is_syn() {
-            self.handle_duplicate_syn(selector, client_channel, ipv4_packet);
+            self.handle_duplicate_syn(selector, client_channel, ip_packet);
             return;
         }
 
@@ -893,9 +914,9 @@ impl TcpConnection {
             );
 
             let connected = self.tcb.state.is_connected();
-            self.handle_ack(selector, client_channel, ipv4_packet);
+            self.handle_ack(selector, client_channel, ip_packet);
             if connected {
-                let has_payload = ipv4_packet
+                let has_payload = ip_packet
                     .payload()
                     .is_some_and(|payload| !payload.is_empty());
                 let duplicate_candidate = !has_payload && !window_updated && !tcp_header.is_fin();
@@ -922,10 +943,10 @@ impl TcpConnection {
         &mut self,
         selector: &mut Selector,
         client_channel: &mut ClientChannel,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) {
         cx_debug!(target: TAG, self.id, "handle_first_packet()");
-        let tcp_header = Self::tcp_header_of_packet(ipv4_packet);
+        let tcp_header = Self::tcp_header_of_packet(ip_packet);
         if tcp_header.is_syn() {
             let their_sequence_number = tcp_header.sequence_number();
             self.tcb.acknowledgement_number = Wrapping(their_sequence_number) + Wrapping(1);
@@ -963,9 +984,9 @@ impl TcpConnection {
         &mut self,
         selector: &mut Selector,
         client_channel: &mut ClientChannel,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) {
-        let tcp_header = Self::tcp_header_of_packet(ipv4_packet);
+        let tcp_header = Self::tcp_header_of_packet(ip_packet);
         let their_sequence_number = tcp_header.sequence_number();
         if self.tcb.state == TcpState::SynSent {
             // the connection is not established yet, we can accept this packet as if it were the
@@ -1054,7 +1075,7 @@ impl TcpConnection {
         &mut self,
         _selector: &mut Selector,
         _client_channel: &mut ClientChannel,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) {
         cx_debug!(target: TAG, self.id, "handle_ack()");
         if self.tcb.state == TcpState::SynReceived {
@@ -1068,11 +1089,11 @@ impl TcpConnection {
                 target: TAG,
                 self.id,
                 "{}",
-                binary::build_packet_string(ipv4_packet.raw())
+                binary::build_packet_string(ip_packet.raw())
             );
         }
 
-        let payload = ipv4_packet.payload().expect("No payload");
+        let payload = ip_packet.payload().expect("No payload");
         if payload.is_empty() {
             // no data to transmit
             return;
@@ -1170,9 +1191,9 @@ impl Connection for TcpConnection {
         &mut self,
         selector: &mut Selector,
         client_channel: &mut ClientChannel,
-        ipv4_packet: &Ipv4Packet,
+        ip_packet: &IpPacket,
     ) {
-        self.handle_packet(selector, client_channel, ipv4_packet);
+        self.handle_packet(selector, client_channel, ip_packet);
         if !self.closed {
             // the client may have acknowledged data or opened its window
             self.flush_to(selector, client_channel);
@@ -1182,6 +1203,13 @@ impl Connection for TcpConnection {
 
     fn close(&mut self, selector: &mut Selector) {
         cx_info!(target: TAG, self.id, "Close");
+        cx_debug!(
+            target: TAG,
+            self.id,
+            "{} data packets sent to client, including {} retransmitted",
+            self.data_packets,
+            self.retransmitted_packets
+        );
         self.closed = true;
         if let Err(err) = selector.deregister(&mut self.stream, self.token) {
             // do not panic, this can happen in mio

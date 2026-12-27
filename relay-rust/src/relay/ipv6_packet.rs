@@ -151,11 +151,6 @@ impl<'a> Ipv6Packet<'a> {
     }
 
     #[inline]
-    pub fn is_valid(&self) -> bool {
-        self.transport_header_data.is_some()
-    }
-
-    #[inline]
     pub fn length(&self) -> usize {
         self.ipv6_header_data.total_length()
     }
