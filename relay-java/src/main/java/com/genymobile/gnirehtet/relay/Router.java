@@ -76,7 +76,8 @@ public class Router {
         return connection;
     }
 
-    private Connection createConnection(ConnectionId id, IPv4Header ipv4Header, TransportHeader transportHeader) throws IOException {
+    // package-private for tests
+    Connection createConnection(ConnectionId id, IPv4Header ipv4Header, TransportHeader transportHeader) throws IOException {
         IPv4Header.Protocol protocol = id.getProtocol();
         if (protocol == IPv4Header.Protocol.UDP) {
             return new UDPConnection(id, client, selector, ipv4Header, (UDPHeader) transportHeader);

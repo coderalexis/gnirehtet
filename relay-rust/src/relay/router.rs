@@ -34,8 +34,17 @@ use super::udp_connection::UdpConnection;
 
 const TAG: &str = "Router";
 
+type ConnectionFactory = fn(
+    &mut Selector,
+    ConnectionId,
+    Weak<RefCell<Client>>,
+    &IpPacket,
+) -> io::Result<Rc<RefCell<dyn Connection>>>;
+
 pub struct Router {
     client: Weak<RefCell<Client>>,
+    // only replaced by the tests
+    connection_factory: ConnectionFactory,
     connections: Vec<Rc<RefCell<dyn Connection>>>,
     connections_by_id: HashMap<ConnectionId, usize>,
 }
@@ -44,6 +53,7 @@ impl Router {
     pub fn new() -> Self {
         Self {
             client: Weak::new(),
+            connection_factory: Self::create_connection,
             connections: Vec::new(),
             connections_by_id: HashMap::new(),
         }
@@ -82,7 +92,7 @@ impl Router {
                     TcpConnection::reject(selector, client_channel, ip_packet);
                     return;
                 }
-                match Self::create_connection(selector, id, self.client.clone(), ip_packet) {
+                match (self.connection_factory)(selector, id, self.client.clone(), ip_packet) {
                     Ok(connection) => self.add(id, connection),
                     Err(err) => {
                         error!(target: TAG, "Cannot create route, dropping packet: {}", err);
@@ -280,5 +290,102 @@ impl Router {
             let moved_id = *self.connections[removed_index].borrow().id();
             self.connections_by_id.insert(moved_id, removed_index);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relay::tcp_header::{FLAG_ACK, FLAG_RST, FLAG_SYN};
+    use mio::net::TcpStream;
+    use mio::Events;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    const SEQUENCE_NUMBER: u32 = 0x1234_5678;
+
+    fn create_packet(ipv6: bool, protocol: Protocol, transport: &[u8]) -> Vec<u8> {
+        let protocol = match protocol {
+            Protocol::Tcp => 6,
+            Protocol::Udp => 17,
+            Protocol::Other => panic!("Unexpected protocol"),
+        };
+        // the relay server does not verify the checksums
+        let mut packet = if ipv6 {
+            let mut header = vec![0x60, 0, 0, 0, 0, transport.len() as u8, protocol, 64];
+            for last in [2, 3] {
+                header.extend([0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, last]);
+            }
+            header
+        } else {
+            let length = 20 + transport.len() as u8;
+            let header = [0x45, 0, 0, length, 0, 0, 0, 0, 64, protocol, 0, 0];
+            [&header[..], &[10, 0, 0, 2], &[10, 0, 0, 3]].concat()
+        };
+        packet.extend(transport);
+        packet
+    }
+
+    /// The error is reported while the connection is being created, typically because there is no
+    /// route to the destination. It depends on the platform, so it is simulated here (the asynchronous
+    /// errors are tested by `tests/packets.rs`).
+    fn connection_which_cannot_be_created(ipv6: bool) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut selector = Selector::create().unwrap();
+        let client = Client::create(0, &mut selector, stream, Box::new(|_: &Client| ())).unwrap();
+        client.borrow_mut().router().connection_factory =
+            |_, _, _, _| Err(io::ErrorKind::NetworkUnreachable.into());
+
+        // there is no response to a datagram
+        let udp = [0x9c, 0x40, 0, 80, 0, 8, 0, 0];
+        peer.write_all(&create_packet(ipv6, Protocol::Udp, &udp))
+            .unwrap();
+        let mut tcp = vec![0x9c, 0x40, 0, 80];
+        tcp.extend(SEQUENCE_NUMBER.to_be_bytes());
+        tcp.extend([0, 0, 0, 0, 0x50, FLAG_SYN as u8, 0xff, 0xff, 0, 0, 0, 0]);
+        peer.write_all(&create_packet(ipv6, Protocol::Tcp, &tcp))
+            .unwrap();
+
+        let header_length = if ipv6 { 40 } else { 20 };
+        // the relay server first sends the id of the client
+        let mut received = vec![0u8; 4 + header_length + 20];
+        let mut length = 0;
+        let mut events = Events::with_capacity(16);
+        let deadline = Instant::now() + TIMEOUT;
+        peer.set_nonblocking(true).unwrap();
+        while length < received.len() {
+            assert!(Instant::now() < deadline, "Only {} bytes received", length);
+            match selector.poll(&mut events, Some(Duration::from_millis(10))) {
+                Ok(()) => selector.run_handlers(&events),
+                Err(err) => assert_eq!(io::ErrorKind::Interrupted, err.kind()),
+            }
+            match peer.read(&mut received[length..]) {
+                Ok(r) => length += r,
+                Err(err) => assert_eq!(io::ErrorKind::WouldBlock, err.kind()),
+            }
+        }
+
+        let packet = &received[4..];
+        assert_eq!(if ipv6 { 0x60 } else { 0x45 }, packet[0]);
+        let tcp = &packet[header_length..];
+        // the source and the destination are swapped
+        assert_eq!([0, 80, 0x9c, 0x40], tcp[..4]);
+        assert_eq!((SEQUENCE_NUMBER + 1).to_be_bytes(), tcp[8..12]);
+        assert_eq!((FLAG_RST | FLAG_ACK) as u8, tcp[13]);
+        assert!(client.borrow_mut().router().connections.is_empty());
+    }
+
+    #[test]
+    fn ipv4_connection_which_cannot_be_created() {
+        connection_which_cannot_be_created(false);
+    }
+
+    #[test]
+    fn ipv6_connection_which_cannot_be_created() {
+        connection_which_cannot_be_created(true);
     }
 }

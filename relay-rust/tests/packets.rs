@@ -564,7 +564,8 @@ fn ipv4_tcp_broadcast() {
 }
 
 /// Depending on the platform and on the destination, the error is reported either immediately (as if
-/// there was no route to the destination) or asynchronously.
+/// there was no route to the destination) or asynchronously. The immediate errors are tested on every
+/// platform by the unit tests of the router.
 fn tcp_connection_error_to(network: Network, destination: SocketAddr) {
     let mut tcp_client = TcpClient::new(network, 0);
     tcp_client.destination = destination;

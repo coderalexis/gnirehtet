@@ -46,17 +46,17 @@ public class RelayTest {
 
     private static final byte[] DEVICE = {10, 0, 0, 2};
     // mapped to localhost
-    private static final byte[] HOST = {10, 0, 2, 2};
+    static final byte[] HOST = {10, 0, 2, 2};
     private static final byte[] BROADCAST = {(byte) 255, (byte) 255, (byte) 255, (byte) 255};
 
     private static final int TCP = 6;
     private static final int UDP = 17;
 
-    private static final int SYN = 1 << 1;
-    private static final int RST = 1 << 2;
-    private static final int ACK = 1 << 4;
+    static final int SYN = 1 << 1;
+    static final int RST = 1 << 2;
+    static final int ACK = 1 << 4;
 
-    private static final int SEQUENCE_NUMBER = 0xffffffff;
+    static final int SEQUENCE_NUMBER = 0xffffffff;
 
     private static int relayPort;
 
@@ -142,7 +142,7 @@ public class RelayTest {
         return packet.array();
     }
 
-    private static byte[] tcpPacket(byte[] destination, int port, int flags) {
+    static byte[] tcpPacket(byte[] destination, int port, int flags) {
         return tcpPacket(destination, port, flags, SEQUENCE_NUMBER, 0);
     }
 
@@ -154,7 +154,7 @@ public class RelayTest {
         return ipv4Packet(destination, TCP, transport.array());
     }
 
-    private static byte[] udpPacket(int port, byte[] payload) {
+    static byte[] udpPacket(int port, byte[] payload) {
         ByteBuffer transport = ByteBuffer.allocate(8 + payload.length);
         transport.putShort((short) 40000).putShort((short) port).putShort((short) transport.capacity()).putShort((short) 0).put(payload);
         // the checksum is optional
@@ -213,7 +213,7 @@ public class RelayTest {
      * The connection fails for another reason.
      * <p>
      * Depending on the platform and on the destination, the error is reported either immediately (as if there was no route to the
-     * destination) or asynchronously.
+     * destination) or asynchronously. The immediate errors are tested on every platform by {@link RouterTest}.
      */
     @Test
     public void testConnectionError() throws IOException {
