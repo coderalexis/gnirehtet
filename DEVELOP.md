@@ -352,6 +352,20 @@ authorization flow is handled in [`GnirehtetActivity`], which then starts
 reconnections, so that we can stop and start the relay while the client keeps
 running.
 
+Many applications check whether the device is connected by calling
+`getActiveNetworkInfo()`. Behind a VPN, Android answers with the state of the
+_underlying network_ declared by the VPN, or of the default network if nothing is
+declared. Without Wi-Fi or mobile data, there is no default network, so these
+applications would consider that they are offline. Therefore,
+[`UnderlyingNetworkWatcher`] watches the networks of the device:
+ - if there is a physical network, it declares nothing: Android follows it, so the
+   VPN is metered only if this network is;
+ - otherwise, it declares the VPN itself. In that case, the VPN is always metered.
+
+The VPN network must be watched, because Android publishes it some time after
+`establish()` returned. The choice is implemented in
+[`UnderlyingNetworkSelector`], which does not depend on Android.
+
 To send response packets to the system, we must write one packet at a time to
 the VPN interface. Since we receive packets from the relay server over a TCP
 connection, we have to split writes at packet boundaries: this is the purpose
@@ -360,6 +374,8 @@ invalid, the boundaries are lost, so it starts again from a new connection.
 
 [`VpnService`]: https://developer.android.com/reference/android/net/VpnService.html
 [`GnirehtetService`]: app/src/main/java/com/genymobile/gnirehtet/GnirehtetService.java
+[`UnderlyingNetworkWatcher`]: app/src/main/java/com/genymobile/gnirehtet/UnderlyingNetworkWatcher.java
+[`UnderlyingNetworkSelector`]: app/src/main/java/com/genymobile/gnirehtet/UnderlyingNetworkSelector.java
 [`GnirehtetActivity`]: app/src/main/java/com/genymobile/gnirehtet/GnirehtetActivity.java
 [`VpnConfiguration`]: app/src/main/java/com/genymobile/gnirehtet/VpnConfiguration.java
 [`startActivityForResult`]: https://developer.android.com/reference/android/app/Activity.html#startActivityForResult%28android.content.Intent,%20int%29

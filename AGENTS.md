@@ -48,6 +48,7 @@ Puntos clave:
 ### Android (`app/`)
 - `GnirehtetActivity.java`: puerta de entrada por intents (`START`/`STOP`) y autorización VPN.
 - `GnirehtetService.java`: ciclo de vida VPN, rutas/DNS/MTU, `Forwarder`.
+- `UnderlyingNetworkWatcher.java`, `UnderlyingNetworkSelector.java`: red subyacente que se declara a Android (la VPN misma si no hay red física; si no, la del sistema).
 - `Forwarder.java`: puente entre interfaz VPN y túnel relay.
 - `PersistentRelayTunnel.java`, `RelayTunnel.java`: conexión/reconexión al relay.
 - `VpnConfiguration.java`: parseo y transporte de DNS/rutas.

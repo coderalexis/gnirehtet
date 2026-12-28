@@ -18,10 +18,6 @@ package com.genymobile.gnirehtet;
 
 import android.content.Context;
 import android.content.Intent;
-import android.net.ConnectivityManager;
-import android.net.LinkAddress;
-import android.net.LinkProperties;
-import android.net.Network;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
@@ -32,7 +28,6 @@ import android.util.Log;
 
 import java.io.IOException;
 import java.net.InetAddress;
-import java.util.List;
 
 public class GnirehtetService extends VpnService {
 
@@ -58,6 +53,7 @@ public class GnirehtetService extends VpnService {
 
     private ParcelFileDescriptor vpnInterface = null;
     private Forwarder forwarder;
+    private UnderlyingNetworkWatcher underlyingNetworkWatcher;
 
     public static void start(Context context, VpnConfiguration config) {
         Intent intent = new Intent(context, GnirehtetService.class);
@@ -167,7 +163,7 @@ public class GnirehtetService extends VpnService {
         }
 
         running = true;
-        setAsUndernlyingNetwork();
+        watchUnderlyingNetwork();
         return true;
     }
 
@@ -204,35 +200,22 @@ public class GnirehtetService extends VpnService {
         // so switch to synchronous I/O to avoid polling
         builder.setBlocking(true);
         builder.setMtu(MTU);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // by default, a VPN is always metered; instead, use the metered state of the underlying network
+            builder.setMetered(false);
+        }
         return builder;
     }
 
-    @SuppressWarnings("checkstyle:MagicNumber")
-    private void setAsUndernlyingNetwork() {
-        if (Build.VERSION.SDK_INT >= 22) {
-            Network vpnNetwork = findVpnNetwork();
-            if (vpnNetwork != null) {
-                // so that applications knows that network is available
-                setUnderlyingNetworks(new Network[] {vpnNetwork});
-            }
+    private void watchUnderlyingNetwork() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+            // so that applications know that network is available
+            underlyingNetworkWatcher = new UnderlyingNetworkWatcher(this, handler);
+            underlyingNetworkWatcher.start();
         } else {
             Log.w(TAG, "Cannot set underlying network, API version " + Build.VERSION.SDK_INT + " < 22");
         }
-    }
-
-    private Network findVpnNetwork() {
-        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-        Network[] networks = cm.getAllNetworks();
-        for (Network network : networks) {
-            LinkProperties linkProperties = cm.getLinkProperties(network);
-            List<LinkAddress> addresses = linkProperties.getLinkAddresses();
-            for (LinkAddress addr : addresses) {
-                if (addr.getAddress().equals(VPN_ADDRESS)) {
-                    return network;
-                }
-            }
-        }
-        return null;
     }
 
     private void startForwarding(boolean ipv6) {
@@ -247,6 +230,10 @@ public class GnirehtetService extends VpnService {
     }
 
     private void releaseResources() {
+        if (underlyingNetworkWatcher != null) {
+            underlyingNetworkWatcher.stop();
+            underlyingNetworkWatcher = null;
+        }
         if (forwarder != null) {
             forwarder.stop();
             forwarder = null;
