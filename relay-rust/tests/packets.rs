@@ -744,6 +744,36 @@ fn tcp_half_close(network: Network) {
     assert_eq!(RST, tcp_client.receive().flags());
 }
 
+/// The fragments must be ignored: only the first one has a transport header.
+#[test]
+fn ipv4_fragments() {
+    let socket = UdpSocket::bind((IPV4.localhost, 0)).unwrap();
+    let source = SocketAddr::new(IPV4.device, 40000);
+    let destination = SocketAddr::new(IPV4.host, socket.local_addr().unwrap().port());
+    let mut client = Client::connect();
+    // the first fragment (more fragments), one in the middle, the last one
+    for flags_and_offset in [0x2000u16, 0x2001, 0x0002] {
+        let mut packet = udp_packet(source, destination, b"hello");
+        packet[6..8].copy_from_slice(&flags_and_offset.to_be_bytes());
+        packet[10..12].fill(0);
+        let sum = checksum(&[&packet[..20]]);
+        packet[10..12].copy_from_slice(&sum.to_be_bytes());
+        client.send(&packet);
+    }
+    client.assert_silent(Duration::from_millis(300));
+    socket.set_nonblocking(true).unwrap();
+    assert!(socket.recv_from(&mut [0u8; 100]).is_err());
+
+    // "don't fragment" does not make the packet a fragment
+    socket.set_nonblocking(false).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut packet = udp_packet(source, destination, b"hello");
+    packet[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
+    client.send(&packet);
+    let mut buffer = [0u8; 100];
+    assert_eq!(5, socket.recv_from(&mut buffer).unwrap().0);
+}
+
 /// A packet is lost, but not the following ones: the duplicate ACKs trigger its retransmission.
 fn tcp_retransmission_after_duplicate_acks(network: Network) {
     const LENGTH: usize = 500_000;

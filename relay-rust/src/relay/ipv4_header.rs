@@ -63,11 +63,15 @@ impl Ipv4HeaderData {
         {
             return None;
         }
+        // the "more fragments" flag, and the fragment offset
+        let is_fragment = BigEndian::read_u16(&raw[6..8]) & 0x3FFF != 0;
         Some(Self {
             _version: 4,
             header_length,
             total_length,
             protocol: match raw[9] {
+                // the fragments are not supported: only the first one has a transport header
+                _ if is_fragment => Protocol::Other,
                 6 => Protocol::Tcp,
                 17 => Protocol::Udp,
                 _ => Protocol::Other,
