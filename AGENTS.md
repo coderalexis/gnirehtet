@@ -1,147 +1,226 @@
 # AGENTS.md — Guía rápida para futuras sesiones en `gnirehtet`
 
 ## 1) Qué es este proyecto
-`gnirehtet` implementa **reverse tethering** por `adb`: el teléfono Android usa la conexión a Internet del host (PC/Mac/Linux) sin root. El tráfico del dispositivo se intercepta con `VpnService` y se reenvía a un relay en el host.
 
-> Estado del proyecto: mantenimiento mínimo (se corrigen bloqueos mayores/builds), por lo que conviene priorizar cambios pequeños, compatibles y de bajo riesgo.
+`gnirehtet` implementa **reverse tethering** por `adb`: el teléfono Android usa la conexión a Internet del host (PC/Mac/Linux) sin root. El tráfico del dispositivo se intercepta con `VpnService` y se reenvía a un relay en el host, que abre los sockets reales.
+
+Este repositorio es **`coderalexis/gnirehtet`, un fork de `Genymobile/gnirehtet`** (creado por Romain Vimont). El fork mantiene la herramienta al día y la mejora; el diseño original y su autoría son de Genymobile, y el README lo reconoce. No se escribe nunca en el repositorio original ni en otros forks.
+
+Estado (diciembre de 2026):
+- Versión en el código: **2.8.0**, `versionCode` **15**. Última release publicada: **v2.6.2**. La 2.8.0 no está publicada: falta la clave de firma del mantenedor (ver `docs/releases/README.md`).
+- Desarrollo activo, pero con un solo mantenedor: preferir cambios pequeños, medidos y compatibles.
 
 ---
 
-## 2) Estructura del repositorio (alto nivel)
+## 2) Estructura del repositorio
 
-- `app/` → Cliente Android (APK `gnirehtet.apk`).
-- `relay-java/` → Relay + CLI en Java (genera `gnirehtet.jar` y scripts).
-- `relay-rust/` → Relay + CLI en Rust (binario nativo recomendado).
-- `config/` → Checkstyle y configuración común de estilo/build.
-- `release` → Script para empaquetar releases (Java + Rust + APK).
-- `README.md` → Uso para usuarios.
-- `DEVELOP.md` → Arquitectura y flujo de desarrollo.
+- `app/` → cliente Android (APK). `minSdk` 21, `targetSdk`/`compileSdk` 35.
+- `relay-rust/` → relay + CLI en Rust (binario nativo, el recomendado; el único con IPv6).
+- `relay-java/` → relay + CLI en Java (`gnirehtet.jar`), solo IPv4. Requiere Java 21 o posterior.
+- `scripts/` → pruebas de extremo a extremo y herramientas de publicación (sección 6).
+- `testdata/` → datos compartidos por las pruebas de los dos relays (salidas reales de `adb`, informes de `status`, un zip falso de platform-tools).
+- `docs/benchmarks/` → medidas y resultados (en español). `docs/releases/` → notas de versión (en inglés) y lista de comprobación para publicar. `docs/analysis/` → comparación con proyectos similares.
+- `.github/workflows/` → `ci.yml`, `e2e.yml`, `release.yml`.
+- `config/` → Checkstyle. `release` → script local de empaquetado.
+- `README.md` → uso. `DEVELOP.md` → arquitectura, decisiones y origen del código reutilizado.
+- `dist/` y los archivos `PLAN-*.md` / `PROMPTS-*.md` de la raíz son locales (excluidos de git): no se suben.
 
 `settings.gradle` incluye 3 módulos: `:app`, `:relay-java`, `:relay-rust`.
 
 ---
 
-## 3) Flujo funcional (cómo se conecta todo)
+## 3) Cómo funciona
 
-1. En host se ejecuta `gnirehtet` (Java o Rust).
+1. En el host se ejecuta `gnirehtet` (Rust o Java).
 2. Se configura `adb reverse localabstract:gnirehtet tcp:31416`.
-3. En Android, `GnirehtetActivity` recibe intents START/STOP.
-4. `GnirehtetService` levanta un `VpnService`, lee/escribe paquetes IPv4 (e IPv6 si recibe una ruta IPv6).
-5. El cliente encapsula paquetes hacia el relay por TCP.
-6. El relay abre sockets TCP/UDP reales y hace traducción de paquetes.
+3. En Android, `GnirehtetActivity` recibe los intents START/STOP.
+4. `GnirehtetService` levanta un `VpnService` y lee/escribe paquetes IP.
+5. El cliente envía los paquetes tal cual al relay por una conexión TCP (el túnel).
+6. El relay termina el TCP/UDP del teléfono y abre sockets normales en el host.
 
-Puntos clave:
-- IPv4 siempre. IPv6 es opcional y **solo lo admite el relay Rust**:
+### Red
+- **IPv4 siempre.** MTU de la VPN: 16384. Tamaño máximo de paquete en el flujo: 40 + 65535 = 65575 bytes; IPv4 e IPv6 viajan mezclados.
+- **IPv6 opcional, solo en el relay Rust**:
   - se activa con `-6/--ipv6` (añade `::/0`) o con una ruta IPv6 en `-r`; sin eso, el comportamiento y el formato del flujo son los de IPv4;
-  - `-6` solo añade `::/0` si el host tiene salida IPv6; si no, avisa y sigue en IPv4;
+  - `-6` solo añade `::/0` si el host tiene salida IPv6 (se descartan las direcciones locales únicas); si no, avisa y sigue en IPv4;
   - el cliente usa `fd00::2/128`; `fd00::1` apunta al `::1` del host (como `10.0.2.2` → `127.0.0.1`);
   - alcance: TCP y UDP salientes; se descartan fragmentos, cabeceras de extensión, ICMPv6 y conexiones entrantes;
-  - el relay Java rechaza `-6` y las rutas o DNS IPv6 con un error, y si recibe paquetes IPv6 los ignora.
-- Los paquetes IPv4 e IPv6 viajan mezclados por el mismo flujo; tamaño máximo 40 + 65535 = 65575 bytes.
+  - el relay Java rechaza `-6` y las rutas o DNS IPv6 con un error, y si recibe paquetes IPv6 los ignora por su longitud.
+- **DNS**: por defecto el relay envía al teléfono los servidores DNS del host (detección automática); `-d` los sustituye. Si el cliente no recibe ninguno, usa `8.8.8.8`.
 - Puerto por defecto: `31416`.
-- DNS por defecto en cliente Android: `8.8.8.8` si no se pasa configuración.
+
+### TCP del relay (igual en Rust y Java)
+- El relay es un extremo TCP frente al teléfono: opción MSS y escalado de ventana en el SYN/ACK, búfer de envío (`SendBuffer`), retransmisión rápida con 3 ACK duplicados y por temporizador (RTO de 500 ms que se duplica hasta 8 s), recorrido periódico `tick` cada 200 ms.
+- Hasta 1 MiB de datos en tránsito por conexión hacia el teléfono.
+- En el búfer hacia el cliente, los datos TCP solo pueden ocupar 64 KB (`STREAM_DATA_CAPACITY`); el resto queda para datagramas y paquetes de control. Subirlo aumenta la latencia bajo carga sin ganar velocidad (medido: ~120 ms → ~35 ms al bajarlo).
+- `TCP_NODELAY` en los sockets hacia la red (en Windows solo puede activarse después de conectar).
+- Un fallo de conexión inmediato se responde con RST|ACK; los paquetes TCP que no pertenecen a ninguna conexión se rechazan sin abrir un socket.
+- Las conexiones a medio abrir o a medio cerrar caducan tras 2 h 4 min sin paquetes del teléfono; las establecidas no caducan.
+
+### Aplicación Android
+- IPv6 y su dirección solo se configuran si llega una ruta IPv6.
+- `UnderlyingNetworkWatcher` vigila las redes y declara a Android la red subyacente: la propia VPN si no hay red física (si no, las aplicaciones que usan `getActiveNetworkInfo()` ven «sin conexión»), o la del sistema si la hay; además la VPN se marca como no medida (`setMetered(false)`, API 29+). Con el Wi-Fi apagado sigue contando como medida: es un límite de Android.
+- Si un hilo de reenvío termina sin que se haya pedido, el servicio cierra la VPN y lo notifica (`ForwardingTask`). Una caída del relay **no** es ese caso: `PersistentRelayTunnel` reconecta solo.
+- Parámetros inválidos (rutas, DNS) no deben tumbar el servicio: se registran y no se arranca.
+- Tipo de servicio en primer plano `systemExempted`; pide `POST_NOTIFICATIONS` en Android 13+.
 
 ---
 
-## 4) Archivos clave para orientarse rápido
+## 4) CLI
 
-### Android (`app/`)
-- `GnirehtetActivity.java`: puerta de entrada por intents (`START`/`STOP`) y autorización VPN.
-- `GnirehtetService.java`: ciclo de vida VPN, rutas/DNS/MTU, `Forwarder`.
-- `UnderlyingNetworkWatcher.java`, `UnderlyingNetworkSelector.java`: red subyacente que se declara a Android (la VPN misma si no hay red física; si no, la del sistema).
-- `Forwarder.java`, `ForwardingTask.java`: puente entre interfaz VPN y túnel relay; si un sentido falla, el servicio cierra la VPN.
-- `PersistentRelayTunnel.java`, `RelayTunnel.java`: conexión/reconexión al relay.
-- `VpnConfiguration.java`: parseo y transporte de DNS/rutas.
+```
+gnirehtet install|uninstall|reinstall [[-s] SERIAL]
+gnirehtet run       [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
+gnirehtet autorun                 [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
+gnirehtet start     [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
+gnirehtet autostart               [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
+gnirehtet restart   [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
+gnirehtet stop      [[-s] SERIAL]
+gnirehtet tunnel    [[-s] SERIAL] [-p PORT]
+gnirehtet relay     [-p PORT]
+gnirehtet status    [[-s] SERIAL] [-d DNS,...] [-p PORT] [--json]
+gnirehtet install-adb [-y]
+```
 
-### Relay Java (`relay-java/`)
-- `Main.java`: CLI principal (run/autorun/start/stop/relay/etc).
-- `CommandLineArguments.java`: parseo de argumentos.
-- `relay/Relay.java`: loop principal de IO asíncrona.
-- `relay/Client.java`, `relay/Router.java`: manejo de cliente y enrutado.
-- `relay/TCPConnection.java`, `relay/UDPConnection.java`: backend sockets.
-- `relay/Packetizer.java`, `relay/IPv4Packet*.java`, headers: manipulación paquetes.
+- `-v` / `-vv` en cualquier comando: más detalle en el registro.
+- `status` comprueba cada eslabón (adb, aplicación, túnel, relay, VPN, DNS) y dice cómo arreglarlo. Su salida por defecto no debe cambiar para un solo dispositivo utilizable (hay quien la procesa); la salida estructurada es `status --json` (`schema: 1`, documentado en `DEVELOP.md`).
+- `run` restablece el túnel cuando el dispositivo vuelve (cable, reinicio de adb); `autorun` además arranca la VPN en cada dispositivo que aparece y espera a que termine de arrancar y se desbloquee.
+- Con varios dispositivos, `run` sin serie falla y lista los disponibles; ningún comando debe afectar a otro dispositivo.
+- `adb` se busca en: variable `ADB`, carpeta del programa (y su `platform-tools`), `PATH`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, ubicación habitual del SDK. `install-adb` descarga las platform-tools de Google tras pedir confirmación.
+- Rutas y DNS se validan en el host (error con código 2), no en el teléfono.
+- Códigos de salida, iguales en los dos relays: 0 éxito, 1 comando inexistente, 2 argumentos inválidos, 3 fallo de ejecución. `status` devuelve 0 siempre que imprime su informe.
+- Variables de entorno: `ADB`, `GNIREHTET_APK` (APK que instalar), `ANDROID_ADB_SERVER_PORT`. Solo para pruebas: `GNIREHTET_TEST_DROP_EVERY=N` (pierde un paquete de cada N hacia el teléfono), `GNIREHTET_MAX_CLIENT_WINDOW`, `GNIREHTET_TEST_ADB_URL`.
 
-### Relay Rust (`relay-rust/`)
-- `src/main.rs`: CLI equivalente al de Java.
-- `src/cli_args.rs`: parseo de argumentos.
-- `src/relay/relay.rs`: loop/eventos con `mio`.
-- `src/relay/client.rs`, `router.rs`, `tcp_connection.rs`, `udp_connection.rs`.
-- `src/relay/packetizer.rs`, `ip_packet*.rs`, `ipv4_packet.rs`, `ipv6_packet.rs`, `*_header.rs`.
-- `src/ipv6.rs`, `src/routes.rs`: activación de IPv6 (y comprobación de salida IPv6 del host) y validación de rutas.
-- `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias.
+El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSION_CODE`: si la aplicación cambia de una forma de la que depende el relay, hay que subir el `versionCode` en `app/build.gradle` y esa constante en **los dos** relays a la vez.
 
 ---
 
-## 5) Comandos de desarrollo más útiles
+## 5) Archivos clave
 
-## Build/check desde raíz (Gradle)
-- `./gradlew build` → build completo (app + relays, debug/release según tasks).
-- `./gradlew checkAll` → checks Java + Rust (incluye estilo/tests según módulo).
-- `./gradlew debugJava releaseJava debugRust releaseRust`
+### Android (`app/src/main/java/com/genymobile/gnirehtet/`)
+- `GnirehtetActivity.java`: intents START/STOP, autorización de la VPN, validación de la configuración.
+- `GnirehtetService.java`: ciclo de vida de la VPN, rutas, DNS, MTU.
+- `UnderlyingNetworkWatcher.java`, `UnderlyingNetworkSelector.java`: red subyacente declarada a Android.
+- `Forwarder.java`, `ForwardingTask.java`: puente entre la interfaz VPN y el túnel, y detección de su fallo.
+- `IPPacketOutputStream.java`: reensamblado de paquetes IPv4/IPv6 hacia la interfaz VPN.
+- `PersistentRelayTunnel.java`, `RelayTunnel.java`, `RelayTunnelProvider.java`: conexión y reconexión al relay.
+- `VpnConfiguration.java`, `CIDR.java`: DNS y rutas. `Notifier.java`: notificaciones.
 
-## Android
-- `./gradlew :app:assembleDebug`
-- `./gradlew :app:test`
+### Relay Rust (`relay-rust/src/`)
+- `main.rs`: CLI y comandos. `cli_args.rs`: argumentos. `execution_error.rs`: códigos de salida.
+- `adb.rs` (búsqueda de adb), `adb_monitor.rs` (seguimiento de dispositivos), `starting_devices.rs`, `install_adb.rs`, `zip.rs`.
+- `status.rs`, `status_report.rs`, `system_dns.rs`, `ipv6.rs` (activación y comprobación de salida IPv6), `routes.rs` (validación).
+- `relay/relay.rs` (bucle de eventos con `mio` y `tick`), `relay/selector.rs`, `relay/tunnel_server.rs`, `relay/client.rs` (búferes hacia el cliente), `relay/router.rs`.
+- `relay/tcp_connection.rs` (**una sola lógica TCP para IPv4 e IPv6**), `relay/send_buffer.rs`, `relay/udp_connection.rs`, `relay/forced_loss.rs`.
+- `relay/ip_packet.rs`, `ip_packet_buffer.rs`, `ipv4_*.rs`, `ipv6_*.rs`, `tcp_header.rs`, `udp_header.rs`, `transport_header.rs`, `packetizer.rs`.
+- `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias. `tests/install_adb.rs`.
 
-## Relay Java
-- `./gradlew :relay-java:test`
-- `./gradlew :relay-java:assembleRelease`
+### Relay Java (`relay-java/src/main/java/com/genymobile/gnirehtet/`)
+- `Main.java`, `CommandLineArguments.java`, `Routes.java`, `Status.java`, `StatusReport.java`, `Json.java`, `SystemDns.java`.
+- `AdbFinder.java`, `AdbMonitor.java`, `StartingDevices.java`, `AdbInstaller.java`.
+- `relay/Relay.java`, `Client.java`, `Router.java`, `TunnelServer.java`, `TCPConnection.java`, `SendBuffer.java`, `UDPConnection.java`, `ForcedLoss.java`, `Packetizer.java`, `IPv4Packet*.java`, cabeceras.
 
-## Relay Rust
-- `cd relay-rust && cargo test`
-- `cd relay-rust && cargo fmt -- --check`
+---
+
+## 6) Compilar, comprobar y probar
+
+Requisitos: JDK 21 o posterior (`JAVA_HOME`), SDK de Android (`ANDROID_HOME`), Rust estable. En Windows, ejecutar `gradlew.bat` desde PowerShell.
+
+### Antes de cada push (obligatorio)
+- `cd relay-rust && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- `./gradlew debugJava debugRust checkAll` (compila, pruebas, Checkstyle y lint de los tres módulos)
+
+### Por módulo
+- `./gradlew :app:assembleDebug`, `./gradlew :app:test`
+- `./gradlew :relay-java:test`, `./gradlew :relay-java:assembleRelease`
 - `cd relay-rust && cargo build --release`
 
-## Release
-- `./release` (requiere toolchains y firma configurada).
+### Extremo a extremo (con un emulador o un teléfono)
+- `scripts/e2e-test <apk> <comando del relay...>` (sin argumentos lista sus opciones): integridad de descargas y subidas, paralelo, UDP y DNS bajo carga, conexión rechazada, descartes del dispositivo. Opciones útiles: `ANDROID_SERIAL`, `E2E_FAMILY=4|6|both`, `E2E_REPORT=<json>`, `E2E_NO_INSTALL=1` (para un teléfono real).
+- `scripts/e2e-multi-device`: dos dispositivos a la vez.
+- `scripts/e2e_ticks.py`: mide cortes de tráfico (reconexión por cable, suspensión).
+- Si se toca el camino de datos TCP, repetir con `GNIREHTET_TEST_DROP_EVERY=50` y `=7`.
+- Para medir contra Internet hace falta un servidor rápido y cercano; comparar siempre con el host directo en el mismo momento: el túnel no puede superar la conexión del host.
+
+### CI (GitHub Actions; el repositorio es público, así que es gratuito)
+- `ci.yml`: en cada push y PR; Rust en Linux y Windows, Java y app con JDK 21 y 25. macOS no se prueba (no hay máquinas disponibles con regularidad).
+- `e2e.yml`: manual (`gh workflow run e2e.yml --ref <rama>`), emulador API 34, los dos relays, IPv6 y pérdida forzada. Puede fallar de forma esporádica en «the device did not drop any packet»: es intermitencia del emulador, no relajar la comprobación.
+- `release.yml`: con una etiqueta `v*` crea un **borrador** de release; a mano admite los modos `unsigned-test` y `signed-test`, que nunca publican. Compila Windows y Linux (x86-64 y ARM64), macOS (opcional) y Java; comprueba arquitecturas, la pareja relay/APK y genera `SHA256SUMS`. La firma está en un job aparte ligado al entorno `release`.
+- No añadir ejecuciones programadas (`schedule`): GitHub desactiva los workflows de los forks que las usan.
+
+### Referencias de rendimiento (Samsung S20 FE por USB, Windows 11)
+- Túnel contra el host: 17–25 MB/s con una conexión. Por Internet va a la par del host (~21–24 MB/s con una conexión de 200 Mbps). El transporte `adb` por sí solo da unos 36 MB/s.
+- Umbrales para investigar una regresión: 10 % en el teléfono, 15 % en el emulador, alternando la versión anterior y la nueva en la misma sesión.
+- Reconexión tras enchufar el cable: 6–11 s. Detalle y metodología en `docs/benchmarks/`.
 
 ---
 
-## 6) Convenciones/prácticas para contribuir
+## 7) Reglas para contribuir
 
-- Mantener **paridad funcional** entre implementación Java y Rust cuando el cambio afecte CLI/protocolo.
-  - Excepción: IPv6 solo existe en Rust. Java debe rechazarlo con un error claro, nunca ignorarlo en silencio.
-- Los datos TCP solo pueden ocupar 64 KiB del búfer hacia el teléfono (`STREAM_DATA_CAPACITY`, en los dos relays): aumentarlo sube la latencia de todo sin ganar velocidad.
-- La lógica TCP es única para IPv4 e IPv6 (`tcp_connection.rs`): no duplicarla por familia.
-- El origen del código de IPv6 reutilizado (PR #609 de Genymobile y Community Edition) está en `DEVELOP.md`; conservar sus avisos de licencia.
-- Evitar rediseños grandes: preferir fixes localizados y compatibles.
-- Si tocas parseo de paquetes, añadir/ajustar tests de headers/packetizer, para IPv4 e IPv6.
-- Si tocas CLI, validar ayuda/argumentos en Java y Rust.
-- Verificar que no se rompe el flujo `run`, `autorun`, `start`, `stop`, `tunnel`, `relay`.
-- Respetar Checkstyle en Java (`config/checkstyle/checkstyle.xml`) y `cargo fmt` en Rust.
+- **Demostrar antes de arreglar y medir antes de optimizar.** No presentar como probado lo que no se ha observado, y distinguir siempre: compilado / pruebas unitarias / emulador / hardware físico / publicado.
+- **Paridad Java/Rust** en CLI, validaciones, códigos de salida y comportamiento TCP. Única excepción: IPv6 solo existe en Rust, y Java debe rechazarlo con un error claro, nunca ignorarlo en silencio.
+- **No cambiar** el protocolo del túnel, los intents START/STOP, el socket `localabstract:gnirehtet` ni el `applicationId` (`com.genymobile.gnirehtet`) sin una decisión expresa del mantenedor.
+- La lógica TCP es única para IPv4 e IPv6: no duplicarla por familia.
+- No desactivar ni saltar pruebas o comprobaciones para que algo pase.
+- Si se toca el análisis de paquetes, añadir o ajustar pruebas para IPv4 e IPv6. Si se toca la CLI, validar ayuda y argumentos en los dos relays y actualizar el README.
+- Respetar Checkstyle (`config/checkstyle/checkstyle.xml`) y `cargo fmt`.
+- Código reutilizado de otros proyectos: solo con licencia compatible con Apache 2.0, conservando sus avisos y anotando su origen en `DEVELOP.md` (ahí está el del soporte de IPv6: PR #609 de Genymobile y Community Edition). De proyectos GPL o sin licencia, solo las ideas.
+- Dependencias nuevas: justificarlas (tamaño del binario y mantenimiento).
 
----
+### Git y publicación
+- Trabajar en una rama; subir ramas es libre. **`master`, las etiquetas y las releases solo cambian con la autorización del mantenedor en ese momento.**
+- Los commits van solo a nombre del mantenedor, sin líneas de atribución a herramientas ni a asistentes.
+- La clave de firma, sus contraseñas, los secretos y el entorno `release` de GitHub los crea y gestiona solo el mantenedor.
+- No descargar ni ejecutar binarios de terceros, ni instalar otras aplicaciones en un teléfono de pruebas, sin permiso.
 
-## 7) Debug y troubleshooting (rápido)
-
-- Si no conecta cliente↔relay:
-  - validar `adb devices` y depuración USB.
-  - reejecutar `gnirehtet tunnel [serial]`.
-  - revisar si el relay escucha en puerto esperado (`31416` por defecto).
-- Si VPN Android no arranca:
-  - revisar autorización VPN del sistema.
-  - confirmar min API/restricciones de foreground service.
-- Si hay desconexiones al reconectar cable USB:
-  - usar comando `tunnel` o `run` nuevamente.
+### Teléfono de pruebas
+- Al terminar o si algo falla: detener la VPN (`gnirehtet stop`) y quitar el túnel (`adb reverse --remove-all`), para que el teléfono recupere su red normal.
+- No desinstalar la aplicación ni cambiar ajustes; si se cambia algo para medir (por ejemplo el Wi-Fi), restaurarlo. Los APK de depuración se firman con la misma clave, así que `adb install -r` actualiza sin perder el permiso de VPN.
+- Archivos auxiliares solo en `/data/local/tmp`, y borrarlos después.
+- No usar `adb reconnect` con un teléfono real (puede quedar «unauthorized» un rato); para eso, el emulador.
 
 ---
 
-## 8) Prioridad de lectura para nuevos agentes
+## 8) Diagnóstico rápido
+
+- Empezar siempre por `gnirehtet status` (o `status --json`), y `-v` para ver el registro del relay.
+- Sin conexión cliente↔relay: `adb devices`, `gnirehtet tunnel`, y comprobar que el relay escucha en el puerto.
+- La VPN no arranca: autorización de VPN del sistema; en la primera instalación hay que aceptar el diálogo en el teléfono. Play Protect puede avisar al instalar: es esperable fuera de Play Store.
+- Lentitud por Internet: medir primero el host directo. Si el host va lento, el túnel también.
+- Una aplicación dice «sin conexión» con el túnel activo: mirar el registro de `UnderlyingNetworkWatcher` (`adb logcat -s UnderlyingNetworkWatcher`) y `adb shell dumpsys connectivity` (línea de la VPN: `UnderlyingNetworks`, `NOT_METERED`).
+- Tras reiniciar el teléfono, `run` solo restablece el túnel; la VPN la vuelve a arrancar `autorun`.
+
+---
+
+## 9) Sin verificar todavía
+
+- IPv6 hacia Internet real y `-6` en un host con IPv6 (solo probado contra el propio host).
+- macOS (compila en CI cuando hay máquina; nunca ejecutado con un teléfono) y el tráfico de un teléfono con un host ARM64 o Linux.
+- La firma real y la creación del borrador de release; la descarga real de `install-adb`.
+- Android distinto de 13 (teléfono) y 14–15 (emuladores) para la red subyacente; el caso de solo datos móviles.
+- Pasos pendientes con hardware: `docs/benchmarks/pendiente-hardware.md`.
+
+---
+
+## 10) Orden de lectura para una sesión nueva
 
 1. `README.md` (uso y expectativas).
-2. `DEVELOP.md` (arquitectura completa).
-3. Entrada por módulo:
+2. `DEVELOP.md` (arquitectura, formato de `status --json`, flujo de publicación, origen del código).
+3. `docs/benchmarks/` (qué se midió y cómo) y `docs/releases/README.md` si la tarea es publicar.
+4. Entrada por módulo:
    - Android: `GnirehtetActivity` → `GnirehtetService` → `Forwarder`.
-   - Java: `Main` → `Relay` → `Client/Router`.
-   - Rust: `main.rs` → `relay.rs` → `client/router`.
-4. Tests relacionados con el área modificada.
+   - Rust: `main.rs` → `relay/relay.rs` → `relay/client.rs` / `router.rs` → `tcp_connection.rs`.
+   - Java: `Main` → `relay/Relay` → `Client` / `Router` → `TCPConnection`.
+5. Las pruebas del área que se va a tocar.
 
 ---
 
-## 9) Checklist antes de cerrar una tarea
+## 11) Lista antes de cerrar una tarea
 
-- [ ] Código compila en el/los módulos tocados.
-- [ ] Tests relevantes pasan.
-- [ ] Estilo/lint pasa (`checkstyle`/`cargo fmt --check`).
-- [ ] Documentación/README actualizado si cambió comportamiento de usuario o CLI.
-- [ ] Si se tocó protocolo o argumentos, validar equivalencia Java/Rust.
+- [ ] Compila en los módulos tocados y pasan los comandos de la sección 6.
+- [ ] Hay una prueba que falla sin el cambio, cuando es viable.
+- [ ] Si se tocó el camino de datos: `scripts/e2e-test` con los dos relays (y IPv6 con Rust), también con pérdida forzada, y sin regresión de rendimiento medida.
+- [ ] Si se tocó CLI, validaciones o códigos de salida: equivalencia Java/Rust comprobada.
+- [ ] README, DEVELOP y notas de versión (`docs/releases/`) actualizados si cambió algo visible.
+- [ ] El informe dice qué se probó, dónde, y qué queda sin verificar.
+- [ ] Dispositivos de prueba restaurados y sin procesos del relay en marcha.
