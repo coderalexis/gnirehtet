@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+use super::checksum;
 use super::ip_header::{IpHeader, IpHeaderData};
 use super::ipv4_header::{self, Protocol, IPV4_MIN_HEADER_LENGTH};
 use super::ipv4_packet::Ipv4Packet;
@@ -83,6 +84,43 @@ impl<'a> IpPacket<'a> {
             IpPacket::V4(ref mut p) => p.compute_checksums(),
             IpPacket::V6(ref mut p) => p.compute_checksums(),
         }
+    }
+
+    /// Indicate whether the packet has been received unaltered: verify the checksums of the IPv4
+    /// header, and of the TCP or UDP packet.
+    ///
+    /// The other protocols are not verified, in particular the fragments (the checksum concerns the
+    /// whole packet).
+    pub fn has_valid_checksums(&self) -> bool {
+        let raw = self.raw();
+        let header_length = match *self {
+            IpPacket::V4(ref p) => usize::from(p.ipv4_header_data().header_length()),
+            IpPacket::V6(_) => IPV6_HEADER_LENGTH,
+        };
+        if let IpPacket::V4(_) = *self {
+            if checksum::fold(checksum::sum(&raw[..header_length])) != 0xFFFF {
+                return false;
+            }
+        }
+        let transport = &raw[header_length..];
+        let protocol = match self.transport_header_data() {
+            Some(TransportHeaderData::Tcp(_)) => 6,
+            Some(TransportHeaderData::Udp(_)) => {
+                if transport[6..8] == [0, 0] {
+                    // no checksum, this is only allowed over IPv4 (RFC 8200, section 8.1)
+                    return matches!(*self, IpPacket::V4(_));
+                }
+                17
+            }
+            None => return true,
+        };
+        let sum = checksum::pseudo_header_sum(
+            self.source(),
+            self.destination(),
+            protocol,
+            transport.len(),
+        ) + checksum::sum(transport);
+        checksum::fold(sum) == 0xFFFF
     }
 
     #[inline]
@@ -211,6 +249,54 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    /// Every altered byte must be detected.
+    #[test]
+    fn verify_checksums() {
+        // a TCP packet from 10.0.0.2 to 10.0.2.2, containing "hello"
+        let mut ipv4_packet = decode(
+            "4500002d00004000400600000a0000020a000202\
+             9c40005000000001000000025018ffff0000000068656c6c6f",
+        );
+        IpPacket::parse(&mut ipv4_packet)
+            .unwrap()
+            .compute_checksums();
+        for mut raw in [
+            decode(TCP_SYN),
+            decode(UDP),
+            decode(UDP_ODD_LENGTH),
+            ipv4_packet,
+        ] {
+            assert!(IpPacket::parse(&mut raw).unwrap().has_valid_checksums());
+            for i in 0..raw.len() {
+                // ignored by the checksums of IPv6: traffic class, flow label and hop limit
+                if raw[0] >> 4 == 6 && (i < 4 || i == 7) {
+                    continue;
+                }
+                raw[i] ^= 0x10;
+                if let Some(packet) = IpPacket::parse(&mut raw) {
+                    let is_supported = packet.transport_header_data().is_some();
+                    assert!(!is_supported || !packet.has_valid_checksums(), "byte {i}");
+                }
+                raw[i] ^= 0x10;
+            }
+        }
+    }
+
+    #[test]
+    fn udp_without_checksum() {
+        // it is optional over IPv4 only
+        let mut raw = decode(UDP);
+        raw[46..48].fill(0);
+        assert!(!IpPacket::parse(&mut raw).unwrap().has_valid_checksums());
+
+        let mut raw = decode("4500001e00004000401100000a0000020a0002029c400050000a00006869");
+        let mut packet = IpPacket::parse(&mut raw).unwrap();
+        // the relay server does not compute the checksum of UDP over IPv4
+        packet.compute_checksums();
+        assert_eq!([0, 0], packet.raw()[26..28]);
+        assert!(packet.has_valid_checksums());
     }
 
     #[test]

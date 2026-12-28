@@ -18,6 +18,7 @@ pub use self::relay::Relay;
 pub mod byte_buffer;
 
 mod binary;
+mod checksum;
 mod client;
 mod close_listener;
 #[macro_use]

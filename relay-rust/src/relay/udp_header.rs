@@ -15,22 +15,13 @@
  * limitations under the License.
  */
 
+use super::checksum;
 use super::ipv4_header::Ipv4HeaderData;
 use super::ipv6_header::Ipv6HeaderData;
 use byteorder::{BigEndian, ByteOrder};
 use std::mem;
 
 pub const UDP_HEADER_LENGTH: u8 = 8;
-
-/// Sum the 16-bit big-endian words (if the length is odd, the last byte is considered high-order).
-fn sum_bytes(data: &[u8]) -> u32 {
-    let (words, last) = data.as_chunks::<2>();
-    let sum: u32 = words
-        .iter()
-        .map(|&word| u32::from(u16::from_be_bytes(word)))
-        .sum();
-    sum + last.first().map_or(0, |&byte| u32::from(byte) << 8)
-}
 
 pub struct UdpHeader<'a> {
     raw: &'a [u8],
@@ -173,17 +164,14 @@ impl<'a> UdpHeaderMut<'a> {
         // pseudo-header (the length does not exceed 16 bits)
         let mut sum = 17u32; // protocol: UDP = 17
         sum += transport_length;
-        sum += sum_bytes(&ipv6_header_data.source().octets());
-        sum += sum_bytes(&ipv6_header_data.destination().octets());
+        sum += checksum::sum(&ipv6_header_data.source().octets());
+        sum += checksum::sum(&ipv6_header_data.destination().octets());
 
         // reset checksum field, so that it can be added with other bytes
         self.set_checksum(0);
-        sum += sum_bytes(self.raw);
-        sum += sum_bytes(payload);
-        while (sum & !0xFFFF) != 0 {
-            sum = (sum & 0xFFFF) + (sum >> 16);
-        }
-        let checksum = !sum as u16;
+        sum += checksum::sum(self.raw);
+        sum += checksum::sum(payload);
+        let checksum = !checksum::fold(sum);
         // 0 means "no checksum", which is forbidden, so it is represented by its other value in
         // ones' complement
         self.set_checksum(if checksum == 0 { 0xFFFF } else { checksum });

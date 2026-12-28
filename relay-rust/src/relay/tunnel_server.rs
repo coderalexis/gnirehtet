@@ -150,6 +150,7 @@ impl TunnelServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relay::ip_packet::IpPacket;
     use mio::Events;
     use std::io::{ErrorKind, Read, Write};
     use std::thread;
@@ -234,7 +235,6 @@ mod tests {
 
         fn send(&mut self, flags: u8, sequence_number: u32) {
             let port = self.server.local_addr().unwrap().port();
-            // the relay server does not verify the checksums
             let mut packet = vec![4u8 << 4 | 5, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0];
             packet.extend([10, 0, 0, 2, 10, 0, 2, 2]);
             packet.extend(1234u16.to_be_bytes());
@@ -242,6 +242,7 @@ mod tests {
             packet.extend(sequence_number.to_be_bytes());
             packet.extend(self.acknowledgement_number.to_be_bytes());
             packet.extend([5 << 4, flags, 0xff, 0xff, 0, 0, 0, 0]);
+            IpPacket::parse(&mut packet).unwrap().compute_checksums();
             self.client.write_all(&packet).unwrap();
         }
 

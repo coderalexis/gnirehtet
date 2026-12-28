@@ -801,6 +801,37 @@ fn tcp_closed_window(network: Network) {
     tcp_client.client.assert_silent(Duration::from_millis(1500));
 }
 
+/// Altered packets must be ignored, as if they were lost.
+fn altered_packets(network: Network) {
+    let (port, receiver) = start_server(network, read_all);
+    let mut tcp_client = TcpClient::connect(network, port);
+    let packet = tcp_client.packet(ACK | PSH, &[], b"hello");
+    for index in [network.header_length + 4, packet.len() - 1] {
+        let mut altered = packet.clone();
+        altered[index] ^= 1;
+        tcp_client.client.send(&altered);
+    }
+    let socket = UdpSocket::bind((network.localhost, 0)).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let source = SocketAddr::new(network.device, 40000);
+    let destination = SocketAddr::new(network.host, socket.local_addr().unwrap().port());
+    let mut altered = udp_packet(source, destination, b"hello");
+    *altered.last_mut().unwrap() ^= 1;
+    tcp_client.client.send(&altered);
+    tcp_client.client.assert_silent(Duration::from_millis(300));
+
+    let packet = udp_packet(source, destination, b"world");
+    tcp_client.client.send(&packet);
+    let mut buffer = [0u8; 100];
+    let length = socket.recv_from(&mut buffer).unwrap().0;
+    assert_eq!(b"world", &buffer[..length]);
+    tcp_client.send(ACK | PSH, &[], b"hello");
+    tcp_client.receive();
+    tcp_client.send(FIN | ACK, &[], &[]);
+    let data = receiver.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(b"hello"[..], data[..]);
+}
+
 /// The fragments must be ignored: only the first one has a transport header.
 #[test]
 fn ipv4_fragments() {
@@ -1169,6 +1200,7 @@ tests!(
     tcp_half_close,
     tcp_missing_client_data,
     tcp_closed_window,
+    altered_packets,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,
@@ -1193,6 +1225,7 @@ tests!(
     tcp_half_close,
     tcp_missing_client_data,
     tcp_closed_window,
+    altered_packets,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,

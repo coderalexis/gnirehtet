@@ -70,6 +70,11 @@ impl Router {
         client_channel: &mut ClientChannel,
         ip_packet: &IpPacket,
     ) {
+        if !ip_packet.has_valid_checksums() {
+            // the client will send it again if necessary, as if it were lost
+            warn!(target: TAG, "Dropping a packet having an invalid checksum");
+            return;
+        }
         let id = match ConnectionId::from_packet(ip_packet) {
             Some(id) => id,
             None => {
@@ -312,7 +317,6 @@ mod tests {
             Protocol::Udp => 17,
             Protocol::Other => panic!("Unexpected protocol"),
         };
-        // the relay server does not verify the checksums
         let mut packet = if ipv6 {
             let mut header = vec![0x60, 0, 0, 0, 0, transport.len() as u8, protocol, 64];
             for last in [2, 3] {
@@ -325,6 +329,7 @@ mod tests {
             [&header[..], &[10, 0, 0, 2], &[10, 0, 0, 3]].concat()
         };
         packet.extend(transport);
+        IpPacket::parse(&mut packet).unwrap().compute_checksums();
         packet
     }
 
