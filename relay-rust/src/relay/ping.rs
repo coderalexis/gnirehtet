@@ -229,7 +229,13 @@ mod system {
         timeout: Duration,
     ) -> io::Result<bool> {
         let deadline = Instant::now() + timeout;
-        let socket = create_socket(destination)?;
+        let socket = match create_socket(destination) {
+            #[cfg(target_os = "linux")]
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                return execute_ping(destination, data.len(), timeout).map_err(|_| err);
+            }
+            result => result?,
+        };
         socket.connect(SocketAddr::new(destination, 0))?;
 
         let request_type = match destination {
@@ -264,6 +270,30 @@ mod system {
                 },
             }
         }
+    }
+
+    /// Execute the command `ping`, which has more privileges.
+    ///
+    /// Some distributions (Debian, Ubuntu...) do not allow the ICMP sockets by default, see
+    /// net.ipv4.ping_group_range in icmp(7).
+    #[cfg(target_os = "linux")]
+    fn execute_ping(
+        destination: IpAddr,
+        data_length: usize,
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        use std::process::{Command, Stdio};
+
+        let timeout = timeout.as_secs().to_string();
+        let status = Command::new("ping")
+            .args(["-n", "-q", "-c", "1", "-W", &timeout, "-w", &timeout])
+            .args(["-s", &data_length.to_string()])
+            .arg(destination.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        Ok(status.success())
     }
 
     /// Create an ICMP socket which does not require any privilege: it can only send echo requests.

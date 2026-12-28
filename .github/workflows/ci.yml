@@ -57,6 +57,16 @@ jobs:
       - name: Run tests
         run: cargo test
 
+      - name: Test ping with the ICMP sockets
+        # they are not allowed by default on Ubuntu: the previous step tests the command ping. Without
+        # PATH, the relay cannot find it.
+        if: runner.os == 'Linux'
+        run: |
+          sysctl net.ipv4.ping_group_range
+          sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+          test=$(cargo test --test packets --no-run --message-format=json | jq -r 'select(.executable != null).executable')
+          PATH= "$test" ping
+
       - name: Start the relay (debug build)
         # a debug build enables the runtime checks which detect undefined behavior at startup
         shell: bash
