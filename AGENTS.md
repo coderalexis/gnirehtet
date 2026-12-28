@@ -49,11 +49,14 @@ Estado (diciembre de 2026):
 - Puerto por defecto: `31416`.
 
 ### TCP del relay
-- El relay es un extremo TCP frente al teléfono: opción MSS y escalado de ventana en el SYN/ACK, búfer de envío (`SendBuffer`), retransmisión solo de lo perdido según los avisos SACK del teléfono (`Retransmission`; sin SACK, con 3 ACK duplicados y de uno en uno) y por temporizador (RTO de 500 ms que se duplica hasta 8 s), recorrido periódico `tick` cada 200 ms.
+- El relay es un extremo TCP frente al teléfono: opción MSS y escalado de ventana en el SYN/ACK, búfer de envío (`SendBuffer`), retransmisión solo de lo perdido según los avisos SACK del teléfono (`Retransmission`; sin SACK, de uno en uno: tras 3 ACK duplicados o un temporizador, y el siguiente cuando se confirma el anterior) y por temporizador (RTO de 500 ms que se duplica hasta 8 s), recorrido periódico `tick` cada 200 ms.
 - Hasta 1 MiB de datos en tránsito por conexión hacia el teléfono.
 - En el búfer hacia el cliente, los datos TCP solo pueden ocupar 64 KB (`STREAM_DATA_CAPACITY`); el resto queda para datagramas y paquetes de control. Subirlo aumenta la latencia bajo carga sin ganar velocidad (medido: ~120 ms → ~35 ms al bajarlo).
 - `TCP_NODELAY` en los sockets hacia la red (en Windows solo puede activarse después de conectar).
 - Un fallo de conexión inmediato se responde con RST|ACK; los paquetes TCP que no pertenecen a ninguna conexión se rechazan sin abrir un socket.
+- Cada lado se cierra por separado: si el teléfono cierra el suyo, se avisa al servidor (`shutdown`) y se sigue entregando su respuesta.
+- Un SYN repetido recibe otra vez el SYN/ACK; un hueco en la subida, ACK duplicados; una ventana cerrada con datos en espera se sondea al ritmo del RTO. Los fragmentos IPv4 se descartan.
+- Funciones con `#[inline(never)]` en `tcp_connection.rs`: es a propósito. Si el compilador las integra, la bajada en bucle local pierde entre un 8 y un 13 % (medido); comparar la velocidad al tocar ese archivo.
 - Las conexiones a medio abrir o a medio cerrar caducan tras 2 h 4 min sin paquetes del teléfono; las establecidas no caducan.
 
 ### Aplicación Android

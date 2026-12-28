@@ -874,9 +874,11 @@ what must be sent again:
    everything sent before and not received has been dropped by the device. Only
    that is sent again, without waiting for several duplicate ACKs.
  - If the device does not support SACK, the first missing packet is sent again after 3
-   duplicate ACKs, then the next one once it is acknowledged ([NewReno]).
+   duplicate ACKs. Once it is acknowledged, if something sent before it is not, then the
+   next packet is missing too: it is sent again, and so on (like [NewReno]).
  - If nothing is acknowledged for 500 ms (doubled on every consecutive timeout, up to
-   8 seconds), everything not received is sent again.
+   8 seconds), everything not received is sent again (only the first missing packet
+   without SACK).
 
 Sending again data that the device already has must be avoided: it replies by duplicate
 ACKs, which look like a new loss. There is no congestion control: the tunnel already
@@ -885,6 +887,12 @@ limits the throughput, and at most 1 MiB is in transit per connection.
 [rust/retransmission]: relay-rust/src/relay/retransmission.rs
 [SACK]: https://tools.ietf.org/html/rfc2018
 [NewReno]: https://tools.ietf.org/html/rfc6582
+
+The other packets may be lost too. If the device sends its SYN again, so is the SYN/ACK.
+If some data sent by the device are missing, the relay server replies with duplicate
+ACKs. If the window of the device is closed while some data are waiting, the relay
+server probes it, at the same intervals as the retransmissions: the packet opening it
+may have been lost.
 
 To prevent retrieving a packet while our buffers are full, we indicate that we
 are not interested in reading ([`interest`][mio/reregister]) the TCP channel when some
@@ -895,9 +903,12 @@ sources_ ([`PacketSource`][rust/packet-source]).
 [mio/reregister]: https://docs.rs/mio/0.6.10/mio/struct.Poll.html#method.reregister
 [rust/packet-source]: relay-rust/src/relay/packet\_source.rs
 
-A connection is removed once it is closed by both sides, or reset. If only the server
+Each side of a connection is closed separately: if the client closes its side, the end
+of the stream is forwarded to the server, which may still send its response.
+
+A connection is removed once it is closed by both sides, or reset. If only one side
 closes it, or if the client never acknowledges the SYN/ACK, then the relay server
-would wait for the client forever. Therefore, such a connection is reset if nothing is
+could wait forever. Therefore, such a connection is reset if nothing is
 received from the client for 2 hours and 4 minutes: it is a bit more than the default
 interval between two keep-alive packets ([RFC 5382]). The established connections never
 expire.
@@ -927,7 +938,7 @@ The differences with IPv4 are:
 
 The scope is the same as for IPv4: TCP and UDP connections initiated by the device,
 through the sockets of the computer. The following packets are dropped, and logged
-at the debug level (`-v`):
+at the debug level (`-v`), including the IPv4 fragments:
 
  - everything which is neither TCP nor UDP, in particular ICMPv6, that the system
    regularly sends on the VPN interface;

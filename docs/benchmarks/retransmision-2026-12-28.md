@@ -44,3 +44,29 @@ rama temporal.
 ## Sin medir
 
 Un teléfono sin SACK, solo cubierto por pruebas a nivel de paquete, y otros teléfonos.
+
+## Después: sin SACK, y otros casos de TCP
+
+La CI falló de forma intermitente en las pruebas de un cliente sin SACK (Android siempre lo usa). Una pérdida
+justo después de una recuperación solo se detectaba con el temporizador, y tras él se reenviaba toda la ventana.
+Repetición de las pruebas en Linux (GitHub Actions):
+
+| Prueba | Antes | Después |
+|---|---|---|
+| `tcp_retransmission_of_lost_packets_only` | 13 fallos de 60 | 0 de 480 |
+| `tcp_retransmission_of_many_packets` | 0 de 60, hasta 3 s | 0 de 480 |
+
+Además se corrigen el cierre de un solo lado, el SYN/ACK perdido, los datos junto al primer ACK, los huecos en
+la subida, la ventana cerrada y los fragmentos IPv4, cada uno con una prueba que falla sin el cambio.
+
+Velocidad con un teléfono simulado (Windows, sin límite salvo donde se indica, medianas de 4 o 5 ejecuciones
+alternadas, MB/s):
+
+| Prueba | Antes | Después |
+|---|---|---|
+| 1 descarga | 619 | 635 |
+| 8 descargas | 499 | 490 |
+| 1 descarga a 36 MB/s, sin pérdidas y con el 1 % | 36 | 36 |
+
+Una primera versión perdía entre un 8 y un 13 % en bucle local, porque el compilador integraba las funciones
+nuevas en el camino de datos; marcarlas con `#[inline(never)]` lo evita. Con un teléfono real, **sin medir**.
