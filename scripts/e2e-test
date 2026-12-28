@@ -432,6 +432,15 @@ run_tests() { # run_tests <IP version> <address mapped to localhost>
         latency_test "system resolver, no load" 25 5 resolve "$E2E_DNS_DOMAIN" 25
     fi
 
+    # --- ping (the packets larger than the MTU are fragmented by the device)
+
+    ping=ping
+    [ "$family" = 4 ] || ping=ping6
+    for size in 56 40000; do
+        received=$(dev "$ping -c 5 -i 0.3 -W 5 -s $size $host" | sed -n 's/.* \([0-9]*\) received.*/\1/p')
+        check "${prefix}5 pings of $size bytes receive a reply (${received:-0}/5)" [ "${received:-0}" -eq 5 ]
+    done
+
     # --- errors
 
     refused=$(dev "nc -w 8 $host $CLOSED_PORT < /dev/null 2>&1")
