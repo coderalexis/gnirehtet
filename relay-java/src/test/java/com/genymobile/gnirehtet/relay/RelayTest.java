@@ -146,7 +146,7 @@ public class RelayTest {
         return tcpPacket(destination, port, flags, SEQUENCE_NUMBER, 0);
     }
 
-    private static byte[] tcpPacket(byte[] destination, int port, int flags, int sequenceNumber, int acknowledgementNumber) {
+    static byte[] tcpPacket(byte[] destination, int port, int flags, int sequenceNumber, int acknowledgementNumber) {
         ByteBuffer transport = ByteBuffer.allocate(20);
         transport.putShort((short) 40000).putShort((short) port).putInt(sequenceNumber).putInt(acknowledgementNumber);
         transport.put((byte) (5 << 4)).put((byte) flags).putShort((short) 0xffff).putInt(0);

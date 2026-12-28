@@ -81,6 +81,13 @@ const DUP_ACKS_THRESHOLD: u8 = 3;
 const INITIAL_RTO: Duration = Duration::from_millis(500);
 const MAX_RTO: Duration = Duration::from_secs(8);
 
+/// Delay without any packet from the client after which a half-open or half-closed connection is
+/// considered as abandoned.
+///
+/// It is the minimal value recommended for the established connections by RFC 5382 (section 5): it
+/// is a bit longer than the default interval between two keep-alive packets (2 hours).
+const ABANDONED_TIMEOUT: Duration = Duration::from_secs((2 * 60 + 4) * 60);
+
 /// Maximum amount of data in transit to the client.
 ///
 /// It may be overridden by the environment variable `GNIREHTET_MAX_CLIENT_WINDOW` (in bytes), to
@@ -134,6 +141,8 @@ pub struct TcpConnection {
     dup_acks: u8,
     // registered to the client as a pending packet source
     pending: bool,
+    // last time a packet was received from the client
+    last_packet: Instant,
     // last time the client acknowledged new data (or the first data in transit were sent)
     last_progress: Instant,
     // current retransmission timeout
@@ -188,6 +197,16 @@ impl TcpState {
             || self == &TcpState::FinWait2
             || self == &TcpState::Closing
             || self == &TcpState::LastAck
+    }
+
+    // Whether the relay may wait for a packet from the client forever:
+    //  - it did not acknowledge the SYN/ACK, or
+    //  - the server closed the connection, but the client did not.
+    //
+    // In the other states, either the connection may still receive data from the network, or
+    // something is retransmitted to the client until it replies.
+    fn is_waiting_for_client(&self) -> bool {
+        self == &TcpState::SynReceived || self == &TcpState::FinWait2
     }
 }
 
@@ -273,6 +292,7 @@ impl TcpConnection {
             fin_to_resend: false,
             dup_acks: 0,
             pending: false,
+            last_packet: Instant::now(),
             last_progress: Instant::now(),
             rto: INITIAL_RTO,
             data_packets: 0,
@@ -1213,6 +1233,7 @@ impl Connection for TcpConnection {
         client_channel: &mut ClientChannel,
         ip_packet: &IpPacket,
     ) {
+        self.last_packet = Instant::now();
         self.handle_packet(selector, client_channel, ip_packet);
         if !self.closed {
             // the client may have acknowledged data or opened its window
@@ -1245,7 +1266,18 @@ impl Connection for TcpConnection {
     }
 
     fn tick(&mut self, selector: &mut Selector, client_channel: &mut ClientChannel, now: Instant) {
-        if self.closed || !self.tcb.state.is_connected() || !self.has_unacknowledged() {
+        if self.closed {
+            return;
+        }
+        if self.tcb.state.is_waiting_for_client()
+            && now.saturating_duration_since(self.last_packet) >= ABANDONED_TIMEOUT
+        {
+            cx_info!(target: TAG, self.id, "Abandoned by the client, resetting");
+            self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_RST);
+            self.close(selector);
+            return;
+        }
+        if !self.tcb.state.is_connected() || !self.has_unacknowledged() {
             return;
         }
         if now.saturating_duration_since(self.last_progress) < self.rto {

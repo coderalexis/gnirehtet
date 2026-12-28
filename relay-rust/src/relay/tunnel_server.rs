@@ -150,8 +150,192 @@ impl TunnelServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mio::Events;
+    use std::io::{ErrorKind, Read, Write};
     use std::thread;
     use std::time::Duration;
+
+    const FIN: u8 = 1;
+    const SYN: u8 = 1 << 1;
+    const RST: u8 = 1 << 2;
+    const ACK: u8 = 1 << 4;
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    // the abandoned connections are closed after 2 hours and 4 minutes
+    const BEFORE_ABANDONED: Duration = Duration::from_secs((2 * 60 + 3) * 60);
+    const AFTER_ABANDONED: Duration = Duration::from_secs((2 * 60 + 5) * 60);
+
+    /// A TCP connection from a client to a server, relayed by an event loop which is controlled by
+    /// the test (so that the test controls the time).
+    struct Fixture {
+        selector: Selector,
+        tunnel_server: Rc<RefCell<TunnelServer>>,
+        client: std::net::TcpStream,
+        server: std::net::TcpListener,
+        sequence_number: u32,
+        acknowledgement_number: u32,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let mut selector = Selector::create().unwrap();
+            let tunnel_server = TunnelServer::create(0, &mut selector).unwrap();
+            let address = tunnel_server.borrow().tcp_listener.local_addr().unwrap();
+            let client = std::net::TcpStream::connect(address).unwrap();
+            client.set_nonblocking(true).unwrap();
+            let mut fixture = Self {
+                selector,
+                tunnel_server,
+                client,
+                server: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+                sequence_number: 1000,
+                acknowledgement_number: 0,
+            };
+            // the relay server first sends the id of the client
+            fixture.receive(4);
+            fixture
+        }
+
+        fn run_once(&mut self) {
+            let mut events = Events::with_capacity(16);
+            self.selector
+                .poll(&mut events, Some(Duration::from_millis(10)))
+                .unwrap();
+            self.selector.run_handlers(&events);
+        }
+
+        fn receive(&mut self, length: usize) -> Vec<u8> {
+            let deadline = Instant::now() + TIMEOUT;
+            let mut data = vec![0; length];
+            let mut received = 0;
+            while received < length {
+                assert!(Instant::now() < deadline, "Nothing received");
+                self.run_once();
+                match self.client.read(&mut data[received..]) {
+                    Ok(r) => received += r,
+                    Err(err) => assert_eq!(ErrorKind::WouldBlock, err.kind()),
+                }
+            }
+            data
+        }
+
+        /// Receive a packet without payload, and return its flags.
+        fn receive_flags(&mut self) -> u8 {
+            let mut packet = self.receive(40);
+            let length = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
+            let options = self.receive(length - 40);
+            packet.extend(options);
+            let flags = packet[33];
+            let sequence_number = u32::from_be_bytes(packet[24..28].try_into().unwrap());
+            let count = u32::from(flags & (SYN | FIN) != 0);
+            self.acknowledgement_number = sequence_number.wrapping_add(count);
+            flags
+        }
+
+        fn send(&mut self, flags: u8, sequence_number: u32) {
+            let port = self.server.local_addr().unwrap().port();
+            // the relay server does not verify the checksums
+            let mut packet = vec![4u8 << 4 | 5, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0];
+            packet.extend([10, 0, 0, 2, 10, 0, 2, 2]);
+            packet.extend(1234u16.to_be_bytes());
+            packet.extend(port.to_be_bytes());
+            packet.extend(sequence_number.to_be_bytes());
+            packet.extend(self.acknowledgement_number.to_be_bytes());
+            packet.extend([5 << 4, flags, 0xff, 0xff, 0, 0, 0, 0]);
+            self.client.write_all(&packet).unwrap();
+        }
+
+        fn send_ack(&mut self) {
+            self.send(ACK, self.sequence_number);
+            self.run_some_time();
+        }
+
+        /// Handle everything which is already sent.
+        fn run_some_time(&mut self) {
+            for _ in 0..10 {
+                self.run_once();
+            }
+        }
+
+        /// Send a SYN, and receive the SYN/ACK.
+        fn open(&mut self) {
+            self.send(SYN, self.sequence_number);
+            self.sequence_number += 1;
+            assert_eq!(SYN | ACK, self.receive_flags());
+        }
+
+        /// Open a connection, which is then closed by the server only.
+        fn open_half_closed(&mut self) {
+            self.open();
+            self.send_ack();
+            drop(self.server.accept().unwrap());
+            assert_eq!(FIN | ACK, self.receive_flags());
+            self.send_ack();
+        }
+
+        fn tick(&mut self, now: Instant) {
+            let tunnel_server = self.tunnel_server.clone();
+            tunnel_server.borrow_mut().tick(&mut self.selector, now);
+        }
+
+        fn assert_silent(&mut self) {
+            self.run_some_time();
+            let err = self.client.read(&mut [0]).expect_err("Unexpected packet");
+            assert_eq!(ErrorKind::WouldBlock, err.kind());
+        }
+
+        /// Check that the connection is closed once it has been abandoned for too long.
+        fn assert_abandoned(&mut self) {
+            self.tick(Instant::now() + BEFORE_ABANDONED);
+            self.assert_silent();
+            self.tick(Instant::now() + AFTER_ABANDONED);
+            assert_eq!(RST, self.receive_flags());
+            // the connection does not exist anymore, so its packets are rejected
+            self.send_ack();
+            assert_eq!(RST, self.receive_flags());
+        }
+    }
+
+    #[test]
+    fn abandoned_half_closed_connection() {
+        let mut fixture = Fixture::new();
+        fixture.open_half_closed();
+        fixture.assert_abandoned();
+    }
+
+    #[test]
+    fn abandoned_half_open_connection() {
+        let mut fixture = Fixture::new();
+        fixture.open();
+        fixture.assert_abandoned();
+    }
+
+    #[test]
+    fn half_closed_connection_with_keep_alive() {
+        let mut fixture = Fixture::new();
+        fixture.open_half_closed();
+        let before = Instant::now();
+        // a keep-alive packet has the sequence number of the last byte already acknowledged
+        fixture.send(ACK, fixture.sequence_number - 1);
+        assert_eq!(ACK, fixture.receive_flags());
+        // too late for the previous packet, but not for the keep-alive
+        fixture.tick(before + (AFTER_ABANDONED + BEFORE_ABANDONED) / 2);
+        fixture.assert_silent();
+        fixture.assert_abandoned();
+    }
+
+    #[test]
+    fn idle_established_connection() {
+        let mut fixture = Fixture::new();
+        fixture.open();
+        fixture.send_ack();
+        let (mut server, _) = fixture.server.accept().unwrap();
+        fixture.tick(Instant::now() + 100 * AFTER_ABANDONED);
+        fixture.assert_silent();
+        // it still works
+        server.write_all(&[42]).unwrap();
+        assert_eq!(42, fixture.receive(41)[40]);
+    }
 
     #[test]
     fn data_are_not_delayed_to_the_client() {

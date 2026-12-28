@@ -62,6 +62,12 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     private static final long INITIAL_RTO = TimeUnit.MILLISECONDS.toNanos(500);
     private static final long MAX_RTO = TimeUnit.SECONDS.toNanos(8);
 
+    // Delay without any packet from the client after which a half-open or half-closed connection is considered as abandoned.
+    //
+    // It is the minimal value recommended for the established connections by RFC 5382 (section 5): it is a bit longer than the default
+    // interval between two keep-alive packets (2 hours).
+    private static final long ABANDONED_TIMEOUT = TimeUnit.MINUTES.toNanos(2 * 60 + 4);
+
     // Maximum amount of data in transit to the client. It may be overridden by the environment variable GNIREHTET_MAX_CLIENT_WINDOW (in
     // bytes), to test the retransmission (the client drops packets if the value is too high).
     private static final int EFFECTIVE_MAX_CLIENT_WINDOW = getPositiveIntEnv("GNIREHTET_MAX_CLIENT_WINDOW", MAX_CLIENT_WINDOW);
@@ -92,6 +98,19 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
         public boolean isClosed() {
             return this == FIN_WAIT_1 || this == FIN_WAIT_2 || this == CLOSING || this == LAST_ACK;
         }
+
+        /**
+         * Indicate whether the relay may wait for a packet from the client forever: either the client did not acknowledge the SYN/ACK, or
+         * the server closed the connection, but the client did not.
+         * <p>
+         * In the other states, either the connection may still receive data from the network, or something is retransmitted to the client
+         * until it replies.
+         *
+         * @return {@code true} if only a packet from the client may change the state
+         */
+        public boolean isWaitingForClient() {
+            return this == SYN_RECEIVED || this == FIN_WAIT_2;
+        }
     }
 
     private final StreamBuffer clientToNetwork = new StreamBuffer(CLIENT_TO_NETWORK_CAPACITY);
@@ -110,6 +129,8 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     private int dupAcks;
     // registered to the client as a pending packet source
     private boolean pending;
+    // last time a packet was received from the client, as returned by System.nanoTime()
+    private long lastPacket = System.nanoTime();
     // last time the client acknowledged new data (or the first data in transit were sent), as returned by System.nanoTime()
     private long lastProgress = System.nanoTime();
     // current retransmission timeout, in nanoseconds
@@ -424,7 +445,15 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
 
     @Override
     public void tick(long now) {
-        if (closed || state == null || !state.isConnected() || !hasUnacknowledged()) {
+        if (closed || state == null) {
+            return;
+        }
+        if (state.isWaitingForClient() && now - lastPacket >= ABANDONED_TIMEOUT) {
+            logi(TAG, "Abandoned by the client, resetting");
+            resetConnection();
+            return;
+        }
+        if (!state.isConnected() || !hasUnacknowledged()) {
             return;
         }
         if (now - lastProgress < rto) {
@@ -484,6 +513,7 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
 
     @Override
     public void sendToNetwork(IPv4Packet packet) {
+        lastPacket = System.nanoTime();
         handlePacket(packet);
         logd(TAG, "current ack=" + acknowledgementNumber);
         if (!closed) {
