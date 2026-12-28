@@ -69,4 +69,19 @@ alternadas, MB/s):
 | 1 descarga a 36 MB/s, sin pérdidas y con el 1 % | 36 | 36 |
 
 Una primera versión perdía entre un 8 y un 13 % en bucle local, porque el compilador integraba las funciones
-nuevas en el camino de datos; marcarlas con `#[inline(never)]` lo evita. Con un teléfono real, **sin medir**.
+nuevas en el camino de datos; marcarlas con `#[inline(never)]` lo evita.
+
+Con el Samsung S20 FE por USB (IPv4, dos ejecuciones de cada versión, alternadas):
+
+| Prueba | Antes | Después |
+|---|---|---|
+| Respuesta recibida tras cerrar un lado (`nc`) | 0 de 3 | **3 de 3** |
+| Descargas seguidas, mediana (MB/s) | 24,0 / 24,2 | 24,6 / 25,9 |
+| 6 descargas a la vez, total (MB/s) | 23,7 / 22,9 | 24,4 / 24,9 |
+| Subidas seguidas, mediana (MB/s) | 28,5 / 26,6 | 28,7 / 27,0 |
+| 6 subidas a la vez, total (MB/s) | 35,8 / 33,0 | 32,5 / 34,1 |
+| Latencia UDP con 3 descargas, p50 (ms) | 36 / 39 | 36 / 35 |
+
+Son diferencias dentro de la variación entre ejecuciones. Con pérdida forzada (1 de 50 y 1 de 7, IPv4 e IPv6)
+pasan todas las comprobaciones: 42 de 42 en cada caso. Los otros casos corregidos (SYN/ACK perdido, huecos en la
+subida, ventana cerrada y fragmentos) no se han provocado en el teléfono, solo en las pruebas de paquetes.
