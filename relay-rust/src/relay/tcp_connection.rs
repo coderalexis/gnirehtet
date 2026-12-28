@@ -22,7 +22,7 @@ use rand::random;
 use std::cell::RefCell;
 use std::cmp;
 use std::io;
-use std::net::Shutdown;
+use std::net::{Shutdown, SocketAddr};
 use std::num::Wrapping;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
@@ -85,6 +85,12 @@ const MAX_RTO: Duration = Duration::from_secs(8);
 /// It is the minimal value recommended for the established connections by RFC 5382 (section 5): it
 /// is a bit longer than the default interval between two keep-alive packets (2 hours).
 const ABANDONED_TIMEOUT: Duration = Duration::from_secs((2 * 60 + 4) * 60);
+
+/// Maximum segment size of a client which does not specify it (RFC 9293, section 3.7.1).
+const DEFAULT_MSS_IPV4: u16 = 536;
+const DEFAULT_MSS_IPV6: u16 = 1220;
+/// Lower values are ignored (like Linux does), they would only be inefficient.
+const MIN_MSS: u16 = 48;
 
 /// Maximum amount of data in transit to the client.
 ///
@@ -167,6 +173,8 @@ struct Tcb {
     client_window_shift: Option<u8>,
     // the client reports the data received out of order (RFC 2018)
     client_sack: bool,
+    // maximum length of the data of a packet accepted by the client
+    client_mss: u16,
 }
 
 // See RFC793: <https://tools.ietf.org/html/rfc793#page-23>
@@ -224,6 +232,7 @@ impl Tcb {
             client_raw_window: 0,
             client_window_shift: None,
             client_sack: false,
+            client_mss: 0,
         }
     }
 
@@ -602,7 +611,7 @@ impl TcpConnection {
         let flags = tcp_header::FLAG_SYN | tcp_header::FLAG_ACK;
         Self::update_headers(&mut self.network_to_client, &self.tcb, flags);
 
-        let mut options = tcp_header::mss_option(self.max_payload_length() as u16).to_vec();
+        let mut options = tcp_header::mss_option(self.max_segment_size() as u16).to_vec();
         if self.tcb.client_window_shift.is_some() {
             options.extend_from_slice(&tcp_header::window_scale_option(WINDOW_SHIFT));
         }
@@ -790,9 +799,15 @@ impl TcpConnection {
         true
     }
 
-    /// Maximum number of bytes of data per packet, in both directions (it depends on the IP version).
-    fn max_payload_length(&self) -> usize {
+    /// Maximum number of bytes of data per packet received from the client (it depends on the IP
+    /// version).
+    fn max_segment_size(&self) -> usize {
         MTU - self.network_to_client.headers_length()
+    }
+
+    /// Maximum number of bytes of data per packet sent to the client.
+    fn max_payload_length(&self) -> usize {
+        cmp::min(self.max_segment_size(), usize::from(self.tcb.client_mss))
     }
 
     /// Number of bytes of the send buffer which are already sent (the sequence number also counts
@@ -962,16 +977,17 @@ impl TcpConnection {
                 expected_packet,
                 tcp_header.flags()
             );
+            if tcp_header.is_rst() {
+                self.handle_unexpected_rst(selector, client_channel, tcp_header.sequence_number());
+                return;
+            }
             let already_received =
                 (Wrapping(expected_packet) - Wrapping(tcp_header.sequence_number())).0 as i32 > 0;
             let has_data = tcp_header.is_fin()
                 || ip_packet
                     .payload()
                     .is_some_and(|payload| !payload.is_empty());
-            if (already_received || has_data)
-                && self.tcb.state.is_connected()
-                && !tcp_header.is_rst()
-            {
+            if (already_received || has_data) && self.tcb.state.is_connected() {
                 // Either the client retransmits data: it probably did not receive our ACK, and it
                 // would retransmit forever. Or some previous data are missing: the duplicate ACKs
                 // tell the client to send them again without waiting for a timeout.
@@ -1034,6 +1050,28 @@ impl TcpConnection {
         }
     }
 
+    /// Handle a RST which does not have the expected sequence number (RFC 5961, section 3.2).
+    #[cold]
+    #[inline(never)]
+    fn handle_unexpected_rst(
+        &mut self,
+        selector: &mut Selector,
+        client_channel: &mut ClientChannel,
+        sequence_number: u32,
+    ) {
+        let offset = (Wrapping(sequence_number) - self.tcb.acknowledgement_number).0;
+        if offset == 0 {
+            // It follows the data acknowledged by the relay server (some more are not acknowledged
+            // yet): a client which does not know the connection anymore replies that way.
+            self.close(selector);
+        } else if offset as usize <= CLIENT_TO_NETWORK_CAPACITY && self.tcb.state.is_connected() {
+            // Some data sent before it are missing, or it does not come from the client. It must
+            // confirm: if it closed the connection, then it replies to this ACK by a RST having the
+            // expected sequence number.
+            self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_ACK);
+        }
+    }
+
     fn handle_first_packet(
         &mut self,
         selector: &mut Selector,
@@ -1057,6 +1095,12 @@ impl TcpConnection {
             );
             self.tcb.client_window_shift = tcp_header::parse_window_shift(tcp_header.raw());
             self.tcb.client_sack = tcp_header::parse_sack_permitted(tcp_header.raw());
+            self.tcb.client_mss = tcp_header::parse_mss(tcp_header.raw())
+                .unwrap_or(match self.id.rewritten_destination() {
+                    SocketAddr::V4(_) => DEFAULT_MSS_IPV4,
+                    SocketAddr::V6(_) => DEFAULT_MSS_IPV6,
+                })
+                .max(MIN_MSS);
             self.tcb.set_syn_client_window(tcp_header.window());
             self.tcb.state = TcpState::SynSent;
             cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);

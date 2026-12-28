@@ -832,6 +832,60 @@ fn altered_packets(network: Network) {
     assert_eq!(b"hello"[..], data[..]);
 }
 
+/// The packets must not be larger than what the client supports.
+fn tcp_client_mss(network: Network) {
+    const LENGTH: usize = 100_000;
+    // the last ones are used if the option is absent
+    let default = if network.device.is_ipv4() { 536 } else { 1220 };
+    let options: [(&[u8], usize); 3] = [
+        (&[2, 4, 0x03, 0xe8], 1000),
+        (&[2, 4, 0, 0], 48),
+        (&[], default),
+    ];
+    for (options, expected) in options {
+        let (port, _receiver) = start_server(network, |mut stream| {
+            stream.write_all(&create_data(LENGTH)).unwrap();
+            read_all(stream)
+        });
+        let mut tcp_client = TcpClient::connect_with_options(network, port, options);
+        let mut data = Vec::new();
+        let mut largest = 0;
+        while data.len() < LENGTH {
+            let packet = tcp_client.receive_in_order();
+            largest = largest.max(packet.payload().len());
+            data.extend(packet.payload());
+        }
+        assert!(create_data(LENGTH) == data);
+        assert_eq!(expected, largest);
+    }
+}
+
+/// A RST which does not have the expected sequence number must be confirmed (RFC 5961).
+fn tcp_unexpected_rst(network: Network) {
+    let (port, _receiver) = start_server(network, read_all);
+    let mut tcp_client = TcpClient::connect(network, port);
+    let sequence_number = tcp_client.sequence_number;
+    tcp_client.sequence_number = sequence_number.wrapping_add(100);
+    tcp_client.send(RST, &[], &[]);
+    let packet = tcp_client.receive();
+    assert_eq!(ACK, packet.flags());
+    assert_eq!(sequence_number, packet.acknowledgement_number());
+    // outside the window
+    for offset in [-1, 1_000_000] {
+        tcp_client.sequence_number = sequence_number.wrapping_add_signed(offset);
+        tcp_client.send(RST, &[], &[]);
+    }
+    tcp_client.client.assert_silent(Duration::from_millis(300));
+    // the connection still works
+    tcp_client.sequence_number = sequence_number;
+    tcp_client.send(ACK | PSH, &[], b"hello");
+    assert_eq!(ACK, tcp_client.receive().flags());
+    // the expected one closes it
+    tcp_client.send(RST, &[], &[]);
+    tcp_client.send(ACK | PSH, &[], b"world");
+    assert_eq!(RST, tcp_client.receive().flags() & RST);
+}
+
 /// The fragments must be ignored: only the first one has a transport header.
 #[test]
 fn ipv4_fragments() {
@@ -1200,6 +1254,8 @@ tests!(
     tcp_half_close,
     tcp_missing_client_data,
     tcp_closed_window,
+    tcp_client_mss,
+    tcp_unexpected_rst,
     altered_packets,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
@@ -1225,6 +1281,8 @@ tests!(
     tcp_half_close,
     tcp_missing_client_data,
     tcp_closed_window,
+    tcp_client_mss,
+    tcp_unexpected_rst,
     altered_packets,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,

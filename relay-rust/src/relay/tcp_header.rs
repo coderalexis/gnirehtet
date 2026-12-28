@@ -80,6 +80,13 @@ fn parse_options(raw: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     })
 }
 
+/// Return the maximum segment size supported by the sender of a raw TCP header, if it is specified.
+pub fn parse_mss(raw: &[u8]) -> Option<u16> {
+    parse_options(raw)
+        .find(|(kind, value)| *kind == OPTION_MSS && value.len() == 2)
+        .map(|(_, value)| BigEndian::read_u16(value))
+}
+
 /// Find the window scale option (RFC 7323) in a raw TCP header, and return its shift count.
 pub fn parse_window_shift(raw: &[u8]) -> Option<u8> {
     parse_options(raw)
@@ -907,6 +914,12 @@ mod tests {
     #[test]
     fn build_mss_option() {
         assert_eq!([2, 4, 0x3f, 0xd8], mss_option(16344));
+        let raw = create_header_with_options(&mss_option(16344));
+        assert_eq!(Some(16344), parse_mss(&raw));
+        assert_eq!(None, parse_mss(&create_header_with_options(&[])));
+        // invalid length
+        let raw = create_header_with_options(&[2, 3, 0x3f, 0]);
+        assert_eq!(None, parse_mss(&raw));
 
         // the window scale option must be found after an MSS option
         let mut options = mss_option(16344).to_vec();
