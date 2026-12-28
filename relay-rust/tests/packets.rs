@@ -744,6 +744,63 @@ fn tcp_half_close(network: Network) {
     assert_eq!(RST, tcp_client.receive().flags());
 }
 
+/// Some data sent by the client are lost: the relay server tells it immediately.
+fn tcp_missing_client_data(network: Network) {
+    let (port, receiver) = start_server(network, read_all);
+    let mut tcp_client = TcpClient::connect(network, port);
+    let sequence_number = tcp_client.sequence_number;
+    let lost = tcp_client.packet(ACK | PSH, &[], b"hello");
+    tcp_client.sequence_number = sequence_number.wrapping_add(5);
+    for _ in 0..3 {
+        let packet = tcp_client.packet(ACK | PSH, &[], b"world");
+        tcp_client.client.send(&packet);
+        let packet = tcp_client.receive();
+        assert_eq!(ACK, packet.flags());
+        assert_eq!(sequence_number, packet.acknowledgement_number());
+    }
+    // nothing to tell if there are no data
+    tcp_client.send(ACK, &[], &[]);
+    tcp_client.client.assert_silent(Duration::from_millis(300));
+
+    tcp_client.client.send(&lost);
+    tcp_client.receive();
+    tcp_client.send(ACK | PSH, &[], b"world");
+    tcp_client.receive();
+    tcp_client.send(FIN | ACK, &[], &[]);
+    let data = receiver.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(b"helloworld"[..], data[..]);
+}
+
+/// The packet opening the window of the client is lost: the relay server asks for it.
+fn tcp_closed_window(network: Network) {
+    let (port, _receiver) = start_server(network, |mut stream| {
+        stream.write_all(b"hello").unwrap();
+        thread::sleep(Duration::from_millis(200));
+        stream.write_all(b"world").unwrap();
+        read_all(stream)
+    });
+    let mut tcp_client = TcpClient::connect(network, port);
+    tcp_client.window = 0;
+    assert_eq!(b"hello", tcp_client.receive_in_order().payload());
+    for _ in 0..2 {
+        let probe = tcp_client.receive();
+        assert_eq!(ACK, probe.flags());
+        assert!(probe.payload().is_empty());
+        // it must be outside the window, otherwise the client would not reply
+        let expected = tcp_client.acknowledgement_number.wrapping_sub(1);
+        assert_eq!(expected, probe.sequence_number());
+        // the window is still closed
+        tcp_client.send(ACK, &[], &[]);
+    }
+    tcp_client.window = WINDOW;
+    tcp_client.send(ACK, &[], &[]);
+    assert_eq!(b"world", tcp_client.receive_in_order().payload());
+    // no more probe
+    tcp_client.window = 0;
+    tcp_client.send(ACK, &[], &[]);
+    tcp_client.client.assert_silent(Duration::from_millis(1500));
+}
+
 /// The fragments must be ignored: only the first one has a transport header.
 #[test]
 fn ipv4_fragments() {
@@ -1110,6 +1167,8 @@ tests!(
     tcp_lost_syn_ack,
     tcp_data_in_first_ack,
     tcp_half_close,
+    tcp_missing_client_data,
+    tcp_closed_window,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,
@@ -1132,6 +1191,8 @@ tests!(
     tcp_lost_syn_ack,
     tcp_data_in_first_ack,
     tcp_half_close,
+    tcp_missing_client_data,
+    tcp_closed_window,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,

@@ -879,6 +879,16 @@ impl TcpConnection {
         self.tcb.sequence_number += Wrapping(1);
     }
 
+    /// Send an empty packet having an old sequence number: the client must reply with an ACK, which
+    /// contains its current window.
+    fn probe_window(&mut self, selector: &mut Selector, client_channel: &mut ClientChannel) {
+        cx_debug!(target: TAG, self.id, "The client window is closed, probing");
+        let sequence_number = self.tcb.sequence_number;
+        self.tcb.sequence_number = Wrapping(self.tcb.their_acknowledgement_number) - Wrapping(1);
+        self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_ACK);
+        self.tcb.sequence_number = sequence_number;
+    }
+
     fn set_header_sequence_number(&mut self, sequence_number: u32) {
         let transport_header = self.network_to_client.transport_header_mut();
         Self::tcp_header_of_transport_mut(transport_header).set_sequence_number(sequence_number);
@@ -951,9 +961,17 @@ impl TcpConnection {
             );
             let already_received =
                 (Wrapping(expected_packet) - Wrapping(tcp_header.sequence_number())).0 as i32 > 0;
-            if already_received && self.tcb.state.is_connected() && !tcp_header.is_rst() {
-                // The client retransmits data: it probably did not receive our ACK. Acknowledge
-                // again, otherwise it would retransmit forever.
+            let has_data = tcp_header.is_fin()
+                || ip_packet
+                    .payload()
+                    .is_some_and(|payload| !payload.is_empty());
+            if (already_received || has_data)
+                && self.tcb.state.is_connected()
+                && !tcp_header.is_rst()
+            {
+                // Either the client retransmits data: it probably did not receive our ACK, and it
+                // would retransmit forever. Or some previous data are missing: the duplicate ACKs
+                // tell the client to send them again without waiting for a timeout.
                 self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_ACK);
             }
             return;
@@ -1312,10 +1330,21 @@ impl Connection for TcpConnection {
             self.close(selector);
             return;
         }
-        if !self.tcb.state.is_connected() || !self.has_unacknowledged() {
+        let window_is_closed = self.tcb.client_window == 0;
+        let is_blocked = window_is_closed && self.sent_len() < self.send_buffer.len();
+        if !self.tcb.state.is_connected() || !(self.has_unacknowledged() || is_blocked) {
             return;
         }
         if now.saturating_duration_since(self.last_progress) < self.rto {
+            return;
+        }
+        if window_is_closed {
+            // the packet which opens the window may be lost
+            self.probe_window(selector, client_channel);
+        }
+        if !self.has_unacknowledged() {
+            self.last_progress = now;
+            self.rto = cmp::min(self.rto * 2, MAX_RTO);
             return;
         }
         cx_debug!(
