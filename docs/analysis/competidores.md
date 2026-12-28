@@ -130,8 +130,11 @@ relay Rust compilado de `master`. **El problema se reproduce**, con el DNS del P
 - **Queda un defecto menor:** si YouTube ya estaba abierto cuando cambia la red, o cuando arranca
   el túnel, conserva una franja «Sin conexión», al menos 25 s. Al actualizar carga contenido nuevo
   igualmente, y la franja desaparece al salir de la aplicación y volver.
-- No probado: descargas de Play Store, solo datos móviles, Wi-Fi sin Internet, revocar el permiso
-  de VPN y otras versiones de Android.
+- Con Wi-Fi y túnel, Play Store descargó e instaló una aplicación de 25 MB sin quedarse en espera,
+  y todo el tráfico pasó por la VPN. No se repitió con la versión anterior, así que no demuestra
+  que antes fallara en este teléfono.
+- No probado: actualizaciones automáticas en segundo plano, solo datos móviles, Wi-Fi sin
+  Internet, revocar el permiso de VPN y otras versiones de Android.
 
 ### ¿Y si la causa del «sin Internet» es el DNS?
 
