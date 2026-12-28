@@ -31,6 +31,10 @@ on:
           - unsigned-test
           - signed-test
         default: unsigned-test
+      native-macos:
+        description: Also test on macOS runners (the run fails if none is available)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -79,8 +83,6 @@ jobs:
     name: Rust relay (${{ matrix.name }})
     needs: prepare
     runs-on: ${{ matrix.os }}
-    # the macOS builds are optional: hosted macOS runners are often unavailable
-    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     strategy:
       fail-fast: false
       matrix:
@@ -121,22 +123,20 @@ jobs:
             built: native
             run: true
             test: true
+          # cross-compiled, because hosted macOS runners are often unavailable. The
+          # optional job "macos" executes them.
           - name: macos-arm64
-            os: macos-latest
+            os: ubuntu-latest
             target: aarch64-apple-darwin
             binary: gnirehtet
-            rustflags: ""
-            built: native
-            run: true
-            test: true
+            built: cross
+            run: false
           - name: macos-x86_64
-            os: macos-15-intel
+            os: ubuntu-latest
             target: x86_64-apple-darwin
             binary: gnirehtet
-            rustflags: ""
-            built: native
-            run: true
-            test: true
+            built: cross
+            run: false
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
@@ -156,7 +156,19 @@ jobs:
         run: cargo test --release --target ${{ matrix.target }} --manifest-path relay-rust/Cargo.toml
 
       - name: Build
+        if: matrix.built == 'native'
         run: cargo build --release --target ${{ matrix.target }} --manifest-path relay-rust/Cargo.toml
+
+      - name: Install Zig and cargo-zigbuild
+        if: matrix.built == 'cross'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --require-hashes -r scripts/build-macos-requirements.txt
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+
+      - name: Cross-compile
+        if: matrix.built == 'cross'
+        run: scripts/build-macos ${{ matrix.target }}
 
       - name: Check the binary
         run: |
@@ -173,6 +185,49 @@ jobs:
           name: rust-${{ matrix.name }}
           path: out/
           if-no-files-found: error
+
+  # Execute the cross-compiled macOS binaries and the tests on a Mac, only on request: GitHub
+  # often has no macOS runner available, then it cancels the job after 15 minutes and reports
+  # the whole run as failed. No other job may depend on this one.
+  macos:
+    name: Test on macOS (${{ matrix.name }})
+    needs: relay-rust
+    if: inputs.native-macos
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the cross-compiled binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-${{ matrix.name }}
+          path: out
+
+      - name: Execute the cross-compiled binary
+        run: |
+          chmod +x out/gnirehtet
+          codesign --verify --verbose out/gnirehtet
+          python3 scripts/check-relay.py --name ${{ matrix.name }} --target ${{ matrix.target }} \
+            --built cross --run --info build-info.json out/gnirehtet
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+
+      - name: Run tests
+        run: cargo test --release --target ${{ matrix.target }} --manifest-path relay-rust/Cargo.toml
 
   app:
     name: Android app
@@ -258,10 +313,9 @@ jobs:
   package:
     name: Package
     needs: [prepare, relay-rust, app, sign]
-    # The macOS builds may be missing, so the result of relay-rust is not checked here:
-    # the presence of the other ones is checked below.
+    # "sign" is skipped in the mode unsigned-test
     if: >-
-      ${{ !cancelled() && needs.app.result == 'success' &&
+      ${{ !cancelled() && needs.relay-rust.result == 'success' && needs.app.result == 'success' &&
       (needs.sign.result == 'success' || needs.prepare.outputs.mode == 'unsigned-test') }}
     runs-on: ubuntu-latest
     env:
@@ -305,8 +359,6 @@ jobs:
             case "$name" in win*) binary+=.exe ;; esac
             if [ -f "$binary" ]; then
               args+=(--rust "$name=$binary")
-            elif [[ "$name" = macos-* ]]; then
-              echo "::warning::$name is missing, it will not be included"
             else
               echo "::error::$name is missing"
               exit 1

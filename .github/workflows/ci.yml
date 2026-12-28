@@ -22,8 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         # The relay uses a different polling backend on each OS (epoll, Windows AFD).
-        # macOS (kqueue) is not tested: this fork is developed on Windows, and hosted macOS
-        # runners are often unavailable.
+        # macOS (kqueue) is not tested, only compiled (see below): this fork is developed on
+        # Windows, and hosted macOS runners are often unavailable.
         os: [ubuntu-latest, windows-latest]
     defaults:
       run:
@@ -69,6 +69,39 @@ jobs:
           kill -0 "$pid"
           grep -q 'Relay server started' relay.log
           kill "$pid"
+
+  relay-rust-macos:
+    name: Rust relay for macOS (cross-compiled, not executed)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default stable
+
+      - name: Lint the code and the tests specific to macOS
+        working-directory: relay-rust
+        run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
+
+      - name: Install Zig and cargo-zigbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --require-hashes -r scripts/build-macos-requirements.txt
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: scripts/build-macos aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Check the binaries
+        run: |
+          for arch in aarch64 x86_64; do
+            python3 scripts/check-relay.py --name "macos-$arch" --target "$arch-apple-darwin" \
+              --built cross --info "build-info-$arch.json" \
+              "relay-rust/target/$arch-apple-darwin/release/gnirehtet"
+          done
 
   app:
     name: Android app (JDK ${{ matrix.java }})

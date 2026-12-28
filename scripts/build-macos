@@ -1,0 +1,41 @@
+#!/bin/bash
+# Cross-compile the relay server for macOS, from Linux x86-64.
+#
+# Usage:
+#   scripts/build-macos <target>...
+#
+# Example:
+#   scripts/build-macos aarch64-apple-darwin x86_64-apple-darwin
+#
+# Requirements:
+#  - the Rust targets: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+#  - cargo-zigbuild and Zig, which links the binaries. To install the expected
+#    versions in a virtual environment:
+#        python3 -m venv zig-venv
+#        zig-venv/bin/pip install --require-hashes -r scripts/build-macos-requirements.txt
+#        PATH="$PWD/zig-venv/bin:$PATH"
+#
+# The SDK of Apple is not necessary: Zig provides what is required to link with the
+# system library, and relay-rust/macos-stubs contains the names of the functions
+# that the dependencies use from the other ones. If a dependency requires a new
+# function, the link fails with "undefined symbol": add its name there.
+#
+# The binaries are not executed: check them on a Mac.
+
+set -e
+
+if [ $# -lt 1 ]; then
+    sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+fi
+
+cd "$(dirname "$0")/../relay-rust"
+
+# the oldest version supported on Apple Silicon, also used for Intel
+export MACOSX_DEPLOYMENT_TARGET=11.0
+export RUSTFLAGS="-L framework=$PWD/macos-stubs -L native=$PWD/macos-stubs"
+
+for target in "$@"; do
+    cargo zigbuild --release --target "$target"
+    file "target/$target/release/gnirehtet"
+done

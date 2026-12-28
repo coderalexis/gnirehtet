@@ -10,6 +10,9 @@ must print its usage, then start a relay server which accepts a client. Without
 --run, it is recorded as "not executed": only use it if this computer cannot
 execute this architecture.
 
+The code signature of a macOS binary is also verified (it is an ad hoc one, which does
+not identify any developer): Apple Silicon refuses to execute a binary without it.
+
 The version code of the application required by the relay server is read from
 the output of "status --json" with --run, and from the sources otherwise.
 
@@ -37,6 +40,12 @@ PE_MACHINES = {0x8664: "x86_64", 0xAA64: "aarch64"}
 MACHO_CPU_TYPES = {0x01000007: "x86_64", 0x0100000C: "aarch64"}
 PT_INTERP = 3
 
+LC_CODE_SIGNATURE = 0x1D
+CS_MAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
+CS_MAGIC_CODE_DIRECTORY = 0xFADE0C02
+CS_SLOT_CODE_DIRECTORY = 0
+CS_HASH_TYPE_SHA256 = 2
+
 
 def describe_elf(data):
     if data[4] != 2 or data[5] != 1:
@@ -63,6 +72,43 @@ def describe_macho(data):
     return "Mach-O", MACHO_CPU_TYPES.get(cpu_type, hex(cpu_type)), None
 
 
+def check_macho_signature(data):
+    """Fail if the code signature does not match the content, or if it is missing but mandatory."""
+    count, = struct.unpack_from("<I", data, 16)
+    offset = 32
+    signature = None
+    for _ in range(count):
+        command, size = struct.unpack_from("<II", data, offset)
+        if command == LC_CODE_SIGNATURE:
+            signature, = struct.unpack_from("<I", data, offset + 8)
+        offset += size
+    if signature is None:
+        if describe_macho(data)[1] == "aarch64":
+            raise ReleaseError("There is no code signature: Apple Silicon would refuse to execute it")
+        return
+    # contrary to the other structures, this one is big-endian
+    magic, _, count = struct.unpack_from(">III", data, signature)
+    if magic != CS_MAGIC_EMBEDDED_SIGNATURE:
+        raise ReleaseError("Invalid code signature")
+    blobs = [struct.unpack_from(">II", data, signature + 12 + i * 8) for i in range(count)]
+    directories = [signature + offset for slot, offset in blobs if slot == CS_SLOT_CODE_DIRECTORY]
+    if len(directories) != 1:
+        raise ReleaseError("Expected one code directory in the code signature, found %d" % len(directories))
+    directory = directories[0]
+    magic, _, _, _, hashes, _, _, slots, limit = struct.unpack_from(">9I", data, directory)
+    hash_size, hash_type, _, page_bits = struct.unpack_from(">4B", data, directory + 36)
+    if (magic, hash_size, hash_type) != (CS_MAGIC_CODE_DIRECTORY, 32, CS_HASH_TYPE_SHA256):
+        raise ReleaseError("Unsupported code directory in the code signature")
+    page = 1 << page_bits
+    if limit != signature or slots != (limit + page - 1) // page:
+        raise ReleaseError("The code signature does not cover the whole file")
+    for i in range(slots):
+        start = directory + hashes + i * 32
+        if hashlib.sha256(data[i * page:min((i + 1) * page, limit)]).digest() != data[start:start + 32]:
+            raise ReleaseError("The code signature does not match the content (page %d)" % i)
+    print("The code signature is valid (%d pages)" % slots)
+
+
 def describe(data):
     """Return the format, the architecture, and whether the C runtime is statically linked."""
     if data[:4] == b"\x7fELF":
@@ -80,8 +126,10 @@ def check_header(path, data, target):
     expected_arch = target.split("-")[0]
     try:
         actual_format, actual_arch, static = describe(data)
+        if actual_format == "Mach-O":
+            check_macho_signature(data)
     except struct.error:
-        raise ReleaseError("The header of %s is truncated" % path)
+        raise ReleaseError("The headers of %s are truncated" % path)
     if (actual_format, actual_arch) != (expected_format, expected_arch):
         raise ReleaseError("%s is %s %s, but %s %s is expected for %s"
                            % (path, actual_format, actual_arch, expected_format, expected_arch, target))
