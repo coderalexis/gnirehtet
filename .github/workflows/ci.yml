@@ -64,7 +64,7 @@ jobs:
         run: |
           sysctl net.ipv4.ping_group_range
           sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
-          test=$(cargo test --test packets --no-run --message-format=json | jq -r 'select(.executable != null).executable')
+          test=$(cargo test --test packets --no-run --message-format=json | jq -r 'select(.target.name == "packets").executable')
           PATH= "$test" ping
 
       - name: Start the relay (debug build)
