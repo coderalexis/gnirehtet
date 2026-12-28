@@ -7,7 +7,7 @@
 > very much for creating it and for sharing it as free software!
 >
 > In this fork, I am only trying to improve the tool a little (keeping it
-> building and working with recent versions of Android, Java and Rust). The
+> building and working with recent versions of Android and Rust). The
 > changes are listed in the [commit history], and the project remains under the
 > same [Apache 2.0 license](LICENSE).
 >
@@ -26,8 +26,8 @@ allows devices to use the internet connection of the computer they are plugged
 on. It does not require any _root_ access (neither on the device nor on the
 computer). It works on _GNU/Linux_, _Windows_ and _Mac OS_.
 
-It relays [TCP] and [UDP] traffic over [IPv4] and, with the Rust version, over
-[IPv6] (on demand, see [IPv6](#ipv6)).
+It relays [TCP] and [UDP] traffic over [IPv4] and, on demand, over [IPv6] (see
+[IPv6](#ipv6)).
 
 [TCP]: https://en.wikipedia.org/wiki/Transmission_Control_Protocol
 [UDP]: https://fr.wikipedia.org/wiki/User_Datagram_Protocol
@@ -39,38 +39,19 @@ _**The original project is not actively maintained anymore, only major blockers
 keep it working; it comes without any guarantee.**_
 
 
-## Flavors
-
-Two implementations of _Gnirehtet_ are available:
- - one in **Java**;
- - one in **Rust**.
-
-
-### Which one to choose?
-
-Use the **Rust** implementation. The native binary consumes less CPU and memory,
-and does not require a _Java_ runtime environment. It is also the only one which
-supports [IPv6](#ipv6).
-
-The relay server of _Gnirehtet_ was initially only implemented in Java. As a
-benefit, the same "binary" runs on every platform having _Java 21_ runtime
-installed. It is still maintained to provide a working alternative in case of
-problems with the Rust version.
-
-
 ## Requirements
 
 The Android application requires at least API 21 (Android 5.0). It targets
 Android 14 (API 34), and this fork has been tested on Android 15.
 
-The _Rust_ version does not require anything else on your computer.
+The program executed on your computer is a native binary, which only requires
+[`adb`](#adb).
 
-For the _Java_ version only, _Java 21_ or later (JRE) is required on your
-computer (the official v2.5.1 release only required _Java 8_). On Debian-based
-distros, install a package like `openjdk-21-jre`.
+_The Java version of the relay server, which was an alternative to this native binary
+(written in Rust), has been removed: v2.6.2 is the last release which includes it._
 
-To build the project from sources, you need a JDK 21 or later, the Android SDK
-and, for the Rust version, a recent stable Rust toolchain (see
+To build the project from sources, you need a JDK 21 or later (for the Android
+application), the Android SDK and a recent stable Rust toolchain (see
 [Build this fork](#build-this-fork)).
 
 ### adb
@@ -124,7 +105,7 @@ Make sure you [enabled adb debugging][enable-adb] on your device(s).
 
 ### Download
 
-Download the [latest release][latest] of this fork in the flavor you want.
+Download the [latest release][latest] of this fork for your computer.
 
 _The source code contains changes which are not released yet (retransmission of
 lost packets, `status` command, automatic DNS servers, IPv6, `install-adb`...). To
@@ -159,9 +140,8 @@ are still available [on its own releases page][upstream-releases].
 | Linux (ARM64) | - | `gnirehtet-rust-linux-arm64` |
 | MacOS (Apple Silicon) | `gnirehtet-rust-macos-arm64` | `gnirehtet-rust-macos-arm64` (if available) |
 | MacOS (Intel) | - | `gnirehtet-rust-macos-x86_64` (if available) |
-| Any other one, with _Java 21_ | `gnirehtet-java` | `gnirehtet-java` |
 
-If there is no archive for your computer yet, use the _Java_ version or
+If there is no archive for your computer yet,
 [build the project from sources](#build-this-fork).
 
 Each archive contains both the relay server and the application (and, from the next
@@ -186,7 +166,7 @@ device. There is no need to disable Play Protect. If the application comes from
 anywhere else, do not install it.
 
 
-#### Rust
+#### Direct links
 
  - **Linux:** [`gnirehtet-rust-linux64-v2.6.2.zip`][direct-rust-linux64]  
    (SHA-256: _a60943b22c5a44ed96b1e4e2b4881f1ee96cba1c4c248830cd838d1651560d87_)
@@ -224,36 +204,15 @@ attribute is removed:
     xattr -d com.apple.quarantine gnirehtet
 
 On an Intel Mac (the next releases may contain a binary for it, depending on the
-availability of the GitHub runners), or if this binary does not work, there are two
-alternatives:
+availability of the GitHub runners), or if this binary does not work, build it on
+your Mac (`brew install rust`), then copy `gnirehtet.apk` from one of the archives
+above next to the binary:
 
- - use the _Java_ version (it only requires Java 21 or later, for instance
-   `brew install openjdk@21`);
- - build the Rust version on your Mac (`brew install rust`), then copy
-   `gnirehtet.apk` from one of the archives above next to the binary:
-
-       cd relay-rust
-       cargo build --release
-       # the binary is target/release/gnirehtet
+    cd relay-rust
+    cargo build --release
+    # the binary is target/release/gnirehtet
 
 You also need `adb` (`brew install android-platform-tools`).
-
-
-#### Java
-
- - **All platforms:** [`gnirehtet-java-v2.6.2.zip`][direct-java]  
-   (SHA-256: _8cfd3494b34ac3cb6c16ef9533329a0be37e5a5ea35974cab1877287f09328f8_)
-
-[direct-java]: https://github.com/coderalexis/gnirehtet/releases/download/v2.6.2/gnirehtet-java-v2.6.2.zip
-
-It requires _Java 21_ or later.
-
-Then extract it. The archive contains:
- - `gnirehtet.apk`
- - `gnirehtet.jar`
- - `gnirehtet`
- - `gnirehtet.cmd`
- - `gnirehtet-run.cmd`
 
 
 ### Build this fork
@@ -261,18 +220,15 @@ Then extract it. The archive contains:
 Instead of downloading a release, you can build the project from sources. With a
 JDK 21+, the Android SDK and Rust installed:
 
-    ./gradlew debugRust    # Android application + Rust relay server
-    ./gradlew debugJava    # Android application + Java relay server
+    ./gradlew debugRust    # Android application + relay server
 
 Then copy the application next to the relay server, with the name
 `gnirehtet.apk`:
 
  - the Android application is generated in
    `app/build/outputs/apk/debug/gnirehtet-debug.apk`;
- - the Rust relay server is generated in `relay-rust/target/debug/gnirehtet`
-   (`gnirehtet.exe` on Windows);
- - the Java relay server is generated in `relay-java/build/libs/gnirehtet.jar`
-   (the scripts to run it are in `relay-java/scripts/`).
+ - the relay server is generated in `relay-rust/target/debug/gnirehtet`
+   (`gnirehtet.exe` on Windows).
 
 See [DEVELOP.md](DEVELOP.md) for more details (release builds, signing…).
 
@@ -284,7 +240,7 @@ one of the releases: uninstall the installed application first
 ### Homebrew
 
 If you use [Homebrew](https://brew.sh/), getting up and running is very quick.
-To install the Rust version of the original project (not this fork):
+To install the original project (not this fork):
 
 ```
 brew install gnirehtet
@@ -411,16 +367,13 @@ for example `./gnirehtet run -s 0123456789abcdef` and
 
 | Exit code | Meaning |
 |---|---|
-| 0 | success (also after _Ctrl+C_ during `run`, with the Rust version) |
+| 0 | success (also after _Ctrl+C_ during `run`) |
 | 1 | the command does not exist |
 | 2 | the arguments are invalid |
 | 3 | the execution failed (`adb` is not found or fails, the port is not available, `install-adb` is cancelled...), or an unexpected error occurred |
 
 `status` and `status --json` return 0 whenever they have printed their report, even
 if something does not work: read the report to know it.
-
-These codes are the same for the Rust and Java versions (in the releases up to v2.6.2, the
-Java version returns 0 instead of 1 or 2, and 1 instead of 3).
 
 
 ### IPv6
@@ -431,14 +384,11 @@ its IPv6 traffic, add `-6` (or `--ipv6`) to `run`, `autorun`, `start`,
 
     ./gnirehtet run -6
 
-This requires:
- - the **Rust** version of _Gnirehtet_ (the Java version only supports IPv4, so it
-   reports an error);
- - **IPv6 connectivity on the computer** (with a global address: a unique local
-   one, `fd…`, is not sufficient). Otherwise, the applications of the
-   device would try to use IPv6 and wait for timeouts, so an error is printed,
-   and only the IPv4 traffic is redirected. `./gnirehtet status` indicates
-   whether the computer has IPv6 connectivity.
+This requires **IPv6 connectivity on the computer** (with a global address: a
+unique local one, `fd…`, is not sufficient). Otherwise, the applications of the
+device would try to use IPv6 and wait for timeouts, so an error is printed, and only
+the IPv4 traffic is redirected. `./gnirehtet status` indicates whether the computer has
+IPv6 connectivity.
 
 `-6` redirects everything: it adds the route `::/0` to the ones sent to the
 device. To redirect only some IPv6 networks, use `-r` instead (it replaces the

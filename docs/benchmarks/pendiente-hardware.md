@@ -96,20 +96,16 @@ bloqueo y desbloquearlo.
 
 Qué debe pasar: T1 muestra `Device … is starting, waiting...`, después `Device … has been
 restarted: unlock it to start the client`, y la VPN se activa sola unos segundos después de
-desbloquearlo. En el emulador, con un PIN, ya funciona con los dos relays. Con `run` no se vuelve
+desbloquearlo. En el emulador, con un PIN, ya funciona. Con `run` no se vuelve
 a activar: solo restablece el túnel.
 
 ### 5. `install-adb` con la descarga real (2 min)
 
-Solo se ha probado con un servidor local y un zip falso. En una carpeta nueva, con los dos
-relays:
+Solo se ha probado con un servidor local y un zip falso. En una carpeta nueva:
 
-    mkdir -p /tmp/install-adb && cp $G.exe relay-java/build/libs/gnirehtet.jar /tmp/install-adb/
+    mkdir -p /tmp/install-adb && cp $G.exe /tmp/install-adb/
     /tmp/install-adb/gnirehtet install-adb
     /tmp/install-adb/gnirehtet status --json
-    rm -r /tmp/install-adb/platform-tools
-    java -jar /tmp/install-adb/gnirehtet.jar install-adb
-    java -jar /tmp/install-adb/gnirehtet.jar status --json
 
 Qué debe pasar: muestra la URL de `dl.google.com`, el destino y la licencia, y pregunta antes de
 descargar. Después, `status --json` indica `"source": "program_directory"` y la versión de
@@ -139,9 +135,6 @@ Guardar `cortes.txt`, `relay-run.log` y `relay-autorun.log`, y rellenar una fila
 El corte incluye el tiempo desenchufado o suspendido: anotar también cuánto se esperó. Si algo
 falla, guardar además la salida de `gnirehtet status --json` y de `adb reverse --list` **antes**
 de arreglarlo.
-
-Si hay tiempo, repetir los puntos 1 a 3 con la versión Java
-(`java -jar relay-java/build/libs/gnirehtet.jar`, sin la ruta IPv6).
 
 ## Otros equipos y redes
 

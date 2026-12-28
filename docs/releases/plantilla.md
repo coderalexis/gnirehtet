@@ -10,7 +10,7 @@ of [Genymobile/gnirehtet](https://github.com/Genymobile/gnirehtet).
 
 _Gnirehtet_ was created by [Romain Vimont](https://github.com/rom1v) at Genymobile: the tool,
 its design and its code are their work. This fork only tries to improve it a little, and to keep
-it working with recent versions of Android, Java and Rust.
+it working with recent versions of Android and Rust.
 
 ## Before upgrading
 
@@ -40,7 +40,6 @@ files: `sha256sum -c --ignore-missing SHA256SUMS`.
 
 - Android 5.0 or later, with USB debugging enabled
 - `adb` on the computer (`gnirehtet install-adb` downloads it)
-- for the Java version only: Java 21 or later
 
 Google Play Protect may display a warning, because the application does not come from the Play
 Store and requests the VPN permission. See the

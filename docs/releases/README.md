@@ -16,7 +16,6 @@ El funcionamiento del workflow está en [DEVELOP.md](../../DEVELOP.md#releases).
 | `gnirehtet-rust-win-arm64-…zip` | sí | arquitectura, arranque y `cargo test` |
 | `gnirehtet-rust-linux64-…zip` | sí | arquitectura y arranque |
 | `gnirehtet-rust-linux-arm64-…zip` | sí | arquitectura, arranque y `cargo test` |
-| `gnirehtet-java-…zip` | sí | arranque en Linux x86-64 |
 | `gnirehtet-rust-macos-arm64-…zip` | no | arquitectura, arranque y `cargo test` |
 | `gnirehtet-rust-macos-x86_64-…zip` | no | arquitectura, arranque y `cargo test` |
 | `SHA256SUMS` | sí | — |
@@ -76,14 +75,14 @@ Los comandos están en [DEVELOP.md](../../DEVELOP.md#release-key).
 
       El nombre está en `app/build.gradle` y en `relay-rust/Cargo.toml` (y en
       `Cargo.lock`). El `versionCode`, en `app/build.gradle` y en
-      `REQUIRED_APK_VERSION_CODE` de los dos relays.
+      `REQUIRED_APK_VERSION_CODE` (`relay-rust/src/main.rs`).
 - [ ] En verde, para el commit exacto que se va a etiquetar:
   - [ ] _CI_;
   - [ ] _End-to-end tests_ (se lanza a mano);
   - [ ] _Release_ con `mode=signed-test`. Los trabajos de macOS pueden faltar: GitHub
         marca entonces la ejecución en rojo, así que hay que mirar los demás uno a uno.
-- [ ] `scripts/e2e-test` en un teléfono real, con los dos relays, y
-      `scripts/e2e-multi-device` con ese teléfono y un emulador.
+- [ ] `scripts/e2e-test` en un teléfono real, y `scripts/e2e-multi-device` con ese
+      teléfono y un emulador.
 - [ ] Lo que falta en [`pendiente-hardware.md`](../benchmarks/pendiente-hardware.md), o
       dejarlo como no probado en las notas.
 - [ ] Las notas `docs/releases/vX.Y.Z.md` están completas, sin comentarios
@@ -110,7 +109,8 @@ publica otra versión, con un `versionCode` mayor.
 
 ## 4. Después de publicar
 
-- [ ] En el README: versión del título, enlaces, hashes, requisitos (desde la 2.8.0, la
+- [ ] En el README: versión del título, enlaces, hashes (sin `gnirehtet-java`: la 2.6.2
+      es la última versión con el relay Java), requisitos (desde la 2.8.0, la
       aplicación apunta a Android 15, API 35), y quitar el aviso de que la
       versión publicada va firmada con una clave de desarrollo.
 - [ ] Instalar desde los enlaces del README para comprobar que funcionan.

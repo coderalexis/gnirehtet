@@ -5,13 +5,10 @@
 
 ### Requirements
 
-You need the [Android SDK] (_Android Studio_) and a JDK 21 or later
-(`openjdk-21-jdk`; the build is tested with JDK 21 and 25).
+To build the Android application, you need the [Android SDK] (_Android Studio_) and a
+JDK 21 or later (`openjdk-21-jdk`; the build is tested with JDK 21 and 25).
 
-The Java relay server and the Android application are compiled for Java 21
-(`--release 21`), so the generated `gnirehtet.jar` requires a Java 21+ runtime.
-
-You also need the [Rust] environment to build the Rust version:
+To build the relay server, you need the [Rust] environment:
 
 ```bash
 wget https://sh.rustup.rs -O rustup-init
@@ -34,25 +31,28 @@ Otherwise, you can call the [gradle wrapper]:
 
     ./gradlew build
 
-This will build the Android application, the Java and Rust relay servers, both
-in debug and release versions.
+This will build the Android application and the relay server, both in debug and
+release versions.
 
 [gradle wrapper]: https://docs.gradle.org/current/userguide/gradle_wrapper.html
 
 
 #### Specific parts
 
-Several _gradle_ tasks are exposed in the root project. For instance:
+Several _gradle_ tasks are exposed in the root project:
 
- - `debugJava` and `releaseJava` build the Android application and the Java
-   relay server;
- - `debugRust` and `releaseRust` build the Android application and the Rust
-   relay server.
+ - `debugRust` and `releaseRust` build the Android application and the relay server;
+ - `checkAll` executes all their tests and checks (Checkstyle, lint, `cargo fmt`).
+
+Before pushing anything:
+
+    ./gradlew debugRust checkAll
+    cd relay-rust && cargo clippy --all-targets -- -D warnings
 
 Even if the Rust build tasks are exposed through `gradle` (which wraps calls to
 `cargo`), it is often more convenient to use `cargo` directly.
 
-For instance, to build a release version of the Rust relay server:
+For instance, to build a release version of the relay server:
 
     cd relay-rust
     cargo build --release
@@ -70,11 +70,9 @@ the device, that UDP and DNS still work during TCP transfers, and that
 everything stops properly. It also measures the throughput, the latency and the
 loss.
 
-    ./gradlew debugJava debugRust
+    ./gradlew debugRust
     scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
         relay-rust/target/debug/gnirehtet
-    scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
-        java -jar relay-java/build/libs/gnirehtet.jar
 
 It requires `python3` on the computer. The device does not need to be rooted:
 the commands it executes ([`scripts/e2e_device.sh`](scripts/e2e_device.sh)) only
@@ -94,10 +92,10 @@ environment variables change what is tested, for example:
     GNIREHTET_TEST_DROP_EVERY=50 E2E_VERBOSE=1 E2E_FAMILY=both scripts/e2e-test ...
 
 Execute `scripts/e2e-test` without any argument to list them. `E2E_FAMILY`
-selects the IP version (`4`, `6` or `both`): IPv6 requires the Rust relay server.
-It does not require any IPv6 connectivity, because the device only exchanges data
-with the computer (`fd00::1` is mapped to `::1`). The expected result of `-6`
-depends on the relay server and on the IPv6 connectivity of the computer.
+selects the IP version (`4`, `6` or `both`). IPv6 does not require any IPv6
+connectivity, because the device only exchanges data with the computer (`fd00::1` is
+mapped to `::1`). The expected result of `-6` depends on the IPv6 connectivity of the
+computer.
 
 To compare the performance of two versions, use release builds, the same device,
 the same cable and the same USB port, and repeat the tests to know the variation
@@ -123,9 +121,9 @@ listed in [`docs/benchmarks/pendiente-hardware.md`](docs/benchmarks/pendiente-ha
 #### Releases
 
 On GitHub, the workflow [_Release_](.github/workflows/release.yml) builds
-everything: the application, the Java relay server, and the Rust relay server for
-Linux, Windows (x86-64 and ARM64) and macOS (Apple Silicon and Intel). It is
-started by pushing a tag, which must be the version of the sources:
+everything: the application, and the relay server for Linux, Windows (x86-64 and
+ARM64) and macOS (Apple Silicon and Intel). It is started by pushing a tag, which must
+be the version of the sources:
 
     git tag -a v2.8.0 -m "Gnirehtet 2.8.0"
     git push origin v2.8.0
@@ -141,7 +139,7 @@ It then:
  3. waits for an approval, then signs the application with the release key;
  4. creates the archives (containing the relay server, the application and the
     [license](LICENSE)) and `SHA256SUMS`, provided that the application has the
-    version code required by the relay servers
+    version code required by the relay server
     ([`scripts/package-release.py`](scripts/package-release.py));
  5. creates a **draft** release, whose notes are `docs/releases/<tag>.md`,
     completed by the list of the archives and by what has been executed or only
@@ -247,11 +245,11 @@ To build a signed application locally, pass the values to gradle (or put them in
 
 The script `./release` builds the archives locally, for Linux and Windows x86-64
 only. The binaries are not the ones of the workflow (the Linux one is not statically
-linked, and the Windows one is [cross-compiled](#cross-compile-the-rust-relay-server-from-linux-to-windows)),
+linked, and the Windows one is [cross-compiled](#cross-compile-the-relay-server-from-linux-to-windows)),
 so it is not used to make the releases.
 
 
-#### Cross-compile the Rust relay server from Linux to Windows
+#### Cross-compile the relay server from Linux to Windows
 
 To build `gnirehtet.exe` from Linux, install the cross-compile toolchain (on
 Debian):
@@ -276,9 +274,8 @@ It will generate `target/x86_64-pc-windows-gnu/release/gnirehtet.exe`.
 
 To import the project in _Android Studio_: File → Import…
 
-From there, you can develop on the Android application and the Java relay
-server. You can also execute any _gradle_ tasks, and run the tests with visual
-results.
+From there, you can develop on the Android application. You can also execute any
+_gradle_ tasks, and run the tests with visual results.
 
 
 ## Overview
@@ -393,40 +390,36 @@ Otherwise, the device would not have any network until the VPN is stopped manual
 
 ## Relay server
 
-The relay server comes in two flavors:
- - the **Java** version is a _Java 21_ project located in
-   [`relay-java/`](relay-java/);
- - the **Rust** version is a _Rust_ project located in
-   [`relay-rust/`](relay-rust/).
+The relay server is a _Rust_ project located in [`relay-rust/`](relay-rust/).
 
-It is implemented using [asynchronous I/O] (through [Java NIO] and [Rust mio]).
-As a consequence, it is essentially monothreaded, so there is no need for
-synchronization to handle packets.
+It is implemented using [asynchronous I/O] (through [mio]). As a consequence, it is
+essentially monothreaded, so there is no need for synchronization to handle packets.
+
+_Gnirehtet_ also had a relay server written in Java, the original one. It has been
+removed from this fork: every change had to be implemented and tested twice, and it did
+not support IPv6. v2.6.2 is the last release which includes it. The reports in
+[`docs/benchmarks`](docs/benchmarks) compare both.
 
 [asynchronous I/O]: https://en.wikipedia.org/wiki/Asynchronous_I/O
-[Java NIO]: https://en.wikipedia.org/wiki/New_I/O_%28Java%29
-[Rust mio]: https://docs.rs/mio/0.6.10/mio/
+[mio]: https://docs.rs/mio/0.6.10/mio/
 
 
 ### Command line
 
 The relay server and the commands which control the devices are in the same program. The
-commands execute `adb` ([`Main`][java/Main] | [`main.rs`][rust/main]), which is searched
-by [`AdbFinder`][java/AdbFinder] | [`adb.rs`][rust/adb] (the locations are listed in the
-[README](README.md#adb)).
+commands execute `adb` ([`main.rs`][rust/main]), which is searched by
+[`adb.rs`][rust/adb] (the locations are listed in the [README](README.md#adb)).
 
-[java/Main]: relay-java/src/main/java/com/genymobile/gnirehtet/Main.java
 [rust/main]: relay-rust/src/main.rs
-[java/AdbFinder]: relay-java/src/main/java/com/genymobile/gnirehtet/AdbFinder.java
 [rust/adb]: relay-rust/src/adb.rs
 
 
 #### Detection of the devices
 
 `run`, `autorun` and `autostart` are notified when a device is connected
-([`AdbMonitor`][java/AdbMonitor] | [`adb_monitor.rs`][rust/adb-monitor]): they connect to
-the adb server (on the port `ANDROID_ADB_SERVER_PORT`, or 5037) and send the request
-`host:track-devices`. The adb server then sends the list of devices whenever it changes.
+([`adb_monitor.rs`][rust/adb-monitor]): they connect to the adb server (on the port
+`ANDROID_ADB_SERVER_PORT`, or 5037) and send the request `host:track-devices`. The adb
+server then sends the list of devices whenever it changes.
 
 If the connection is lost, the adb server is started again, and the devices are considered
 as new ones, even if they are the same as before: the tunnels do not survive to a restart of
@@ -438,15 +431,13 @@ the same time, each one kills the server started by the other one.
 `autostart` then waits for the end of the boot of the device, and for its first unlock:
 no application can be started before. If the same device is detected again in the meantime,
 then its client is not started twice at the same time: it is started again afterwards
-([`StartingDevices`][java/StartingDevices] | [`starting_devices.rs`][rust/starting-devices]).
+([`starting_devices.rs`][rust/starting-devices]).
 
 The application only writes to the logs of the device why it could not start the VPN, so
 `run`, `autorun` and `autostart` check that it is active 10 seconds after having started a
 client, and print a warning if it is not.
 
-[java/AdbMonitor]: relay-java/src/main/java/com/genymobile/gnirehtet/AdbMonitor.java
 [rust/adb-monitor]: relay-rust/src/adb_monitor.rs
-[java/StartingDevices]: relay-java/src/main/java/com/genymobile/gnirehtet/StartingDevices.java
 [rust/starting-devices]: relay-rust/src/starting_devices.rs
 
 
@@ -528,7 +519,7 @@ All the fields are always present, possibly `null`:
 | Field | Type | Description |
 |---|---|---|
 | `schema` | number | version of this format, see below |
-| `relay_type` | string | `rust` or `java` |
+| `relay_type` | string | always `rust` |
 | `ok` | boolean | the relay server listens, there is at least one device, and all the reported ones are `ok` |
 | `adb.found` | boolean | adb has been found |
 | `adb.path` | string or null | path of adb |
@@ -542,8 +533,8 @@ All the fields are always present, possibly `null`:
 | `dns.source` | string | `detected` (the DNS servers of this computer), `option` (`-d`) or `default` (8.8.8.8, because they could not be detected) |
 | `dns.servers[].address` | string | IP address |
 | `dns.servers[].answers` | boolean | it answers to a query sent by this computer |
-| `ipv6.supported` | boolean | this relay server supports IPv6 (`false` for the Java version) |
-| `ipv6.connectivity` | boolean or null | this computer has IPv6 connectivity, so `-6` can be used (`null` for the Java version, which does not check it) |
+| `ipv6.supported` | boolean | this relay server supports IPv6 (always `true`) |
+| `ipv6.connectivity` | boolean | this computer has IPv6 connectivity, so `-6` can be used |
 | `ipv6.error` | string or null | why IPv6 is not available |
 | `devices[]` | array | all the devices listed by adb, or only the one given by its serial |
 | `devices[].serial` | string | serial of the device |
@@ -569,17 +560,17 @@ a possible value of `state` or `source` is added: ignore the unknown ones. The e
 if the report has been printed, whatever it contains (see the
 [exit codes](README.md#exit-codes)).
 
-The parsers are tested with outputs of real devices, and both versions must generate the files
+The parsers are tested with outputs of real devices, and the reports are compared with the files
 of [`testdata/status`](testdata).
 
 
 #### Installation of adb
 
-`install-adb` ([`AdbInstaller`][java/AdbInstaller] | [`install_adb.rs`][rust/install-adb])
-downloads the archive of the platform tools published by Google for the current system, and
-only extracts adb, the files it requires and its notices. They are written to the
-directory `platform-tools` next to the program: this is where the program itself is, so the
-user knows about it and can remove it easily, and it is one of the first locations searched.
+`install-adb` ([`install_adb.rs`][rust/install-adb]) downloads the archive of the platform
+tools published by Google for the current system, and only extracts adb, the files it
+requires and its notices. They are written to the directory `platform-tools` next to the
+program: this is where the program itself is, so the user knows about it and can remove it
+easily, and it is one of the first locations searched.
 
 The archive has no published checksum (this is always the latest version), so its
 authenticity only relies on HTTPS. The checksum of each extracted file is verified, and
@@ -595,9 +586,8 @@ The files are written to a temporary directory (`platform-tools.tmp*`, next to t
 at the end, even on error or on _Ctrl+C_. If the program has been killed, then it is deleted by the
 next execution.
 
-In **Java**, the runtime provides everything. In **Rust**, the download is delegated to
-`curl`, provided by Windows and macOS (or to `wget`, on the Linux distributions which do
-not install `curl`), because an implementation of TLS would be far bigger than the rest of the
+The download is delegated to `curl`, provided by Windows and macOS (or to `wget`, on the
+Linux distributions which do not install `curl`), because an implementation of TLS would be far bigger than the rest of the
 program. The archive is read by [`zip.rs`][rust/zip], and decompressed by `miniz_oxide`: there
 is no common tool to extract a ZIP file on every system. All of this adds about 80 KB to the
 executable.
@@ -606,7 +596,6 @@ For the tests, `GNIREHTET_TEST_ADB_URL` replaces the URL of the directory contai
 archives, so that nothing is downloaded from the Internet (an empty value is ignored). Do not use
 it for anything else: it also allows HTTP. A warning is always printed in that case.
 
-[java/AdbInstaller]: relay-java/src/main/java/com/genymobile/gnirehtet/AdbInstaller.java
 [rust/install-adb]: relay-rust/src/install_adb.rs
 [rust/zip]: relay-rust/src/zip.rs
 
@@ -621,20 +610,7 @@ There are different _socket channels_ registered to a unique _selector_:
 
 Initially, only the server socket _channel_ is registered.
 
-In **Java**, the _channels_ ([`SelectableChannel`][nio/SelectableChannel]) are
-registered to the _selector_ ([`Selector`][nio/Selector]) defined in
-[`Relay`][java/Relay], with their [`SelectionHandler`][java/SelectionHandler] as
-[attachment][nio/attachment] (for better decoupling). A [`Client`][java/Client]
-is created for every accepted _client_.
-
-[nio/Selector]: https://docs.oracle.com/javase/8/docs/api/java/nio/channels/Selector.html
-[nio/SelectableChannel]: https://docs.oracle.com/javase/8/docs/api/java/nio/channels/SelectableChannel.html
-[java/Relay]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/Relay.java
-[java/SelectionHandler]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/SelectionHandler.java
-[nio/attachment]: https://docs.oracle.com/javase/8/docs/api/java/nio/channels/SelectionKey.html#attachment--
-[java/Client]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/Client.java
-
-In **Rust**, our own [`Selector`][rust/selector] class wraps the
+Our own [`Selector`][rust/selector] class wraps the
 [`Poll`][mio/Poll] from _mio_ to expose an API accepting event handlers instead
 of low-level [tokens][mio/Token]. The _selector_ instance is created in
 [`Relay`][rust/relay]. The _channels_ are called _"handles"_ in _mio_; they are
@@ -673,16 +649,12 @@ delimiter or additional header: the length of every packet is read from its IP
 header. The packets of both IP versions may be interleaved, the version is stored
 in the first 4 bits.
 
-In **Rust**, this is implemented by [`IpPacketBuffer`][rust/ip-packet-buffer]. If
+This is implemented by [`IpPacketBuffer`][rust/ip-packet-buffer]. If
 the version or the length is invalid, then the start of the next packet is
 unknown. In that case, the relay server disconnects the client, which connects
 again a few seconds later. It does not search for the next valid header, because a
 part of a payload may look like a header. If only the content of a packet is
 malformed, then this packet is dropped.
-
-The **Java** relay server also disconnects the client in that case. It skips the
-IPv6 packets (that it receives if the client has been started by the Rust version
-with an IPv6 route), and logs a warning for the first one.
 
 [rust/ip-packet-buffer]: relay-rust/src/relay/ip\_packet\_buffer.rs
 
@@ -695,28 +667,18 @@ otherwise, and for the TCP control packets.
 
 ### Packets
 
-A class representing an _IPv4 packet_
-([`IPv4Packet`][java/IPv4Packet] | [`Ipv4Packet`][rust/ipv4-packet]) provides a
+A class representing an _IPv4 packet_ ([`Ipv4Packet`][rust/ipv4-packet]) provides a
 structured view to read and write packet data, which is physically stored in the
 buffers (the little squares on the schema). Since we handle one packet at a time
 with asynchronous I/O, there is no need to copy or synchronize access to the
 packets data: the packets just point to the buffer where they are stored.
 
-[java/IPv4Packet]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/IPv4Packet.java
 [rust/ipv4-packet]: relay-rust/src/relay/ipv4\_packet.rs
 
 Each packet contains an instance of _IPv4 headers_ and _transport headers_
 (which might be _TCP_ or _UDP_ headers).
 
-In **Java**, this is straightforward: [`IPv4Header`][java/IPv4Header],
-[`TCPHeader`][java/TCPHeader] and [`UDPHeader`][java/UDPHeader] just share a
-slice of the raw packet buffer.
-
-[java/IPv4Header]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/IPv4Header.java
-[java/TCPHeader]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/TCPHeader.java
-[java/UDPHeader]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/UDPHeader.java
-
-In **Rust**, the borrowing rules prevent to share a mutable reference.
+The borrowing rules prevent to share a mutable reference.
 Therefore, _header data_ classes (`*HeaderData`) are used to store the fields,
 and lifetime-bound views (`*Header<'a>` and `*HeaderMut<'a>`) reference both
 the raw array and the _header data_:
@@ -762,8 +724,7 @@ use them, so they do not depend on the IP version.
 
 ### Router
 
-Each _client_ holds a _router_
-([`Router`][java/Router] | [`Router`][rust/router]), responsible for sending the
+Each _client_ holds a _router_ ([`Router`][rust/router]), responsible for sending the
 packets to the right _connection_, identified by these 5 properties available in
 the IP and transport headers:
 
@@ -774,32 +735,24 @@ the IP and transport headers:
  - destination port
 
 These identifiers are stored in a _connection id_
-([`ConnectionId`][java/ConnectionId] | [`ConnectionId`][rust/connection]),
-used as a key to find or create the associated _connection_.
+([`ConnectionId`][rust/connection]), used as a key to find or create the associated _connection_.
 
 If a TCP connection to the destination cannot be opened, even if the error is
 immediate (typically because there is no route), then the relay server replies
 with a RST, so that the applications know it without waiting for a timeout. In
 particular, they may fall back to the other IP version.
 
-[java/Router]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/Router.java
-[java/ConnectionId]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/ConnectionId.java
 [rust/Router]: relay-rust/src/relay/router.rs
 [rust/connection]: relay-rust/src/relay/connection.rs
 
 
 ### Connections
 
-A _connection_ ([`Connection`][java/Connection] |
-[`Connection`][rust/connection]) is either a _TCP connection_
-([`TCPConnection`][java/TCPConnection] | [`TcpConnection`][rust/tcp-connection])
-or a _UDP connection_ ([`UDPConnection`][java/UDPConnection] |
-[`UdpConnection`][rust/udp-connection]) to the requested destination. It
+A _connection_ ([`Connection`][rust/connection]) is either a _TCP connection_
+([`TcpConnection`][rust/tcp-connection]) or a _UDP connection_
+([`UdpConnection`][rust/udp-connection]) to the requested destination. It
 registers its own _channel_ to the _selector_.
 
-[java/Connection]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/Connection.java
-[java/TCPConnection]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/TCPConnection.java
-[java/UDPConnection]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/UDPConnection.java
 [rust/connection]: relay-rust/src/relay/connection.rs
 [rust/tcp-connection]: relay-rust/src/relay/tcp\_connection.rs
 [rust/udp-connection]: relay-rust/src/relay/udp\_connection.rs
@@ -813,11 +766,9 @@ in such a way as to ensure a correct end-to-end communication.
 
 [RFC 793]: https://tools.ietf.org/html/rfc793
 
-A _packetizer_ ([`Packetizer`][java/Packetizer] |
-[`Packetizer`][rust/packetizer]) converts from level 5 to level 3 by appending
-correct IP and transport headers.
+A _packetizer_ ([`Packetizer`][rust/packetizer]) converts from level 5 to level 3 by
+appending correct IP and transport headers.
 
-[java/Packetizer]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/Packetizer.java
 [rust/packetizer]: relay-rust/src/relay/packetizer.rs
 
 
@@ -879,16 +830,12 @@ retransmission mechanism**.
 [contraposition]: https://en.wikipedia.org/wiki/Contraposition
 
 To prevent retrieving a packet while our buffers are full, we indicate that we
-are not interested in reading ([`interestOps`][nio/interestOps] |
-[`interest`][mio/reregister]) the TCP channel when some pending data remain to
-be written to the client buffer. Once some space becomes available, the client
+are not interested in reading ([`interest`][mio/reregister]) the TCP channel when some
+pending data remain to be written to the client buffer. Once some space becomes available, the client
 then _pulls_ the available packets from the `TcpConnection`s, which are _packet
-sources_ ([`PacketSource`][java/PacketSource] |
-[`PacketSource`][rust/packet-source]).
+sources_ ([`PacketSource`][rust/packet-source]).
 
-[nio/interestOps]: https://developer.android.com/reference/java/nio/channels/SelectionKey.html#interestOps%28int%29
 [mio/reregister]: https://docs.rs/mio/0.6.10/mio/struct.Poll.html#method.reregister
-[java/PacketSource]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/PacketSource.java
 [rust/packet-source]: relay-rust/src/relay/packet\_source.rs
 
 A connection is removed once it is closed by both sides, or reset. If only the server
@@ -902,9 +849,6 @@ expire.
 
 
 ### IPv6
-
-Only the **Rust** relay server supports IPv6. The **Java** one rejects the options
-which would enable it on the client.
 
 The client enables IPv6 only if it receives an IPv6 route, so the protocol between
 the client and the relay server is the same as before, and nothing changes if IPv6

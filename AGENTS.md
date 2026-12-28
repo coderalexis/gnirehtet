@@ -8,6 +8,7 @@ Este repositorio es **`coderalexis/gnirehtet`, un fork de `Genymobile/gnirehtet`
 
 Estado (diciembre de 2026):
 - Versión en el código: **2.8.0**, `versionCode` **15**. Última release publicada: **v2.6.2**. La 2.8.0 no está publicada: falta la clave de firma del mantenedor (ver `docs/releases/README.md`).
+- El relay es solo el de Rust. El relay Java original se quitó por decisión del mantenedor (duplicaba el trabajo y no tenía IPv6); la v2.6.2 es la última versión que lo incluye. Los documentos de `docs/benchmarks/` y `docs/analysis/` que lo mencionan son históricos: no reescribirlos.
 - Desarrollo activo, pero con un solo mantenedor: preferir cambios pequeños, medidos y compatibles.
 
 ---
@@ -15,23 +16,22 @@ Estado (diciembre de 2026):
 ## 2) Estructura del repositorio
 
 - `app/` → cliente Android (APK). `minSdk` 21, `targetSdk`/`compileSdk` 35.
-- `relay-rust/` → relay + CLI en Rust (binario nativo, el recomendado; el único con IPv6).
-- `relay-java/` → relay + CLI en Java (`gnirehtet.jar`), solo IPv4. Requiere Java 21 o posterior.
+- `relay-rust/` → relay + CLI en Rust (binario nativo).
 - `scripts/` → pruebas de extremo a extremo y herramientas de publicación (sección 6).
-- `testdata/` → datos compartidos por las pruebas de los dos relays (salidas reales de `adb`, informes de `status`, un zip falso de platform-tools).
+- `testdata/` → datos de las pruebas del relay (salidas reales de `adb`, informes de `status`, un zip falso de platform-tools).
 - `docs/benchmarks/` → medidas y resultados (en español). `docs/releases/` → notas de versión (en inglés) y lista de comprobación para publicar. `docs/analysis/` → comparación con proyectos similares.
 - `.github/workflows/` → `ci.yml`, `e2e.yml`, `release.yml`.
 - `config/` → Checkstyle. `release` → script local de empaquetado.
 - `README.md` → uso. `DEVELOP.md` → arquitectura, decisiones y origen del código reutilizado.
 - `dist/` y los archivos `PLAN-*.md` / `PROMPTS-*.md` de la raíz son locales (excluidos de git): no se suben.
 
-`settings.gradle` incluye 3 módulos: `:app`, `:relay-java`, `:relay-rust`.
+`settings.gradle` incluye 2 módulos: `:app`, `:relay-rust`.
 
 ---
 
 ## 3) Cómo funciona
 
-1. En el host se ejecuta `gnirehtet` (Rust o Java).
+1. En el host se ejecuta `gnirehtet`.
 2. Se configura `adb reverse localabstract:gnirehtet tcp:31416`.
 3. En Android, `GnirehtetActivity` recibe los intents START/STOP.
 4. `GnirehtetService` levanta un `VpnService` y lee/escribe paquetes IP.
@@ -40,16 +40,15 @@ Estado (diciembre de 2026):
 
 ### Red
 - **IPv4 siempre.** MTU de la VPN: 16384. Tamaño máximo de paquete en el flujo: 40 + 65535 = 65575 bytes; IPv4 e IPv6 viajan mezclados.
-- **IPv6 opcional, solo en el relay Rust**:
+- **IPv6 opcional**:
   - se activa con `-6/--ipv6` (añade `::/0`) o con una ruta IPv6 en `-r`; sin eso, el comportamiento y el formato del flujo son los de IPv4;
   - `-6` solo añade `::/0` si el host tiene salida IPv6 (se descartan las direcciones locales únicas); si no, avisa y sigue en IPv4;
   - el cliente usa `fd00::2/128`; `fd00::1` apunta al `::1` del host (como `10.0.2.2` → `127.0.0.1`);
-  - alcance: TCP y UDP salientes; se descartan fragmentos, cabeceras de extensión, ICMPv6 y conexiones entrantes;
-  - el relay Java rechaza `-6` y las rutas o DNS IPv6 con un error, y si recibe paquetes IPv6 los ignora por su longitud.
+  - alcance: TCP y UDP salientes; se descartan fragmentos, cabeceras de extensión, ICMPv6 y conexiones entrantes.
 - **DNS**: por defecto el relay envía al teléfono los servidores DNS del host (detección automática); `-d` los sustituye. Si el cliente no recibe ninguno, usa `8.8.8.8`.
 - Puerto por defecto: `31416`.
 
-### TCP del relay (igual en Rust y Java)
+### TCP del relay
 - El relay es un extremo TCP frente al teléfono: opción MSS y escalado de ventana en el SYN/ACK, búfer de envío (`SendBuffer`), retransmisión rápida con 3 ACK duplicados y por temporizador (RTO de 500 ms que se duplica hasta 8 s), recorrido periódico `tick` cada 200 ms.
 - Hasta 1 MiB de datos en tránsito por conexión hacia el teléfono.
 - En el búfer hacia el cliente, los datos TCP solo pueden ocupar 64 KB (`STREAM_DATA_CAPACITY`); el resto queda para datagramas y paquetes de control. Subirlo aumenta la latencia bajo carga sin ganar velocidad (medido: ~120 ms → ~35 ms al bajarlo).
@@ -88,10 +87,10 @@ gnirehtet install-adb [-y]
 - Con varios dispositivos, `run` sin serie falla y lista los disponibles; ningún comando debe afectar a otro dispositivo.
 - `adb` se busca en: variable `ADB`, carpeta del programa (y su `platform-tools`), `PATH`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, ubicación habitual del SDK. `install-adb` descarga las platform-tools de Google tras pedir confirmación.
 - Rutas y DNS se validan en el host (error con código 2), no en el teléfono.
-- Códigos de salida, iguales en los dos relays: 0 éxito, 1 comando inexistente, 2 argumentos inválidos, 3 fallo de ejecución. `status` devuelve 0 siempre que imprime su informe.
+- Códigos de salida: 0 éxito, 1 comando inexistente, 2 argumentos inválidos, 3 fallo de ejecución. `status` devuelve 0 siempre que imprime su informe.
 - Variables de entorno: `ADB`, `GNIREHTET_APK` (APK que instalar), `ANDROID_ADB_SERVER_PORT`. Solo para pruebas: `GNIREHTET_TEST_DROP_EVERY=N` (pierde un paquete de cada N hacia el teléfono), `GNIREHTET_MAX_CLIENT_WINDOW`, `GNIREHTET_TEST_ADB_URL`.
 
-El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSION_CODE`: si la aplicación cambia de una forma de la que depende el relay, hay que subir el `versionCode` en `app/build.gradle` y esa constante en **los dos** relays a la vez.
+El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSION_CODE`: si la aplicación cambia de una forma de la que depende el relay, hay que subir el `versionCode` en `app/build.gradle` y esa constante (en `relay-rust/src/main.rs`) a la vez.
 
 ---
 
@@ -115,24 +114,18 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 - `relay/ip_packet.rs`, `ip_packet_buffer.rs`, `ipv4_*.rs`, `ipv6_*.rs`, `tcp_header.rs`, `udp_header.rs`, `transport_header.rs`, `packetizer.rs`.
 - `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias. `tests/install_adb.rs`.
 
-### Relay Java (`relay-java/src/main/java/com/genymobile/gnirehtet/`)
-- `Main.java`, `CommandLineArguments.java`, `Routes.java`, `Status.java`, `StatusReport.java`, `Json.java`, `SystemDns.java`.
-- `AdbFinder.java`, `AdbMonitor.java`, `StartingDevices.java`, `AdbInstaller.java`.
-- `relay/Relay.java`, `Client.java`, `Router.java`, `TunnelServer.java`, `TCPConnection.java`, `SendBuffer.java`, `UDPConnection.java`, `ForcedLoss.java`, `Packetizer.java`, `IPv4Packet*.java`, cabeceras.
-
 ---
 
 ## 6) Compilar, comprobar y probar
 
-Requisitos: JDK 21 o posterior (`JAVA_HOME`), SDK de Android (`ANDROID_HOME`), Rust estable. En Windows, ejecutar `gradlew.bat` desde PowerShell.
+Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android (`ANDROID_HOME`), Rust estable. En Windows, ejecutar `gradlew.bat` desde PowerShell.
 
 ### Antes de cada push (obligatorio)
 - `cd relay-rust && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test`
-- `./gradlew debugJava debugRust checkAll` (compila, pruebas, Checkstyle y lint de los tres módulos)
+- `./gradlew debugRust checkAll` (compila, pruebas, Checkstyle y lint de los dos módulos)
 
 ### Por módulo
 - `./gradlew :app:assembleDebug`, `./gradlew :app:test`
-- `./gradlew :relay-java:test`, `./gradlew :relay-java:assembleRelease`
 - `cd relay-rust && cargo build --release`
 
 ### Extremo a extremo (con un emulador o un teléfono)
@@ -143,9 +136,9 @@ Requisitos: JDK 21 o posterior (`JAVA_HOME`), SDK de Android (`ANDROID_HOME`), R
 - Para medir contra Internet hace falta un servidor rápido y cercano; comparar siempre con el host directo en el mismo momento: el túnel no puede superar la conexión del host.
 
 ### CI (GitHub Actions; el repositorio es público, así que es gratuito)
-- `ci.yml`: en cada push y PR; Rust en Linux y Windows, Java y app con JDK 21 y 25. macOS no se prueba (no hay máquinas disponibles con regularidad).
-- `e2e.yml`: manual (`gh workflow run e2e.yml --ref <rama>`), emulador API 34, los dos relays, IPv6 y pérdida forzada. Puede fallar de forma esporádica en «the device did not drop any packet»: es intermitencia del emulador, no relajar la comprobación.
-- `release.yml`: con una etiqueta `v*` crea un **borrador** de release; a mano admite los modos `unsigned-test` y `signed-test`, que nunca publican. Compila Windows y Linux (x86-64 y ARM64), macOS (opcional) y Java; comprueba arquitecturas, la pareja relay/APK y genera `SHA256SUMS`. La firma está en un job aparte ligado al entorno `release`.
+- `ci.yml`: en cada push y PR; Rust en Linux y Windows, y la app con JDK 21 y 25. macOS no se prueba (no hay máquinas disponibles con regularidad).
+- `e2e.yml`: manual (`gh workflow run e2e.yml --ref <rama>`), emulador API 34, con IPv6 y pérdida forzada. Puede fallar de forma esporádica en «the device did not drop any packet»: es intermitencia del emulador, no relajar la comprobación.
+- `release.yml`: con una etiqueta `v*` crea un **borrador** de release; a mano admite los modos `unsigned-test` y `signed-test`, que nunca publican. Compila Windows y Linux (x86-64 y ARM64) y macOS (opcional); comprueba arquitecturas, la pareja relay/APK y genera `SHA256SUMS`. La firma está en un job aparte ligado al entorno `release`.
 - No añadir ejecuciones programadas (`schedule`): GitHub desactiva los workflows de los forks que las usan.
 
 ### Referencias de rendimiento (Samsung S20 FE por USB, Windows 11)
@@ -158,11 +151,10 @@ Requisitos: JDK 21 o posterior (`JAVA_HOME`), SDK de Android (`ANDROID_HOME`), R
 ## 7) Reglas para contribuir
 
 - **Demostrar antes de arreglar y medir antes de optimizar.** No presentar como probado lo que no se ha observado, y distinguir siempre: compilado / pruebas unitarias / emulador / hardware físico / publicado.
-- **Paridad Java/Rust** en CLI, validaciones, códigos de salida y comportamiento TCP. Única excepción: IPv6 solo existe en Rust, y Java debe rechazarlo con un error claro, nunca ignorarlo en silencio.
 - **No cambiar** el protocolo del túnel, los intents START/STOP, el socket `localabstract:gnirehtet` ni el `applicationId` (`com.genymobile.gnirehtet`) sin una decisión expresa del mantenedor.
 - La lógica TCP es única para IPv4 e IPv6: no duplicarla por familia.
 - No desactivar ni saltar pruebas o comprobaciones para que algo pase.
-- Si se toca el análisis de paquetes, añadir o ajustar pruebas para IPv4 e IPv6. Si se toca la CLI, validar ayuda y argumentos en los dos relays y actualizar el README.
+- Si se toca el análisis de paquetes, añadir o ajustar pruebas para IPv4 e IPv6. Si se toca la CLI, validar ayuda y argumentos y actualizar el README.
 - Respetar Checkstyle (`config/checkstyle/checkstyle.xml`) y `cargo fmt`.
 - Código reutilizado de otros proyectos: solo con licencia compatible con Apache 2.0, conservando sus avisos y anotando su origen en `DEVELOP.md` (ahí está el del soporte de IPv6: PR #609 de Genymobile y Community Edition). De proyectos GPL o sin licencia, solo las ideas.
 - Dependencias nuevas: justificarlas (tamaño del binario y mantenimiento).
@@ -210,7 +202,6 @@ Requisitos: JDK 21 o posterior (`JAVA_HOME`), SDK de Android (`ANDROID_HOME`), R
 4. Entrada por módulo:
    - Android: `GnirehtetActivity` → `GnirehtetService` → `Forwarder`.
    - Rust: `main.rs` → `relay/relay.rs` → `relay/client.rs` / `router.rs` → `tcp_connection.rs`.
-   - Java: `Main` → `relay/Relay` → `Client` / `Router` → `TCPConnection`.
 5. Las pruebas del área que se va a tocar.
 
 ---
@@ -219,8 +210,7 @@ Requisitos: JDK 21 o posterior (`JAVA_HOME`), SDK de Android (`ANDROID_HOME`), R
 
 - [ ] Compila en los módulos tocados y pasan los comandos de la sección 6.
 - [ ] Hay una prueba que falla sin el cambio, cuando es viable.
-- [ ] Si se tocó el camino de datos: `scripts/e2e-test` con los dos relays (y IPv6 con Rust), también con pérdida forzada, y sin regresión de rendimiento medida.
-- [ ] Si se tocó CLI, validaciones o códigos de salida: equivalencia Java/Rust comprobada.
+- [ ] Si se tocó el camino de datos: `scripts/e2e-test` con `E2E_FAMILY=both`, también con pérdida forzada, y sin regresión de rendimiento medida.
 - [ ] README, DEVELOP y notas de versión (`docs/releases/`) actualizados si cambió algo visible.
 - [ ] El informe dice qué se probó, dónde, y qué queda sin verificar.
 - [ ] Dispositivos de prueba restaurados y sin procesos del relay en marcha.
