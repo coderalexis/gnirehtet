@@ -56,7 +56,7 @@ impl Ipv6HeaderData {
         Some(Self {
             payload_length: BigEndian::read_u16(&raw[4..6]),
             next_header: raw[6],
-            // the extension headers (including fragments) are not supported
+            // the extension headers are not supported, except the fragments (see reassembler.rs)
             protocol: match raw[6] {
                 6 => Protocol::Tcp,
                 17 => Protocol::Udp,

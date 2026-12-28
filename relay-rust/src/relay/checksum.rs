@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn same_result_as_the_simple_algorithm() {
-        let data: Vec<u8> = (0..1000u32).map(|i| (i * i * 31 >> 3) as u8).collect();
+        let data: Vec<u8> = (0..1000u32).map(|i| ((i * i * 31) >> 3) as u8).collect();
         for length in 0..data.len() {
             let mut expected = 0;
             for word in data[..length].chunks(2) {

@@ -886,9 +886,75 @@ fn tcp_unexpected_rst(network: Network) {
     assert_eq!(RST, tcp_client.receive().flags() & RST);
 }
 
-/// The fragments must be ignored: only the first one has a transport header.
+/// Split an IP packet into fragments containing at most `length` bytes.
+fn fragments(network: Network, packet: &[u8], length: usize) -> Vec<Vec<u8>> {
+    let (header, data) = packet.split_at(network.header_length);
+    let mut fragments = Vec::new();
+    for (i, part) in data.chunks(length).enumerate() {
+        let offset = (i * length) as u16;
+        let more = usize::from(offset) + part.len() < data.len();
+        fragments.push(if network.device.is_ipv4() {
+            let mut raw = ip_packet(network.device, network.host, header[9], part);
+            let flags = if more { 0x2000 } else { 0 };
+            raw[6..8].copy_from_slice(&((offset / 8) | flags).to_be_bytes());
+            raw[10..12].fill(0);
+            let sum = checksum(&[&raw[..20]]);
+            raw[10..12].copy_from_slice(&sum.to_be_bytes());
+            raw
+        } else {
+            let mut transport = vec![header[6], 0];
+            transport.extend((offset | u16::from(more)).to_be_bytes());
+            transport.extend([0, 0, 0, 1]);
+            transport.extend(part);
+            ip_packet(network.device, network.host, 44, &transport)
+        });
+    }
+    fragments
+}
+
+/// The fragments sent by the client are reassembled.
+fn fragmented_packets(network: Network) {
+    let socket = UdpSocket::bind((network.localhost, 0)).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let source = SocketAddr::new(network.device, 40000);
+    let destination = SocketAddr::new(network.host, socket.local_addr().unwrap().port());
+    let mut client = Client::connect();
+    let mut buffer = vec![0u8; 65536];
+    for (length, fragment_length) in [(9, 8), (20_000, 16_336), (65_507, 1480)] {
+        let data = create_data(length);
+        let packet = udp_packet(source, destination, &data);
+        let mut fragments = fragments(network, &packet, fragment_length);
+        assert!(fragments.len() > 1);
+        // the last one first
+        fragments.rotate_right(1);
+        for fragment in &fragments {
+            client.send(fragment);
+        }
+        let received = socket.recv_from(&mut buffer).unwrap().0;
+        assert!(data == buffer[..received]);
+    }
+
+    // TCP
+    let (port, receiver) = start_server(network, read_all);
+    let mut tcp_client = TcpClient::connect(network, port);
+    let data = create_data(3000);
+    let packet = tcp_client.packet(ACK | PSH, &[], &data);
+    for fragment in fragments(network, &packet, 1000) {
+        tcp_client.client.send(&fragment);
+    }
+    tcp_client.sequence_number = tcp_client.sequence_number.wrapping_add(3000);
+    let sequence_number = tcp_client.sequence_number;
+    assert_eq!(
+        sequence_number,
+        tcp_client.receive().acknowledgement_number()
+    );
+    tcp_client.send(FIN | ACK, &[], &[]);
+    assert!(data == receiver.recv_timeout(TIMEOUT).unwrap());
+}
+
+/// The fragments which are invalid or do not form a whole packet are not relayed.
 #[test]
-fn ipv4_fragments() {
+fn ipv4_invalid_fragments() {
     let socket = UdpSocket::bind((IPV4.localhost, 0)).unwrap();
     let source = SocketAddr::new(IPV4.device, 40000);
     let destination = SocketAddr::new(IPV4.host, socket.local_addr().unwrap().port());
@@ -1257,6 +1323,7 @@ tests!(
     tcp_client_mss,
     tcp_unexpected_rst,
     altered_packets,
+    fragmented_packets,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,
@@ -1284,6 +1351,7 @@ tests!(
     tcp_client_mss,
     tcp_unexpected_rst,
     altered_packets,
+    fragmented_packets,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,

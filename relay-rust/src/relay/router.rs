@@ -27,6 +27,7 @@ use super::client::{Client, ClientChannel};
 use super::connection::{Connection, ConnectionId};
 use super::ip_packet::IpPacket;
 use super::ipv4_header::Protocol;
+use super::reassembler::{Fragment, Reassembler};
 use super::selector::Selector;
 use super::tcp_connection::TcpConnection;
 use super::transport_header::TransportHeaderData;
@@ -47,6 +48,7 @@ pub struct Router {
     connection_factory: ConnectionFactory,
     connections: Vec<Rc<RefCell<dyn Connection>>>,
     connections_by_id: HashMap<ConnectionId, usize>,
+    reassembler: Reassembler,
 }
 
 impl Router {
@@ -56,6 +58,7 @@ impl Router {
             connection_factory: Self::create_connection,
             connections: Vec::new(),
             connections_by_id: HashMap::new(),
+            reassembler: Reassembler::default(),
         }
     }
 
@@ -73,6 +76,16 @@ impl Router {
         if !ip_packet.has_valid_checksums() {
             // the client will send it again if necessary, as if it were lost
             warn!(target: TAG, "Dropping a packet having an invalid checksum");
+            return;
+        }
+        if let Some(fragment) = Fragment::parse(ip_packet.raw()) {
+            if let Some(mut raw) = self.reassembler.add(fragment, Instant::now()) {
+                match IpPacket::parse(&mut raw) {
+                    // it is not a fragment anymore, so this is not recursive
+                    Some(ip_packet) => self.send_to_network(selector, client_channel, &ip_packet),
+                    None => warn!(target: TAG, "Dropping malformed fragmented packet"),
+                }
+            }
             return;
         }
         let id = match ConnectionId::from_packet(ip_packet) {
@@ -163,7 +176,7 @@ impl Router {
         match *ip_packet {
             IpPacket::V4(_) => warn!(target: TAG, "Dropping invalid packet"),
             // This is expected: the system regularly sends ICMPv6 packets. The extension headers
-            // (including fragments) are not supported.
+            // are not supported (except the fragments).
             IpPacket::V6(ref ipv6_packet) => debug!(
                 target: TAG,
                 "Dropping unsupported IPv6 packet (next header: {})",
@@ -274,6 +287,7 @@ impl Router {
         client_channel: &mut ClientChannel,
         now: Instant,
     ) {
+        self.reassembler.clean_expired(now);
         // remove the last items first, otherwise i might not be less than len() on swap_remove(i)
         for i in (0..self.connections.len()).rev() {
             let closed = {

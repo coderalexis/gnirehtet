@@ -70,7 +70,7 @@ impl Ipv4HeaderData {
             header_length,
             total_length,
             protocol: match raw[9] {
-                // the fragments are not supported: only the first one has a transport header
+                // only the first fragment has a transport header, see reassembler.rs
                 _ if is_fragment => Protocol::Other,
                 6 => Protocol::Tcp,
                 17 => Protocol::Udp,

@@ -37,6 +37,7 @@ mod ipv6_header;
 mod ipv6_packet;
 mod packet_source;
 mod packetizer;
+mod reassembler;
 #[allow(clippy::module_inception)] // relay.rs is in relay/
 mod relay;
 mod retransmission;
