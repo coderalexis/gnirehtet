@@ -145,9 +145,9 @@ It then:
     completed by the list of the archives and by what has been executed or only
     built.
 
-The macOS builds are optional: if there is no available runner, the release does
-not contain them (and the notes indicate it), but GitHub may report the whole run
-as failed. All the other jobs are mandatory.
+The macOS binaries are [cross-compiled on Linux](#cross-compile-the-relay-server-from-linux-to-macos),
+because GitHub often has no macOS runner available for this repository. Therefore, they
+are checked but not executed, and the notes indicate it.
 
 Before pushing the tag, and before publishing the draft, follow the checklist in
 [`docs/releases`](docs/releases/README.md).
@@ -165,6 +165,11 @@ only attached to the run:
 
     # with the release key (requires the environment below)
     gh workflow run release.yml --ref master -f mode=signed-test
+
+With `-f native-macos=true`, two additional jobs execute the cross-compiled macOS binaries
+(without any phone) and `cargo test` on macOS runners. The other jobs never wait for them,
+but if there is no available runner, GitHub cancels them after 15 minutes and reports the
+whole run as failed: that is why they are never started for a release.
 
 
 ##### Release key
@@ -268,6 +273,41 @@ Then build:
     cargo build --release --target=x86_64-pc-windows-gnu
 
 It will generate `target/x86_64-pc-windows-gnu/release/gnirehtet.exe`.
+
+
+#### Cross-compile the relay server from Linux to macOS
+
+This is how the macOS binaries of the releases are built, and the workflow _CI_ does it for
+every push. On Linux x86-64:
+
+    rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    python3 -m venv zig-venv
+    zig-venv/bin/pip install --require-hashes -r scripts/build-macos-requirements.txt
+    PATH="$PWD/zig-venv/bin:$PATH" scripts/build-macos aarch64-apple-darwin x86_64-apple-darwin
+
+It will generate `target/<target>/release/gnirehtet` in `relay-rust`.
+
+The binaries are linked by [Zig], through [cargo-zigbuild]. The SDK of Apple, whose license
+only allows to use it on a Mac, is not necessary: Zig contains the list of the functions
+provided by the system library, and [`relay-rust/macos-stubs`](relay-rust/macos-stubs)
+declares the other libraries used by the dependencies: _CoreFoundation_ (by `chrono`, to
+know the time zone), _Foundation_ and _libobjc_ (requested by `ctrlc`, but no function is
+used). These files only contain names: the actual libraries are the ones of the Mac which
+executes the program. If the update of a dependency requires another function, the link
+fails with an "undefined symbol": add it there, provided that it exists in macOS 11, the
+oldest supported version.
+
+The warning about `xcrun` (_find MacOSX.sdk failed_) is expected.
+
+Apple Silicon only executes signed programs. Zig adds an _ad hoc_ signature, which does not
+identify anybody: [`scripts/check-relay.py`](scripts/check-relay.py) verifies that it
+matches the content of the file. The binaries are neither signed with a certificate of Apple nor
+notarized, so the users must [authorize them manually](README.md#macos).
+
+**These binaries have never been executed with a phone.**
+
+[Zig]: https://ziglang.org/
+[cargo-zigbuild]: https://github.com/rust-cross/cargo-zigbuild
 
 
 ### Android Studio

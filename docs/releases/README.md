@@ -16,8 +16,8 @@ El funcionamiento del workflow está en [DEVELOP.md](../../DEVELOP.md#releases).
 | `gnirehtet-rust-win-arm64-…zip` | sí | arquitectura, arranque y `cargo test` |
 | `gnirehtet-rust-linux64-…zip` | sí | arquitectura y arranque |
 | `gnirehtet-rust-linux-arm64-…zip` | sí | arquitectura, arranque y `cargo test` |
-| `gnirehtet-rust-macos-arm64-…zip` | no | arquitectura, arranque y `cargo test` |
-| `gnirehtet-rust-macos-x86_64-…zip` | no | arquitectura, arranque y `cargo test` |
+| `gnirehtet-rust-macos-arm64-…zip` | sí | arquitectura y firma _ad hoc_, sin ejecutarlo |
+| `gnirehtet-rust-macos-x86_64-…zip` | sí | arquitectura, sin ejecutarlo |
 | `SHA256SUMS` | sí | — |
 
 Cada zip contiene el relay, la aplicación (`gnirehtet.apk`) y la licencia (`LICENSE`); el
@@ -28,19 +28,16 @@ incluye tráfico de un teléfono.** Eso solo se ha probado en Windows x86-64 (te
 y emulador) y en Linux x86-64 (emulador de GitHub), con binarios compilados aparte,
 no con los de estos archivos. En ARM64 y en macOS no se ha probado nunca.
 
-Si un binario se compila en un ejecutor de otra arquitectura (`run: false` en
-`release.yml`), no se ejecuta, y la tabla de las notas lo marca como **built, not
-executed**.
-
-GitHub no siempre tiene ejecutores de macOS libres. En ese caso esos trabajos se cancelan
-solos a los 15 minutos y la versión se prepara sin ellos. Para incluirlos, hay que borrar
-el borrador y repetir la ejecución completa (_Re-run all jobs_) en otro momento, antes de
-publicar.
+Los binarios de macOS se compilan en Linux, porque GitHub no siempre tiene ejecutores de
+macOS libres. No se ejecutan (`run: false` en `release.yml`), y la tabla de las notas lo marca
+como **built, not executed**. Para probarlos en máquinas macOS (arranque y `cargo test`), lanzar
+_Release_ a mano con `native-macos=true`: si no hay ejecutores, esos trabajos se cancelan solos
+a los 15 minutos y la ejecución queda en rojo, pero nada depende de ellos.
 
 El 27 de diciembre de 2026 se probó dos veces con `mode=unsigned-test`: todo correcto en
 Windows y Linux (x86-64 y ARM64) y con Java, pero no hubo ejecutores de macOS, ni de Apple
 Silicon ni de Intel. Quedan sin comprobar los binarios de macOS de este workflow, la firma y
-la creación del borrador.
+la creación del borrador. (Entonces los binarios de macOS se compilaban en macOS.)
 
 Ese mismo día, con la rama `ux`, hubo una vez un ejecutor de Apple Silicon: pasaron todas las
 pruebas ejecutadas menos una, que dependía de las demás (se ha corregido, pero no ha vuelto a
@@ -79,8 +76,9 @@ Los comandos están en [DEVELOP.md](../../DEVELOP.md#release-key).
 - [ ] En verde, para el commit exacto que se va a etiquetar:
   - [ ] _CI_;
   - [ ] _End-to-end tests_ (se lanza a mano);
-  - [ ] _Release_ con `mode=signed-test`. Los trabajos de macOS pueden faltar: GitHub
-        marca entonces la ejecución en rojo, así que hay que mirar los demás uno a uno.
+  - [ ] _Release_ con `mode=signed-test`.
+- [ ] Intentar _Release_ con `mode=unsigned-test` y `native-macos=true`. Si no hay ejecutores
+      de macOS, dejarlo como no probado en las notas.
 - [ ] `scripts/e2e-test` en un teléfono real, y `scripts/e2e-multi-device` con ese
       teléfono y un emulador.
 - [ ] Lo que falta en [`pendiente-hardware.md`](../benchmarks/pendiente-hardware.md), o
@@ -94,8 +92,7 @@ Los comandos están en [DEVELOP.md](../../DEVELOP.md#release-key).
 - [ ] `git tag -a vX.Y.Z -m "Gnirehtet X.Y.Z"` y `git push origin vX.Y.Z`.
 - [ ] Aprobar el trabajo _Sign the application_.
 - [ ] La huella del certificado en el resumen es la de siempre.
-- [ ] El borrador contiene todos los archivos obligatorios. Si falta alguno de macOS, la
-      nota lo indica.
+- [ ] El borrador contiene todos los archivos obligatorios.
 - [ ] Descargar los archivos en un directorio vacío y comprobarlos con
       `sha256sum -c SHA256SUMS`.
 - [ ] Probar en un teléfono el archivo de Windows (o Linux) descargado del borrador:

@@ -138,8 +138,8 @@ are still available [on its own releases page][upstream-releases].
 | Windows (ARM64) | - | `gnirehtet-rust-win-arm64` |
 | Linux (x86-64) | `gnirehtet-rust-linux64` | `gnirehtet-rust-linux64` |
 | Linux (ARM64) | - | `gnirehtet-rust-linux-arm64` |
-| MacOS (Apple Silicon) | `gnirehtet-rust-macos-arm64` | `gnirehtet-rust-macos-arm64` (if available) |
-| MacOS (Intel) | - | `gnirehtet-rust-macos-x86_64` (if available) |
+| MacOS (Apple Silicon) | `gnirehtet-rust-macos-arm64` | `gnirehtet-rust-macos-arm64` |
+| MacOS (Intel) | - | `gnirehtet-rust-macos-x86_64` |
 
 If there is no archive for your computer yet,
 [build the project from sources](#build-this-fork).
@@ -196,15 +196,19 @@ The Windows archive contains:
 This fork is developed and tested on Windows only: **nothing is tested on
 MacOS**. If something does not work, please report it.
 
-The MacOS binary above is built for Apple Silicon (arm64) by GitHub, and it has
-never been run on a real Mac. Since it is not signed by an identified
-developer, MacOS refuses to open a downloaded copy until its quarantine
-attribute is removed:
+The binary of v2.6.2 above is only for Apple Silicon (arm64), and was built on a Mac
+by GitHub. The next releases will contain a binary for Apple Silicon and another one for
+Intel, compiled on Linux: their format is checked, but **they have never been used with a
+phone**. They require MacOS 11 or later.
+
+These binaries are not signed by a developer identified by Apple. Therefore, MacOS
+refuses to open a downloaded copy until you authorize it manually, by removing its
+quarantine attribute (only do it if you trust this repository, after having checked the
+SHA-256 above):
 
     xattr -d com.apple.quarantine gnirehtet
 
-On an Intel Mac (the next releases may contain a binary for it, depending on the
-availability of the GitHub runners), or if this binary does not work, build it on
+If the binary does not work, or for an Intel Mac until the next release, build it on
 your Mac (`brew install rust`), then copy `gnirehtet.apk` from one of the archives
 above next to the binary:
 

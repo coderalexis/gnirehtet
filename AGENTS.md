@@ -136,9 +136,10 @@ Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android
 - Para medir contra Internet hace falta un servidor rápido y cercano; comparar siempre con el host directo en el mismo momento: el túnel no puede superar la conexión del host.
 
 ### CI (GitHub Actions; el repositorio es público, así que es gratuito)
-- `ci.yml`: en cada push y PR; Rust en Linux y Windows, y la app con JDK 21 y 25. macOS no se prueba (no hay máquinas disponibles con regularidad).
+- `ci.yml`: en cada push y PR; Rust en Linux y Windows, la app con JDK 21 y 25, y compilación cruzada del relay para macOS desde Linux (no se ejecuta: no hay máquinas macOS disponibles con regularidad).
 - `e2e.yml`: manual (`gh workflow run e2e.yml --ref <rama>`), emulador API 34, con IPv6 y pérdida forzada. Puede fallar de forma esporádica en «the device did not drop any packet»: es intermitencia del emulador, no relajar la comprobación.
-- `release.yml`: con una etiqueta `v*` crea un **borrador** de release; a mano admite los modos `unsigned-test` y `signed-test`, que nunca publican. Compila Windows y Linux (x86-64 y ARM64) y macOS (opcional); comprueba arquitecturas, la pareja relay/APK y genera `SHA256SUMS`. La firma está en un job aparte ligado al entorno `release`.
+- `release.yml`: con una etiqueta `v*` crea un **borrador** de release; a mano admite los modos `unsigned-test` y `signed-test`, que nunca publican. Compila Windows, Linux y macOS (x86-64 y ARM64), todos obligatorios; los de macOS se compilan en Linux y no se ejecutan. Con `native-macos=true` se prueban además en máquinas macOS: es opcional, nada depende de ello, y si no hay máquina la ejecución queda en rojo a los 15 minutos. Comprueba arquitecturas, la pareja relay/APK y genera `SHA256SUMS`. La firma está en un job aparte ligado al entorno `release`.
+- Compilación para macOS: `scripts/build-macos`, con `cargo-zigbuild` y Zig (versiones y hashes fijados en `scripts/build-macos-requirements.txt`) y sin el SDK de Apple. Si una dependencia nueva falla al enlazar con «undefined symbol», añadir el nombre en `relay-rust/macos-stubs/` (explicado en `DEVELOP.md`). No descargar el SDK de Apple.
 - No añadir ejecuciones programadas (`schedule`): GitHub desactiva los workflows de los forks que las usan.
 
 ### Referencias de rendimiento (Samsung S20 FE por USB, Windows 11)
@@ -187,7 +188,7 @@ Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android
 ## 9) Sin verificar todavía
 
 - IPv6 hacia Internet real y `-6` en un host con IPv6 (solo probado contra el propio host).
-- macOS (compila en CI cuando hay máquina; nunca ejecutado con un teléfono) y el tráfico de un teléfono con un host ARM64 o Linux.
+- macOS (se compila en Linux en cada push; nunca ejecutado con un teléfono) y el tráfico de un teléfono con un host ARM64 o Linux.
 - La firma real y la creación del borrador de release; la descarga real de `install-adb`.
 - Android distinto de 13 (teléfono) y 14–15 (emuladores) para la red subyacente; el caso de solo datos móviles.
 - Pasos pendientes con hardware: `docs/benchmarks/pendiente-hardware.md`.
