@@ -49,11 +49,14 @@ struct Resent {
 /// mistaken for a new loss.
 ///
 /// If the client does not support SACK, only the first missing packet is known: it is sent again
-/// after 3 duplicate ACKs, then the next one once it is acknowledged (NewReno, RFC 6582).
+/// after 3 duplicate ACKs or a timeout. For the same reason as above, once it is acknowledged, if
+/// something sent before it is not, then the next packet is missing too (like NewReno, RFC 6582).
 ///
 /// The sequence numbers wrap around, so they are always compared relatively to `acked`.
 #[derive(Default)]
 pub struct Retransmission {
+    // the client supports SACK
+    sack: bool,
     // everything before is acknowledged
     acked: u32,
     // end of all the data sent
@@ -66,19 +69,23 @@ pub struct Retransmission {
     // the data currently sent again, in the order of their transmission
     resent: VecDeque<Resent>,
     dup_acks: u8,
-    // end of the data sent when the last retransmission started, if it is not acknowledged. Until
-    // then, the duplicate ACKs may be replies to the data sent again (RFC 6582).
+    // end of the data sent when some of them were sent again for the last time without knowing what
+    // the client received. Until then, the duplicate ACKs do not indicate a new loss.
     recover: Option<u32>,
     // the first missing packet is sent again on every acknowledgement, until `recover`
     first_only: bool,
+    // `recover` follows a timeout, so the client may have received the data sent again twice
+    after_timeout: bool,
     // number of consecutive timeouts
     timeouts: u32,
 }
 
 impl Retransmission {
-    /// `sequence_number` is the one of the first byte.
-    pub fn new(sequence_number: u32) -> Self {
+    /// `sequence_number` is the one of the first byte. `sack` indicates whether the client supports
+    /// SACK.
+    pub fn new(sequence_number: u32, sack: bool) -> Self {
         Self {
+            sack,
             acked: sequence_number,
             sent_end: sequence_number,
             lost_end: sequence_number,
@@ -105,6 +112,9 @@ impl Retransmission {
             range,
             sent_end: self.sent_end,
         });
+        if self.first_only {
+            self.recover = Some(self.sent_end);
+        }
     }
 
     /// Handle an acknowledgement, which must not be after the data sent.
@@ -148,6 +158,7 @@ impl Retransmission {
             if self.dup_acks == DUP_ACKS_THRESHOLD && self.recover.is_none() {
                 self.recover = Some(self.sent_end);
                 self.first_only = true;
+                self.after_timeout = false;
                 self.lose_first(max_length);
             }
         }
@@ -155,17 +166,25 @@ impl Retransmission {
     }
 
     /// Nothing has been acknowledged for too long: everything not received is considered as lost.
-    pub fn on_timeout(&mut self) {
+    ///
+    /// Without SACK, only the first packet is sent again: its acknowledgement will tell which one is
+    /// the next missing one.
+    pub fn on_timeout(&mut self, max_length: u32) {
         self.timeouts += 1;
         if self.timeouts > 1 {
             // the client is allowed to discard the data it reported (RFC 2018, section 8)
             self.sacked.clear();
         }
-        self.resent.clear();
-        self.lost_end = self.sent_end;
         self.dup_acks = 0;
         self.recover = Some(self.sent_end);
-        self.first_only = false;
+        self.after_timeout = true;
+        self.first_only = !self.sack;
+        if self.sack {
+            self.resent.clear();
+            self.lost_end = self.sent_end;
+        } else {
+            self.lose_first(max_length);
+        }
     }
 
     /// Return the next data to send again, at most `max_length` bytes.
@@ -228,9 +247,10 @@ impl Retransmission {
         if let Some(recover) = self.recover {
             if offset(recover) <= length {
                 self.first_only = false;
-            }
-            if offset(recover) < length {
-                self.recover = None;
+                // after a timeout, the client may still reply to data it already had
+                if offset(recover) < length || !self.after_timeout {
+                    self.recover = None;
+                }
             }
         }
         self.acked = ack;
@@ -308,7 +328,11 @@ mod tests {
     }
 
     fn sent(count: u32) -> Retransmission {
-        let mut retransmission = Retransmission::new(START);
+        sent_to(count, true)
+    }
+
+    fn sent_to(count: u32, sack: bool) -> Retransmission {
+        let mut retransmission = Retransmission::new(START, sack);
         retransmission.on_sent(packets(0, count).end);
         retransmission
     }
@@ -366,7 +390,7 @@ mod tests {
 
     #[test]
     fn duplicate_acks_without_sack() {
-        let mut retransmission = sent(10);
+        let mut retransmission = sent_to(10, false);
         for _ in 0..2 {
             assert!(!ack(&mut retransmission, 0, &[]));
             assert!(resend(&mut retransmission).is_empty());
@@ -385,9 +409,25 @@ mod tests {
     }
 
     #[test]
+    fn loss_just_after_a_recovery_without_sack() {
+        let mut retransmission = sent_to(10, false);
+        for _ in 0..3 {
+            ack(&mut retransmission, 0, &[]);
+        }
+        assert_eq!([packets(0, 1)], resend(&mut retransmission)[..]);
+        ack(&mut retransmission, 10, &[]);
+        // the first packet sent after the recovery is lost
+        retransmission.on_sent(packets(0, 20).end);
+        for _ in 0..3 {
+            ack(&mut retransmission, 10, &[]);
+        }
+        assert_eq!([packets(10, 11)], resend(&mut retransmission)[..]);
+    }
+
+    #[test]
     fn duplicate_acks_after_timeout() {
         let mut retransmission = sent(10);
-        retransmission.on_timeout();
+        retransmission.on_timeout(LENGTH);
         assert_eq!(10, resend(&mut retransmission).len());
         // the client had received everything except the first packet: it replies to the other ones
         // by duplicate ACKs, while new packets are in transit
@@ -405,11 +445,11 @@ mod tests {
         let mut retransmission = sent(4);
         ack(&mut retransmission, 0, &[packets(1, 2)]);
         assert_eq!([packets(0, 1)], resend(&mut retransmission)[..]);
-        retransmission.on_timeout();
+        retransmission.on_timeout(LENGTH);
         let expected = [packets(0, 1), packets(2, 3), packets(3, 4)];
         assert_eq!(expected, resend(&mut retransmission)[..]);
         // the client may have discarded the data received out of order
-        retransmission.on_timeout();
+        retransmission.on_timeout(LENGTH);
         assert_eq!(4, resend(&mut retransmission).len());
     }
 
@@ -444,12 +484,20 @@ mod tests {
     /// the packets received out of order.
     ///
     /// Return the number of lost packets, retransmitted packets and timeouts.
-    fn simulate(seed: u32, loss_percent: u32, sack: bool) -> (u32, u32, u32) {
+    fn simulate_random(seed: u32, loss_percent: u32, sack: bool) -> (u32, u32, u32) {
+        let mut random = seed;
+        simulate(sack, |_| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (random >> 16) % 100 < loss_percent
+        })
+    }
+
+    /// `is_lost` is called for every packet, with the number of packets sent before.
+    fn simulate<F: FnMut(u32) -> bool>(sack: bool, mut is_lost: F) -> (u32, u32, u32) {
         const COUNT: u32 = 500;
         const WINDOW: u32 = 64;
         const DELAY: usize = 20;
-        let mut random = seed;
-        let mut retransmission = Retransmission::new(START);
+        let mut retransmission = Retransmission::new(START, sack);
         let (mut next, mut acked) = (0, 0);
         let mut received = vec![false; COUNT as usize];
         let mut link = VecDeque::from(vec![None; DELAY]);
@@ -468,8 +516,7 @@ mod tests {
             } else {
                 None
             };
-            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let is_lost = packet.is_some() && (random >> 16) % 100 < loss_percent;
+            let is_lost = packet.is_some() && is_lost(next + resent - 1);
             lost += u32::from(is_lost);
             link.push_back(packet.filter(|_| !is_lost));
             idle += 1;
@@ -491,7 +538,7 @@ mod tests {
                 idle = 0;
                 timeouts += 1;
                 assert!(timeouts < COUNT, "No progress");
-                retransmission.on_timeout();
+                retransmission.on_timeout(LENGTH);
             }
         }
         (lost, resent, timeouts)
@@ -501,17 +548,29 @@ mod tests {
     fn random_losses() {
         for seed in 0..20 {
             for loss_percent in [0, 1, 2, 14, 50] {
-                let (lost, resent, timeouts) = simulate(seed, loss_percent, true);
+                let (lost, resent, timeouts) = simulate_random(seed, loss_percent, true);
                 assert!(resent >= lost);
                 if timeouts == 0 {
                     // nothing is sent again needlessly
                     assert_eq!(lost, resent);
                 }
-                let (lost, resent, _) = simulate(seed, loss_percent, false);
+                let (lost, resent, _) = simulate_random(seed, loss_percent, false);
                 assert!(resent >= lost);
             }
-            let (_, _, timeouts) = simulate(seed, 1, true);
+            let (_, _, timeouts) = simulate_random(seed, 1, true);
             assert!(timeouts <= 2, "{timeouts}");
+        }
+    }
+
+    /// The number of packets sent again must not make the same one be lost every time.
+    #[test]
+    fn periodic_losses() {
+        for interval in 2..70 {
+            for sack in [false, true] {
+                let (lost, resent, timeouts) = simulate(sack, |i| i % interval == interval - 1);
+                assert!(resent >= lost);
+                assert!(timeouts <= lost, "{interval}: {timeouts}");
+            }
         }
     }
 }

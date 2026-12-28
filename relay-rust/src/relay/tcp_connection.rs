@@ -567,7 +567,7 @@ impl TcpConnection {
         self.tcb.sequence_number += Wrapping(1); // SYN counts for 1 byte
                                                  // nothing is waiting for an acknowledgement yet
         self.tcb.their_acknowledgement_number = self.tcb.sequence_number.0;
-        self.retransmission = Retransmission::new(self.tcb.sequence_number.0);
+        self.retransmission = Retransmission::new(self.tcb.sequence_number.0, self.tcb.client_sack);
         Ok(())
     }
 
@@ -1327,7 +1327,8 @@ impl Connection for TcpConnection {
         );
         self.last_progress = now;
         self.rto = cmp::min(self.rto * 2, MAX_RTO);
-        self.retransmission.on_timeout();
+        self.retransmission
+            .on_timeout(self.max_payload_length() as u32);
         self.flush_to(selector, client_channel);
         self.update_interests(selector);
     }
