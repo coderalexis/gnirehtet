@@ -47,12 +47,15 @@ const NETWORK_TO_CLIENT_CAPACITY: usize = 16 * MAX_PACKET_LENGTH;
 // may not prevent the control packets (which are small) from being sent.
 const CONTROL_PACKETS_RESERVE: usize = MAX_PACKET_LENGTH;
 
-// Additional part of the network_to_client buffer which may not be used by stream (TCP) data.
+// Part of the network_to_client buffer which may be used by stream (TCP) data.
 //
-// A stream packet which does not fit is deferred, so the streams fill the buffer as soon as the
-// client is slower than the network. Without this reserve, almost all the datagrams (including
-// the DNS responses) would then be dropped.
-const DATAGRAMS_RESERVE: usize = MAX_PACKET_LENGTH;
+// A stream packet which does not fit is deferred, so the streams fill this part as soon as the
+// client is slower than the network, and every packet has to wait for the ones already stored.
+// Therefore, it must be small: a larger value increases the latency of all the connections during
+// a download, without increasing the throughput.
+//
+// The remaining part is available for the datagrams: they would be dropped if they did not fit.
+const STREAM_DATA_CAPACITY: usize = MAX_PACKET_LENGTH;
 
 pub struct Client {
     id: u32,
@@ -120,7 +123,7 @@ impl<'a> ClientChannel<'a> {
         self.send(
             selector,
             ip_packet,
-            CONTROL_PACKETS_RESERVE + DATAGRAMS_RESERVE,
+            NETWORK_TO_CLIENT_CAPACITY - STREAM_DATA_CAPACITY,
         )
     }
 
@@ -438,5 +441,58 @@ impl Client {
 
     fn must_send_id(&self) -> bool {
         self.pending_id_bytes > 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    // Send packets until the buffer is considered as full, and return the number of bytes sent.
+    fn fill<F>(raw: &mut [u8], mut send: F) -> usize
+    where
+        F: FnMut(&IpPacket) -> io::Result<()>,
+    {
+        let ip_packet = IpPacket::parse(raw).unwrap();
+        let mut sent = 0;
+        while send(&ip_packet).is_ok() {
+            sent += ip_packet.length();
+        }
+        sent
+    }
+
+    #[test]
+    fn stream_data_leave_space_in_the_buffer() {
+        // the packets are only stored, because the events are not handled
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut selector = Selector::create().unwrap();
+        let client = Client::create(0, &mut selector, stream, Box::new(|_: &Client| ())).unwrap();
+        let mut client = client.borrow_mut();
+        let mut channel = client.channel();
+
+        // a UDP packet of 1000 bytes
+        let mut raw = vec![0u8; 1000];
+        raw[..12].copy_from_slice(&[4 << 4 | 5, 0, 3, 232, 0, 0, 0, 0, 64, 17, 0, 0]);
+        raw[24..26].copy_from_slice(&980u16.to_be_bytes());
+
+        let stream_data = fill(&mut raw, |packet| {
+            channel.send_stream_data_to_client(&mut selector, packet)
+        });
+        // several packets of the maximum size of the VPN interface (16384 bytes) must fit
+        assert!((64_000..=65_575).contains(&stream_data), "{}", stream_data);
+
+        // most of the buffer is available for the datagrams...
+        let datagrams = fill(&mut raw, |packet| {
+            channel.send_datagram_to_client(&mut selector, packet)
+        });
+        assert!(datagrams > 900_000, "{}", datagrams);
+
+        // ... which cannot prevent the control packets from being sent
+        let control = fill(&mut raw, |packet| {
+            channel.send_to_client(&mut selector, packet)
+        });
+        assert!(control > 64_000, "{}", control);
     }
 }

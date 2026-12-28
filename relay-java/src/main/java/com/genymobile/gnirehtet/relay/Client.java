@@ -48,11 +48,14 @@ public class Client {
     // data packets may not prevent the control packets (which are small) from being sent.
     private static final int CONTROL_PACKETS_RESERVE = IPv4Packet.MAX_PACKET_LENGTH;
 
-    // Additional part of the networkToClient buffer which may not be used by stream (TCP) data.
+    // Part of the networkToClient buffer which may be used by stream (TCP) data.
     //
-    // A stream packet which does not fit is deferred, so the streams fill the buffer as soon as the client is slower than the network.
-    // Without this reserve, almost all the datagrams (including the DNS responses) would then be dropped.
-    private static final int DATAGRAMS_RESERVE = IPv4Packet.MAX_PACKET_LENGTH;
+    // A stream packet which does not fit is deferred, so the streams fill this part as soon as the client is slower than the network, and
+    // every packet has to wait for the ones already stored. Therefore, it must be small: a larger value increases the latency of all the
+    // connections during a download, without increasing the throughput.
+    //
+    // The remaining part is available for the datagrams: they would be dropped if they did not fit.
+    private static final int STREAM_DATA_CAPACITY = IPv4Packet.MAX_PACKET_LENGTH;
 
     private final StreamBuffer networkToClient = new StreamBuffer(NETWORK_TO_CLIENT_CAPACITY);
     private final Router router;
@@ -235,7 +238,7 @@ public class Client {
      * @return {@code true} if the packet has been sent, {@code false} if the client buffer is full
      */
     public boolean sendStreamDataToClient(IPv4Packet packet) {
-        return sendToClient(packet, CONTROL_PACKETS_RESERVE + DATAGRAMS_RESERVE);
+        return sendToClient(packet, NETWORK_TO_CLIENT_CAPACITY - STREAM_DATA_CAPACITY);
     }
 
     // Send a packet only if it would leave at least "reserve" bytes available in the buffer
