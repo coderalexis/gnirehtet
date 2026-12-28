@@ -6,6 +6,11 @@ proyecto que nos serviría aquí?
 > **Actualización, mismo día:** los puntos 1 y 2 ya están implementados y probados en el S20 FE,
 > en `master`. Las referencias a líneas y lo que se dice de «hoy» corresponden a
 > `d2b08c5`, antes del cambio. Resultados en «Comprobación en el S20 FE».
+>
+> **Actualización del 28-dic-2026:** hechos también los puntos 3, 4 y 5, y la caducidad de las
+> conexiones a medio cerrar, que estaba descartada. Del punto 5 solo se ha hecho lo barato: el reparto
+> por turnos se ensayó y no aportó nada. Medidas en
+> [`competidores-2026-12-28.md`](../benchmarks/competidores-2026-12-28.md).
 
 Cada dato ajeno lleva su origen: **[C]** leído en el código, **[D]** leído en su
 documentación o en el texto de su PR, **[NV]** no verificado. No se ha ejecutado nada
@@ -77,12 +82,17 @@ automáticas podrán usar el cable, lo que importa si el PC tiene datos limitado
 
 **3. `TCP_NODELAY`.** Ningún relay de este repositorio lo activa (solo aparece en las
 pruebas). Sin él, el PC puede retener un envío pequeño hasta que se confirme el anterior,
-aunque la aplicación del teléfono haya pedido lo contrario. Afecta a SSH, juegos y mensajería;
-el efecto aquí no está medido.
+aunque la aplicación del teléfono haya pedido lo contrario. Afecta a SSH, juegos y mensajería.
+
+*Hecho:* una petición a Internet enviada en dos partes pasa de unos 34 ms a 11–16 ms (Rust) y de
+unos 36 ms a 18–19 ms (Java), sin cambios en la velocidad.
 
 **4. Hilos de reenvío.** En `Forwarder.java:79` y `:91`, un `IOException` termina el hilo y
 solo se registra: la VPN sigue activa sin tráfico en ese sentido. El otro proyecto avisa al
 servicio, que cierra la VPN. No consta que aquí haya ocurrido.
+
+*Hecho:* reproducido con un error introducido a propósito. Ahora la VPN se cierra y una notificación
+lo indica.
 
 **5. Latencia bajo carga.** Buscando por palabras clave en los proyectos clonados, solo
 android-usb-reverse-tethering prioriza algo: reparte por turnos entre conexiones, descarta
@@ -92,6 +102,10 @@ Antes de copiar la idea conviene medir. El búfer del relay (`client.rs:40`) adm
 0,9 MB de datos TCP, que a unos 23 MB/s son unos 40 ms: cálculo, no medida. El resto de los
 ~130 ms estaría en otras colas (sistema, adb, teléfono) que un reparto en el relay no evita.
 Reducir ese búfer es un experimento XS que diría si compensa seguir.
+
+*Hecho, y el cálculo se quedaba corto:* limitar los datos TCP a 64 KB en ese búfer baja la latencia de
+UDP con 3 descargas de 107–135 a 28–34 ms (Rust), sin perder velocidad. El reparto por turnos no
+mejoró nada más y se ha descartado.
 
 ### Comprobación en el S20 FE
 
@@ -131,7 +145,8 @@ relay Rust compilado de `master`. **El problema se reproduce**, con el DNS del P
   el túnel, conserva una franja «Sin conexión», al menos 25 s. Al actualizar carga contenido nuevo
   igualmente, y la franja desaparece al salir de la aplicación y volver.
 - Con Wi-Fi y túnel, Play Store descargó e instaló una aplicación de 25 MB sin quedarse en espera,
-  y todo el tráfico pasó por la VPN. No se repitió con la versión anterior, así que no demuestra
+  y todo el tráfico pasó por la VPN. Repetido el 28-dic con los cambios nuevos y un adaptador de red
+  mejor en el PC: 5,6 s desde que se pulsa «Instalar». No se repitió con la versión anterior, así que no demuestra
   que antes fallara en este teléfono.
 - No probado: actualizaciones automáticas en segundo plano, solo datos móviles, Wi-Fi sin
   Internet, revocar el permiso de VPN y otras versiones de Android.
@@ -259,14 +274,17 @@ y, en webhead2oo9, parte del código):
   [Gnirehtet-Continued][grim-ctl]): estaba entre las recomendaciones y se ha retirado. Aquí el
   FIN ya se retransmite en los dos relays, el teléfono responde con ACK o RST y la conexión se
   cierra; además, al cortarse el túnel se cierran todas. Quedan casos raros, sin indicios de que
-  ocurran.
+  ocurran. **Corregido el 28-dic-2026:** queda un caso demostrado, el servidor que cierra y la
+  aplicación que no, y ahora caduca tras 2 h 4 min sin actividad. No se vio con tráfico real.
+- **Reparto por turnos de la cola** ([android-usb-reverse-tethering][enes-queue]): ensayado sin usar
+  su código. Con el búfer reducido no mejora la latencia ni el reparto entre 8 descargas.
 - **Difusión UDP** (ret): solo útil para descubrir equipos en la red local.
 - **Proxy HTTP, SOCKS5, WireGuard y gVisor**: fuera de lo que se necesita.
 
 ## 5. Limitaciones
 
-- El fallo y su corrección se han probado en un solo teléfono (S20 FE, Android 13). Los puntos
-  3, 4 y 5 no se han probado.
+- Todo se ha probado en un solo teléfono (S20 FE, Android 13) y, los puntos 3 a 5, también en un
+  emulador con Android 15.
 - Las pruebas de los PR son de sus autores. Nadie las ha repetido aquí.
 - matiasdieztj afirma que sin red física no hay solución desde Android 12, y el PR 610
   muestra lo contrario en Android 16. El código de Android 13 y 15 respalda al PR en lo que

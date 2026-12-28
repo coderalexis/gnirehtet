@@ -372,6 +372,11 @@ connection, we have to split writes at packet boundaries: this is the purpose
 of [`IPPacketOutputStream`]. If the tunnel is reconnected, or if the data are
 invalid, the boundaries are lost, so it starts again from a new connection.
 
+Each direction is handled by a thread ([`ForwardingTask`]). If one of them ends
+unexpectedly, for example because the VPN interface cannot be written anymore, then
+[`GnirehtetService`] stops the VPN and reports the error in a notification.
+Otherwise, the device would not have any network until the VPN is stopped manually.
+
 [`VpnService`]: https://developer.android.com/reference/android/net/VpnService.html
 [`GnirehtetService`]: app/src/main/java/com/genymobile/gnirehtet/GnirehtetService.java
 [`UnderlyingNetworkWatcher`]: app/src/main/java/com/genymobile/gnirehtet/UnderlyingNetworkWatcher.java
@@ -382,6 +387,7 @@ invalid, the boundaries are lost, so it starts again from a new connection.
 [`Activity`]: https://developer.android.com/reference/android/app/Activity.html
 [`RelayTunnel`]: app/src/main/java/com/genymobile/gnirehtet/RelayTunnel.java
 [`PersistentRelayTunnel`]: app/src/main/java/com/genymobile/gnirehtet/PersistentRelayTunnel.java
+[`ForwardingTask`]: app/src/main/java/com/genymobile/gnirehtet/ForwardingTask.java
 [`IPPacketOutputStream`]: app/src/main/java/com/genymobile/gnirehtet/IPPacketOutputStream.java
 
 
@@ -680,6 +686,12 @@ with an IPv6 route), and logs a warning for the first one.
 
 [rust/ip-packet-buffer]: relay-rust/src/relay/ip\_packet\_buffer.rs
 
+The packets to send to the device are stored in a buffer of about 1 MiB. The TCP data
+may only use 64 KiB of it: they are always available, so they would fill the whole
+buffer during a download, and every packet (including the DNS responses) would have to
+wait for all of them. The remaining part is for the datagrams, which would be dropped
+otherwise, and for the TCP control packets.
+
 
 ### Packets
 
@@ -878,6 +890,15 @@ sources_ ([`PacketSource`][java/PacketSource] |
 [mio/reregister]: https://docs.rs/mio/0.6.10/mio/struct.Poll.html#method.reregister
 [java/PacketSource]: relay-java/src/main/java/com/genymobile/gnirehtet/relay/PacketSource.java
 [rust/packet-source]: relay-rust/src/relay/packet\_source.rs
+
+A connection is removed once it is closed by both sides, or reset. If only the server
+closes it, or if the client never acknowledges the SYN/ACK, then the relay server
+would wait for the client forever. Therefore, such a connection is reset if nothing is
+received from the client for 2 hours and 4 minutes: it is a bit more than the default
+interval between two keep-alive packets ([RFC 5382]). The established connections never
+expire.
+
+[RFC 5382]: https://tools.ietf.org/html/rfc5382#section-5
 
 
 ### IPv6

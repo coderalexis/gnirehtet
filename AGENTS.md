@@ -49,7 +49,7 @@ Puntos clave:
 - `GnirehtetActivity.java`: puerta de entrada por intents (`START`/`STOP`) y autorización VPN.
 - `GnirehtetService.java`: ciclo de vida VPN, rutas/DNS/MTU, `Forwarder`.
 - `UnderlyingNetworkWatcher.java`, `UnderlyingNetworkSelector.java`: red subyacente que se declara a Android (la VPN misma si no hay red física; si no, la del sistema).
-- `Forwarder.java`: puente entre interfaz VPN y túnel relay.
+- `Forwarder.java`, `ForwardingTask.java`: puente entre interfaz VPN y túnel relay; si un sentido falla, el servicio cierra la VPN.
 - `PersistentRelayTunnel.java`, `RelayTunnel.java`: conexión/reconexión al relay.
 - `VpnConfiguration.java`: parseo y transporte de DNS/rutas.
 
@@ -101,6 +101,7 @@ Puntos clave:
 
 - Mantener **paridad funcional** entre implementación Java y Rust cuando el cambio afecte CLI/protocolo.
   - Excepción: IPv6 solo existe en Rust. Java debe rechazarlo con un error claro, nunca ignorarlo en silencio.
+- Los datos TCP solo pueden ocupar 64 KiB del búfer hacia el teléfono (`STREAM_DATA_CAPACITY`, en los dos relays): aumentarlo sube la latencia de todo sin ganar velocidad.
 - La lógica TCP es única para IPv4 e IPv6 (`tcp_connection.rs`): no duplicarla por familia.
 - El origen del código de IPv6 reutilizado (PR #609 de Genymobile y Community Edition) está en `DEVELOP.md`; conservar sus avisos de licencia.
 - Evitar rediseños grandes: preferir fixes localizados y compatibles.
