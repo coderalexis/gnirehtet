@@ -80,12 +80,19 @@ impl ConnectionId {
 
     /// Return the address to connect to from this computer.
     pub fn rewritten_destination(&self) -> SocketAddr {
-        let ip = match self.destination.ip() {
-            IpAddr::V4(LOCALHOST_FORWARD_IPV4) => Ipv4Addr::LOCALHOST.into(),
-            IpAddr::V6(LOCALHOST_FORWARD_IPV6) => Ipv6Addr::LOCALHOST.into(),
-            ip => ip,
-        };
-        SocketAddr::new(ip, self.destination.port())
+        SocketAddr::new(
+            rewrite_destination(self.destination.ip()),
+            self.destination.port(),
+        )
+    }
+}
+
+/// Return the address to use from this computer to reach a destination requested by the device.
+pub fn rewrite_destination(destination: IpAddr) -> IpAddr {
+    match destination {
+        IpAddr::V4(LOCALHOST_FORWARD_IPV4) => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(LOCALHOST_FORWARD_IPV6) => Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
     }
 }
 

@@ -18,6 +18,18 @@ miniz_oxide = "0.9"  # for extracting the adb archive (install-adb)
 rand = "0.10"     # for random TCP sequence number
 ctrlc = { version = "3", features = ["termination"] }     # for handling Ctrl+C
 
+# to send a ping without any privilege (these crates are already dependencies of mio)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_IO",
+] }
+
 [profile.release]
 lto = true     # link-time optimization
 strip = true   # remove the symbols for a smaller binary

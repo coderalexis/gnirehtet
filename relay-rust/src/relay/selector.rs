@@ -16,13 +16,18 @@
 
 use log::*;
 use mio::event::{Event, Source};
-use mio::{Events, Interest, Poll, Token};
+use mio::{Events, Interest, Poll, Token, Waker};
 use slab::Slab;
 use std::io;
+use std::mem;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 const TAG: &str = "Selector";
+
+// the tokens of the sources are indices, so they never have this value
+const WAKER_TOKEN: Token = Token(usize::MAX);
 
 pub trait EventHandler {
     fn on_ready(&self, selector: &mut Selector, event: &Event);
@@ -59,15 +64,31 @@ pub struct Selector {
     registrations: Slab<Registration>,
     // tokens to be removed after all the current poll events are executed
     tokens_to_remove: Vec<Token>,
+    waker: Arc<Waker>,
+    woken_up: bool,
 }
 
 impl Selector {
     pub fn create() -> io::Result<Self> {
+        let poll = Poll::new()?;
+        let waker = Arc::new(Waker::new(poll.registry(), WAKER_TOKEN)?);
         Ok(Self {
-            poll: Poll::new()?,
+            poll,
             registrations: Slab::with_capacity(1024),
             tokens_to_remove: Vec::new(),
+            waker,
+            woken_up: false,
         })
+    }
+
+    /// Return the object which allows another thread to interrupt `poll()`.
+    pub fn waker(&self) -> Arc<Waker> {
+        self.waker.clone()
+    }
+
+    /// Indicate whether the waker has been used since the last call.
+    pub fn take_woken_up(&mut self) -> bool {
+        mem::take(&mut self.woken_up)
     }
 
     pub fn register<S, H>(
@@ -156,6 +177,10 @@ impl Selector {
     pub fn run_handlers(&mut self, events: &Events) {
         for event in events {
             debug!(target: TAG, "event={:?}", event);
+            if event.token() == WAKER_TOKEN {
+                self.woken_up = true;
+                continue;
+            }
             let handler = self
                 .registrations
                 .get(event.token().0)

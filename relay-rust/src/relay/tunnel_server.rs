@@ -140,6 +140,13 @@ impl TunnelServer {
         }
     }
 
+    /// Called when the selector is woken up by another thread.
+    pub fn send_ping_replies(&mut self, selector: &mut Selector) {
+        for client in &self.clients {
+            client.borrow_mut().send_ping_replies(selector);
+        }
+    }
+
     pub fn clean_up(&mut self, selector: &mut Selector) {
         for client in &self.clients {
             client.borrow_mut().clean_expired_connections(selector);

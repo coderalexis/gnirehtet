@@ -183,11 +183,13 @@ dependencies = [
  "byteorder",
  "chrono",
  "ctrlc",
+ "libc",
  "log",
  "miniz_oxide",
  "mio",
  "rand",
  "slab",
+ "windows-sys",
 ]
 
 [[package]]

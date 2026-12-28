@@ -423,6 +423,18 @@ impl Client {
         self.router.tick(selector, &mut client_channel, now);
     }
 
+    /// Send the replies to the echo requests which have been received by other threads.
+    pub fn send_ping_replies(&mut self, selector: &mut Selector) {
+        let mut client_channel = ClientChannel::new(
+            &mut self.network_to_client,
+            &mut self.stream,
+            self.token,
+            &mut self.interests,
+            &mut self.pending_packet_sources,
+        );
+        self.router.send_ping_replies(selector, &mut client_channel);
+    }
+
     pub fn clean_expired_connections(&mut self, selector: &mut Selector) {
         self.router.clean_expired_connections(selector);
     }

@@ -68,6 +68,9 @@ impl Relay {
             if !events.is_empty() {
                 selector.run_handlers(&events);
             }
+            if selector.take_woken_up() {
+                tunnel_server.borrow_mut().send_ping_replies(selector);
+            }
 
             let now = Instant::now();
             if now >= next_tick {

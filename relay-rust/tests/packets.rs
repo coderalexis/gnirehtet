@@ -189,7 +189,8 @@ impl Packet {
                 assert_ne!(0, packet.u16_at(6), "The checksum is mandatory over IPv6");
                 assert_eq!(0, checksum, "Invalid UDP checksum");
             }
-            _ => assert_eq!(0, checksum, "Invalid TCP checksum"),
+            (1, _) => assert_eq!(0, self::checksum(&[packet.transport()])),
+            _ => assert_eq!(0, checksum, "Invalid checksum"),
         }
         packet
     }
@@ -886,6 +887,71 @@ fn tcp_unexpected_rst(network: Network) {
     assert_eq!(RST, tcp_client.receive().flags() & RST);
 }
 
+/// Create an ICMP or ICMPv6 echo request.
+fn echo_request(network: Network, destination: IpAddr, sequence: u8, data: &[u8]) -> Vec<u8> {
+    let (protocol, message_type) = if destination.is_ipv4() {
+        (1, 8)
+    } else {
+        (58, 128)
+    };
+    let mut message = vec![message_type, 0, 0, 0, 0x12, 0x34, 0, sequence];
+    message.extend(data);
+    let sum = icmp_checksum(network.device, destination, &message);
+    message[2..4].copy_from_slice(&sum.to_be_bytes());
+    ip_packet(network.device, destination, protocol, &message)
+}
+
+fn icmp_checksum(source: IpAddr, destination: IpAddr, message: &[u8]) -> u16 {
+    if source.is_ipv4() {
+        checksum(&[message])
+    } else {
+        transport_checksum(source, destination, 58, message)
+    }
+}
+
+fn ping(network: Network) {
+    let mut client = Client::connect();
+    for (sequence, length) in [(1, 56), (2, 0), (3, 10_001)] {
+        let data = create_data(length);
+        client.send(&echo_request(network, network.host, sequence, &data));
+        let packet = client.receive();
+        assert_eq!(
+            (network.host, network.device),
+            (packet.source, packet.destination)
+        );
+        let message = packet.transport();
+        let reply_type = if network.device.is_ipv4() { 0 } else { 129 };
+        assert_eq!([reply_type, 0], message[..2]);
+        assert_eq!([0x12, 0x34, 0, sequence], message[4..8]);
+        assert!(data == message[8..]);
+        assert_eq!(0, icmp_checksum(network.host, network.device, message));
+    }
+
+    // no reply from an address which does not exist, but this does not block the other ones
+    let unreachable = if network.device.is_ipv4() {
+        "192.0.2.1"
+    } else {
+        "2001:db8::1"
+    };
+    client.send(&echo_request(
+        network,
+        unreachable.parse().unwrap(),
+        1,
+        b"hello",
+    ));
+    client.send(&echo_request(network, network.host, 2, b"world"));
+    assert_eq!(b"world", &client.receive().transport()[8..]);
+    client.assert_silent(Duration::from_millis(300));
+
+    // several ones at the same time
+    for sequence in 0..20 {
+        client.send(&echo_request(network, network.host, sequence, b"hello"));
+    }
+    let mut received: Vec<_> = (0..20).map(|_| client.receive().transport()[7]).collect();
+    received.sort_unstable();
+    assert_eq!((0..20).collect::<Vec<_>>(), received);
+}
+
 /// Split an IP packet into fragments containing at most `length` bytes.
 fn fragments(network: Network, packet: &[u8], length: usize) -> Vec<Vec<u8>> {
     let (header, data) = packet.split_at(network.header_length);
@@ -1324,6 +1390,7 @@ tests!(
     tcp_unexpected_rst,
     altered_packets,
     fragmented_packets,
+    ping,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,
@@ -1352,6 +1419,7 @@ tests!(
     tcp_unexpected_rst,
     altered_packets,
     fragmented_packets,
+    ping,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,

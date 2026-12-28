@@ -27,6 +27,7 @@ use super::client::{Client, ClientChannel};
 use super::connection::{Connection, ConnectionId};
 use super::ip_packet::IpPacket;
 use super::ipv4_header::Protocol;
+use super::ping::{EchoRequest, Pinger};
 use super::reassembler::{Fragment, Reassembler};
 use super::selector::Selector;
 use super::tcp_connection::TcpConnection;
@@ -49,6 +50,7 @@ pub struct Router {
     connections: Vec<Rc<RefCell<dyn Connection>>>,
     connections_by_id: HashMap<ConnectionId, usize>,
     reassembler: Reassembler,
+    pinger: Pinger,
 }
 
 impl Router {
@@ -59,6 +61,7 @@ impl Router {
             connections: Vec::new(),
             connections_by_id: HashMap::new(),
             reassembler: Reassembler::default(),
+            pinger: Pinger::new(),
         }
     }
 
@@ -91,7 +94,12 @@ impl Router {
         let id = match ConnectionId::from_packet(ip_packet) {
             Some(id) => id,
             None => {
-                Self::log_unsupported_packet(ip_packet);
+                match EchoRequest::parse(ip_packet) {
+                    Some(request) if Self::is_routable(ip_packet) => {
+                        self.pinger.send(request, selector.waker());
+                    }
+                    _ => Self::log_unsupported_packet(ip_packet),
+                }
                 return;
             }
         };
@@ -276,6 +284,19 @@ impl Router {
             if expired {
                 self.connections.swap_remove(i);
                 self.reindex_after_swap_remove(i);
+            }
+        }
+    }
+
+    pub fn send_ping_replies(
+        &mut self,
+        selector: &mut Selector,
+        client_channel: &mut ClientChannel,
+    ) {
+        while let Some(mut raw) = self.pinger.next_reply() {
+            let ip_packet = IpPacket::parse(&mut raw).expect("Invalid reply");
+            if let Err(err) = client_channel.send_datagram_to_client(selector, &ip_packet) {
+                debug!(target: TAG, "Cannot send a ping reply, dropping it: {}", err);
             }
         }
     }
