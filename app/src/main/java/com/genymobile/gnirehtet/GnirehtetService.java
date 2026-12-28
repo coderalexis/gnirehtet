@@ -45,6 +45,10 @@ public class GnirehtetService extends VpnService {
     // magic value: higher (like 0x8000 or 0xffff) or lower (like 1500) values show poorer performances
     private static final int MTU = 0x4000;
 
+    // If the VPN is revoked, the system also shuts down its interface, so the forwarding may fail before onRevoke() is handled: wait a
+    // bit, in order not to report an error
+    private static final int FORWARDING_FAILURE_DELAY_MS = 1000;
+
     private final Notifier notifier = new Notifier(this);
     private final Handler handler = new RelayTunnelConnectionStateHandler(this);
 
@@ -219,8 +223,36 @@ public class GnirehtetService extends VpnService {
     }
 
     private void startForwarding(boolean ipv6) {
-        forwarder = new Forwarder(this, vpnInterface.getFileDescriptor(), new RelayTunnelListener(handler), ipv6);
-        forwarder.forward();
+        final Forwarder newForwarder = new Forwarder(this, vpnInterface.getFileDescriptor(), new RelayTunnelListener(handler), ipv6);
+        forwarder = newForwarder;
+        newForwarder.forward(new Runnable() {
+            @Override
+            public void run() {
+                // called from a forwarding thread, but the VPN state must only be accessed from the main thread
+                handler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        onForwardingFailed(newForwarder);
+                    }
+                }, FORWARDING_FAILURE_DELAY_MS);
+            }
+        });
+    }
+
+    /**
+     * Stop the VPN if the packets are not forwarded anymore: otherwise, the device would not have any network until the VPN is
+     * stopped manually.
+     *
+     * @param failedForwarder the forwarder which does not forward the packets anymore
+     */
+    private void onForwardingFailed(Forwarder failedForwarder) {
+        if (forwarder != failedForwarder) {
+            // it has already been stopped (and the VPN has possibly been started again since)
+            return;
+        }
+        Log.e(TAG, "The packets are not forwarded anymore, stopping the VPN");
+        close();
+        notifier.notifyStoppedOnError();
     }
 
     private void close() {

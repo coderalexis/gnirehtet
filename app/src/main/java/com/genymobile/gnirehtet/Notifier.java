@@ -84,6 +84,18 @@ public class Notifier {
         }
     }
 
+    /**
+     * Replace the notification of the service (already stopped) by a dismissible one, until the next start.
+     */
+    public void notifyStoppedOnError() {
+        Notification notification = createNotificationBuilder()
+                .setContentTitle(context.getString(R.string.app_name))
+                .setContentText(context.getString(R.string.stopped_on_error))
+                .setSmallIcon(R.drawable.ic_report_problem_24dp)
+                .build();
+        getNotificationManager().notify(NOTIFICATION_ID, notification);
+    }
+
     public void setFailure(boolean failure) {
         if (this.failure != failure) {
             this.failure = failure;

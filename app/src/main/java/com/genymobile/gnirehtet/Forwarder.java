@@ -25,7 +25,6 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -33,6 +32,7 @@ import java.net.InetAddress;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Forwarder {
 
@@ -50,6 +50,7 @@ public class Forwarder {
     private final FileDescriptor vpnFileDescriptor;
     private final PersistentRelayTunnel tunnel;
     private final boolean ipv6;
+    private final AtomicBoolean stopped = new AtomicBoolean();
 
     private Future<?> deviceToTunnelFuture;
     private Future<?> tunnelToDeviceFuture;
@@ -68,34 +69,32 @@ public class Forwarder {
         tunnel = new PersistentRelayTunnel(vpnService, listener);
     }
 
-    public void forward() {
-        deviceToTunnelFuture = EXECUTOR_SERVICE.submit(new Runnable() {
+    /**
+     * Start forwarding the packets, until {@link #stop()} is called.
+     *
+     * @param failureListener called (from another thread) if the forwarding ends unexpectedly, in any direction
+     */
+    public void forward(Runnable failureListener) {
+        deviceToTunnelFuture = EXECUTOR_SERVICE.submit(new ForwardingTask("Device to tunnel", stopped, failureListener) {
             @Override
-            public void run() {
-                try {
-                    forwardDeviceToTunnel();
-                } catch (InterruptedIOException e) {
-                    Log.d(TAG, "Device to tunnel interrupted");
-                } catch (IOException e) {
-                    Log.e(TAG, "Device to tunnel exception", e);
+            protected void forward() throws IOException {
+                try (FileInputStream vpnInput = new FileInputStream(vpnFileDescriptor)) {
+                    forwardDeviceToTunnel(vpnInput, tunnel, ipv6);
                 }
             }
         });
-        tunnelToDeviceFuture = EXECUTOR_SERVICE.submit(new Runnable() {
+        tunnelToDeviceFuture = EXECUTOR_SERVICE.submit(new ForwardingTask("Tunnel to device", stopped, failureListener) {
             @Override
-            public void run() {
-                try {
-                    forwardTunnelToDevice();
-                } catch (InterruptedIOException e) {
-                    Log.d(TAG, "Tunnel to device interrupted");
-                } catch (IOException e) {
-                    Log.e(TAG, "Tunnel to device exception", e);
+            protected void forward() throws IOException {
+                try (FileOutputStream vpnOutput = new FileOutputStream(vpnFileDescriptor)) {
+                    forwardTunnelToDevice(tunnel, vpnOutput);
                 }
             }
         });
     }
 
     public void stop() {
+        stopped.set(true);
         tunnel.close();
         if (tunnelToDeviceFuture != null) {
             tunnelToDeviceFuture.cancel(true);
@@ -104,22 +103,6 @@ public class Forwarder {
             deviceToTunnelFuture.cancel(true);
         }
         wakeUpReadWorkaround();
-    }
-
-    private void forwardDeviceToTunnel() throws IOException {
-        Log.d(TAG, "Device to tunnel forwarding started");
-        try (FileInputStream vpnInput = new FileInputStream(vpnFileDescriptor)) {
-            forwardDeviceToTunnel(vpnInput, tunnel, ipv6);
-        }
-        Log.d(TAG, "Device to tunnel forwarding stopped");
-    }
-
-    private void forwardTunnelToDevice() throws IOException {
-        Log.d(TAG, "Tunnel to device forwarding started");
-        try (FileOutputStream vpnOutput = new FileOutputStream(vpnFileDescriptor)) {
-            forwardTunnelToDevice(tunnel, vpnOutput);
-        }
-        Log.d(TAG, "Tunnel to device forwarding stopped");
     }
 
     @SuppressWarnings("checkstyle:MagicNumber")
