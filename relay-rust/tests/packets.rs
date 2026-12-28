@@ -663,6 +663,50 @@ fn tcp_transfer(network: Network) {
     );
 }
 
+/// The client closes its side of the connection: it must still receive the response of the server.
+fn tcp_half_close(network: Network) {
+    const LENGTH: usize = 2_000_000;
+    let (port, receiver) = start_server(network, |mut stream| {
+        let request = {
+            let mut data = Vec::new();
+            stream.read_to_end(&mut data).unwrap();
+            data
+        };
+        // the response is not immediate
+        thread::sleep(Duration::from_millis(300));
+        stream.write_all(&create_data(LENGTH)).unwrap();
+        request
+    });
+    let mut tcp_client = TcpClient::connect(network, port);
+    tcp_client.send(ACK | PSH, &[], b"request");
+    tcp_client.send(FIN | ACK, &[], &[]);
+    // the request and the FIN are acknowledged, by one or several packets
+    let sequence_number = tcp_client.sequence_number;
+    loop {
+        let packet = tcp_client.receive();
+        assert_eq!(ACK, packet.flags());
+        assert!(packet.payload().is_empty());
+        if packet.acknowledgement_number() == sequence_number {
+            break;
+        }
+    }
+    let request = receiver.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(b"request"[..], request[..]);
+
+    let mut data = Vec::new();
+    loop {
+        let packet = tcp_client.receive_in_order();
+        data.extend(packet.payload());
+        if packet.flags() & FIN != 0 {
+            break;
+        }
+    }
+    assert!(create_data(LENGTH) == data);
+    // the connection is closed
+    tcp_client.send(ACK, &[], &[]);
+    assert_eq!(RST, tcp_client.receive().flags());
+}
+
 /// A packet is lost, but not the following ones: the duplicate ACKs trigger its retransmission.
 fn tcp_retransmission_after_duplicate_acks(network: Network) {
     const LENGTH: usize = 500_000;
@@ -996,6 +1040,7 @@ tests!(
     tcp_connection_error,
     tcp_stray_packet,
     tcp_transfer,
+    tcp_half_close,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,
@@ -1015,6 +1060,7 @@ tests!(
     tcp_connection_error,
     tcp_stray_packet,
     tcp_transfer,
+    tcp_half_close,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,

@@ -22,6 +22,7 @@ use rand::random;
 use std::cell::RefCell;
 use std::cmp;
 use std::io;
+use std::net::Shutdown;
 use std::num::Wrapping;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
@@ -194,14 +195,18 @@ impl TcpState {
             || self == &TcpState::LastAck
     }
 
-    // Whether the relay may wait for a packet from the client forever:
-    //  - it did not acknowledge the SYN/ACK, or
-    //  - the server closed the connection, but the client did not.
+    // Whether the relay may wait forever:
+    //  - the client did not acknowledge the SYN/ACK, or
+    //  - the server closed the connection, but the client did not, or
+    //  - the client closed the connection, but the server did not (the client may have forgotten the
+    //    connection, and it will not tell it unless it receives something).
     //
-    // In the other states, either the connection may still receive data from the network, or
-    // something is retransmitted to the client until it replies.
-    fn is_waiting_for_client(&self) -> bool {
-        self == &TcpState::SynReceived || self == &TcpState::FinWait2
+    // In the other states, either both sides may still send data, or something is retransmitted to
+    // the client until it replies.
+    fn may_be_abandoned(&self) -> bool {
+        self == &TcpState::SynReceived
+            || self == &TcpState::FinWait2
+            || self == &TcpState::CloseWait
     }
 }
 
@@ -1099,19 +1104,14 @@ impl TcpConnection {
         self.tcb.acknowledgement_number += Wrapping(1); // received FIN counts for 1 byte
 
         if self.tcb.state == TcpState::Established {
-            // the network socket will not be read anymore
-            self.network_eof = true;
-            if self.sent_len() < self.send_buffer.len() {
-                // Some data received from the network are not sent to the client yet: acknowledge
-                // its FIN now, our FIN will be sent once all the data are sent.
-                self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_ACK);
-                self.tcb.state = TcpState::CloseWait;
-                cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
-            } else {
-                // the connection will be closed by RAII, so the FIN is sent immediately, and the
-                // state is switched to LastAck (bypass CloseWait)
-                self.tcb.state = TcpState::CloseWait;
-                self.send_fin(selector, client_channel);
+            // The client will not send anything more, but it may still receive data: tell it to the
+            // server, which may be waiting for the end of the request to send its response.
+            self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_ACK);
+            self.tcb.state = TcpState::CloseWait;
+            cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
+            if let Err(err) = self.stream.shutdown(Shutdown::Write) {
+                // the connection is broken, this will be reported on read
+                cx_debug!(target: TAG, self.id, "Cannot shutdown: {}", err);
             }
         } else if self.tcb.state == TcpState::FinWait1 {
             self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_ACK);
@@ -1304,7 +1304,7 @@ impl Connection for TcpConnection {
         if self.closed {
             return;
         }
-        if self.tcb.state.is_waiting_for_client()
+        if self.tcb.state.may_be_abandoned()
             && now.saturating_duration_since(self.last_packet) >= ABANDONED_TIMEOUT
         {
             cx_info!(target: TAG, self.id, "Abandoned by the client, resetting");
