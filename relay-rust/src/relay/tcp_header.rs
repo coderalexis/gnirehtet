@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+use super::checksum;
 use super::ipv4_header::Ipv4HeaderData;
 use super::ipv6_header::Ipv6HeaderData;
 use byteorder::{BigEndian, ByteOrder};
@@ -437,50 +438,11 @@ impl<'a> TcpHeaderMut<'a> {
 
     /// Compute the checksum, given the sum of the words of the pseudo-header.
     fn update_checksum_from(&mut self, pseudo_header_sum: u32, payload: &[u8]) {
-        let mut sum = pseudo_header_sum;
-        let header_length = self.header_length();
-        let payload_length = payload.len();
-
         // reset checksum field, so that it can be added with other bytes
         self.set_checksum(0);
-
-        // checksum computation is the most CPU-intensive task in gnirehtet
-        // prefer optimization over readability/safety
-
-        let mut hsum = 0; // high-order bytes sum
-
-        unsafe {
-            let mut p = self.raw.as_ptr();
-            let end = p.offset(header_length as isize);
-            while p < end {
-                hsum += u32::from(*p);
-                sum += u32::from(*p.offset(1));
-                p = p.offset(2);
-            }
-
-            if payload_length > 0 {
-                let mut p = payload.as_ptr();
-                // -1 to ignore the last if payload_length is odd
-                let end = p.offset(payload_length as isize - 1);
-                while p < end {
-                    hsum += u32::from(*p);
-                    sum += u32::from(*p.offset(1));
-                    p = p.offset(2);
-                }
-                if !payload_length.is_multiple_of(2) {
-                    // if payload length is odd, the last byte is considered high-order
-                    hsum += u32::from(*payload.get_unchecked(payload_length - 1));
-                }
-            }
-        }
-
-        // add high-order bytes sum to the global sum
-        sum += hsum << 8;
-
-        while (sum & !0xFFFF) != 0 {
-            sum = (sum & 0xFFFF) + (sum >> 16);
-        }
-        self.set_checksum(!sum as u16);
+        let header = &self.raw[..usize::from(self.header_length())];
+        let sum = pseudo_header_sum + checksum::sum(header) + checksum::sum(payload);
+        self.set_checksum(!checksum::fold(sum));
     }
 }
 

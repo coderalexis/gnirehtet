@@ -81,25 +81,10 @@ impl Router {
             warn!(target: TAG, "Dropping a packet having an invalid checksum");
             return;
         }
-        if let Some(fragment) = Fragment::parse(ip_packet.raw()) {
-            if let Some(mut raw) = self.reassembler.add(fragment, Instant::now()) {
-                match IpPacket::parse(&mut raw) {
-                    // it is not a fragment anymore, so this is not recursive
-                    Some(ip_packet) => self.send_to_network(selector, client_channel, &ip_packet),
-                    None => warn!(target: TAG, "Dropping malformed fragmented packet"),
-                }
-            }
-            return;
-        }
         let id = match ConnectionId::from_packet(ip_packet) {
             Some(id) => id,
             None => {
-                match EchoRequest::parse(ip_packet) {
-                    Some(request) if Self::is_routable(ip_packet) => {
-                        self.pinger.send(request, selector.waker());
-                    }
-                    _ => Self::log_unsupported_packet(ip_packet),
-                }
+                self.handle_other_packet(selector, client_channel, ip_packet);
                 return;
             }
         };
@@ -152,6 +137,34 @@ impl Router {
             // the connection is closed, remove it
             self.connections.swap_remove(index);
             self.reindex_after_swap_remove(index);
+        }
+    }
+
+    /// Handle a packet which is neither TCP nor UDP, or which is only a fragment.
+    // Not inlined, this makes the TCP transfers slower.
+    #[cold]
+    #[inline(never)]
+    fn handle_other_packet(
+        &mut self,
+        selector: &mut Selector,
+        client_channel: &mut ClientChannel,
+        ip_packet: &IpPacket,
+    ) {
+        if let Some(fragment) = Fragment::parse(ip_packet.raw()) {
+            if let Some(mut raw) = self.reassembler.add(fragment, Instant::now()) {
+                match IpPacket::parse(&mut raw) {
+                    // it is not a fragment anymore, so this is not recursive
+                    Some(ip_packet) => self.send_to_network(selector, client_channel, &ip_packet),
+                    None => warn!(target: TAG, "Dropping malformed fragmented packet"),
+                }
+            }
+            return;
+        }
+        match EchoRequest::parse(ip_packet) {
+            Some(request) if Self::is_routable(ip_packet) => {
+                self.pinger.send(request, selector.waker());
+            }
+            _ => Self::log_unsupported_packet(ip_packet),
         }
     }
 
