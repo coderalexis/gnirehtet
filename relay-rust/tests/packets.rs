@@ -663,6 +663,43 @@ fn tcp_transfer(network: Network) {
     );
 }
 
+/// The SYN/ACK is lost: it is sent again when the client sends its SYN again.
+fn tcp_lost_syn_ack(network: Network) {
+    let (port, _receiver) = start_server(network, |mut stream| {
+        stream.write_all(b"hello").unwrap();
+        read_all(stream)
+    });
+    let mut tcp_client = TcpClient::new(network, port);
+    let syn = tcp_client.packet(SYN, &SYN_OPTIONS_SACK, &[]);
+    tcp_client.send(SYN, &SYN_OPTIONS_SACK, &[]);
+    let expected = tcp_client.receive();
+    assert_eq!(SYN | ACK, expected.flags());
+    tcp_client.client.send(&syn);
+    let packet = tcp_client.receive();
+    assert_eq!(SYN | ACK, packet.flags());
+    assert_eq!(expected.transport(), packet.transport());
+
+    tcp_client.acknowledgement_number = packet.sequence_number().wrapping_add(1);
+    tcp_client.send(ACK, &[], &[]);
+    assert_eq!(b"hello", tcp_client.receive_in_order().payload());
+}
+
+/// The first ACK is lost (or never sent), so the first packet received after the SYN contains data.
+fn tcp_data_in_first_ack(network: Network) {
+    let (port, receiver) = start_server(network, read_all);
+    let mut tcp_client = TcpClient::new(network, port);
+    tcp_client.send(SYN, &SYN_OPTIONS, &[]);
+    let packet = tcp_client.receive();
+    tcp_client.acknowledgement_number = packet.sequence_number().wrapping_add(1);
+    tcp_client.send(ACK | PSH, &[], b"hello");
+    let packet = tcp_client.receive();
+    assert_eq!(ACK, packet.flags());
+    assert_eq!(tcp_client.sequence_number, packet.acknowledgement_number());
+    tcp_client.send(FIN | ACK, &[], &[]);
+    let data = receiver.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(b"hello"[..], data[..]);
+}
+
 /// The client closes its side of the connection: it must still receive the response of the server.
 fn tcp_half_close(network: Network) {
     const LENGTH: usize = 2_000_000;
@@ -1040,6 +1077,8 @@ tests!(
     tcp_connection_error,
     tcp_stray_packet,
     tcp_transfer,
+    tcp_lost_syn_ack,
+    tcp_data_in_first_ack,
     tcp_half_close,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,
@@ -1060,6 +1099,8 @@ tests!(
     tcp_connection_error,
     tcp_stray_packet,
     tcp_transfer,
+    tcp_lost_syn_ack,
+    tcp_data_in_first_ack,
     tcp_half_close,
     tcp_retransmission_after_duplicate_acks,
     tcp_retransmission_of_lost_packets_only,

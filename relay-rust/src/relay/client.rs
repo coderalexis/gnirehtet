@@ -334,22 +334,10 @@ impl Client {
         Ok(())
     }
 
-    /// Send a packet to the client, typically a TCP control packet (which must not be lost).
-    ///
-    /// Data packets must be sent using `send_stream_data_to_client()` or
-    /// `send_datagram_to_client()` instead.
-    pub fn send_to_client(
-        &mut self,
-        selector: &mut Selector,
-        ip_packet: &IpPacket,
-    ) -> io::Result<()> {
-        self.channel().send_to_client(selector, ip_packet)
-    }
-
     /// Send a datagram (UDP) packet to the client.
     ///
-    /// It fails with `WouldBlock` earlier than `send_to_client()`, so that some space is always
-    /// available for control packets.
+    /// It fails with `WouldBlock` earlier than `ClientChannel::send_to_client()`, so that some
+    /// space is always available for control packets.
     pub fn send_datagram_to_client(
         &mut self,
         selector: &mut Selector,

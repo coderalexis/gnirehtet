@@ -568,22 +568,13 @@ impl TcpConnection {
         }
         self.tcb.state = TcpState::SynReceived;
         cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
-        self.send_syn_ack_to_client(selector);
+        let client_rc = self.client.upgrade().expect("Expected client not found");
+        self.send_syn_ack_to_client(selector, &mut client_rc.borrow_mut().channel());
         self.tcb.sequence_number += Wrapping(1); // SYN counts for 1 byte
                                                  // nothing is waiting for an acknowledgement yet
         self.tcb.their_acknowledgement_number = self.tcb.sequence_number.0;
         self.retransmission = Retransmission::new(self.tcb.sequence_number.0, self.tcb.client_sack);
         Ok(())
-    }
-
-    fn send_to_client(
-        client: &Weak<RefCell<Client>>,
-        selector: &mut Selector,
-        ip_packet: &IpPacket,
-    ) -> io::Result<()> {
-        let client_rc = client.upgrade().expect("Expected client not found");
-        let mut client = client_rc.borrow_mut();
-        client.send_to_client(selector, ip_packet)
     }
 
     /// Borrow self.client and send empty packet to it
@@ -603,7 +594,11 @@ impl TcpConnection {
     /// If the client supports window scaling (RFC 7323), then it also includes the window scale
     /// option, which enables it in both directions. Likewise for the selective acknowledgements
     /// (RFC 2018), but the relay only makes use of the ones received from the client.
-    fn send_syn_ack_to_client(&mut self, selector: &mut Selector) {
+    fn send_syn_ack_to_client(
+        &mut self,
+        selector: &mut Selector,
+        client_channel: &mut ClientChannel,
+    ) {
         let flags = tcp_header::FLAG_SYN | tcp_header::FLAG_ACK;
         Self::update_headers(&mut self.network_to_client, &self.tcb, flags);
 
@@ -624,7 +619,7 @@ impl TcpConnection {
         let ip_packet = self
             .network_to_client
             .packetize_tcp_options(&options, &mut raw);
-        if let Err(err) = Self::send_to_client(&self.client, selector, &ip_packet) {
+        if let Err(err) = client_channel.send_to_client(selector, &ip_packet) {
             // the client will retransmit its SYN
             cx_warn!(
                 target: TAG,
@@ -1077,6 +1072,11 @@ impl TcpConnection {
             // duplicate SYN with different sequence number
             self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_RST);
             self.close(selector);
+        } else if self.tcb.state == TcpState::SynReceived {
+            // the client did not receive the SYN/ACK
+            self.tcb.sequence_number -= Wrapping(1);
+            self.send_syn_ack_to_client(selector, client_channel);
+            self.tcb.sequence_number += Wrapping(1);
         }
     }
 
@@ -1154,9 +1154,9 @@ impl TcpConnection {
     ) {
         cx_debug!(target: TAG, self.id, "handle_ack()");
         if self.tcb.state == TcpState::SynReceived {
+            // this packet may also contain data
             self.tcb.state = TcpState::Established;
             cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
-            return;
         }
 
         if log_enabled!(target: TAG, Level::Trace) {
