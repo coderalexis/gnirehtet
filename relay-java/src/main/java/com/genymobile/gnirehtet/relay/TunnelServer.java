@@ -36,9 +36,16 @@ public class TunnelServer {
         serverSocketChannel.register(selector, SelectionKey.OP_ACCEPT, socketChannelHandler);
     }
 
-    private void acceptClient(Selector selector, ServerSocketChannel serverSocketChannel) throws IOException {
+    static SocketChannel acceptChannel(ServerSocketChannel serverSocketChannel) throws IOException {
         SocketChannel socketChannel = serverSocketChannel.accept();
         socketChannel.configureBlocking(false);
+        // do not delay the small packets sent to the client
+        socketChannel.socket().setTcpNoDelay(true);
+        return socketChannel;
+    }
+
+    private void acceptClient(Selector selector, ServerSocketChannel serverSocketChannel) throws IOException {
+        SocketChannel socketChannel = acceptChannel(serverSocketChannel);
         // will register the socket on the selector
         Client client = new Client(selector, socketChannel, this::removeClient);
         clients.add(client);

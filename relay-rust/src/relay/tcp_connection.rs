@@ -363,6 +363,37 @@ impl TcpConnection {
         TcpStream::connect(id.rewritten_destination())
     }
 
+    /// Check whether the stream is connected, and configure it.
+    ///
+    /// Return an error of kind `WouldBlock` if it is not connected yet, or any other error if the
+    /// connection failed.
+    fn finish_connect(stream: &TcpStream) -> io::Result<()> {
+        // a writable event does not guarantee that the connection succeeded
+        if let Some(err) = stream.take_error()? {
+            return Err(err);
+        }
+        match stream.peer_addr() {
+            Ok(_) => (),
+            Err(ref err) if err.kind() == io::ErrorKind::NotConnected => {
+                // not connected yet
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Connection in progress",
+                ));
+            }
+            Err(err) => return Err(err),
+        }
+        // The TCP stack of the client has already decided when to send its data (according to the
+        // options of the socket of the application), so never delay them.
+        //
+        // On Windows, this fails if the stream is not connected yet.
+        if let Err(err) = stream.set_nodelay(true) {
+            // it only impacts the latency
+            warn!(target: TAG, "Cannot disable Nagle's algorithm: {}", err);
+        }
+        Ok(())
+    }
+
     fn remove_from_router(&self) {
         // route is embedded in router which is embedded in client: the client necessarily exists
         let client_rc = self.client.upgrade().expect("Expected client not found");
@@ -498,22 +529,11 @@ impl TcpConnection {
     // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
     fn process_connect(&mut self, selector: &mut Selector) -> io::Result<()> {
         assert_eq!(self.tcb.state, TcpState::SynSent);
-        // a writable event does not guarantee that the connection succeeded
-        let error = match self.stream.take_error() {
-            Ok(None) => match self.stream.peer_addr() {
-                Ok(_) => None,
-                Err(ref err) if err.kind() == io::ErrorKind::NotConnected => {
-                    // not connected yet
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "Connection in progress",
-                    ));
-                }
-                Err(err) => Some(err),
-            },
-            Ok(Some(err)) | Err(err) => Some(err),
-        };
-        if let Some(err) = error {
+        if let Err(err) = Self::finish_connect(&self.stream) {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                // rethrow
+                return Err(err);
+            }
             cx_warn!(
                 target: TAG,
                 self.id,
@@ -1263,5 +1283,32 @@ impl PacketSource for TcpConnection {
             self.flush_to(selector, client_channel);
             self.update_interests(selector);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn data_are_not_delayed_to_the_network() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // a SYN packet from 10.0.0.2:1234 to 10.0.2.2 (the loopback address of the computer)
+        let mut raw = vec![4u8 << 4 | 5, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0];
+        raw.extend([10, 0, 0, 2, 10, 0, 2, 2]);
+        raw.extend(1234u16.to_be_bytes());
+        raw.extend(port.to_be_bytes());
+        raw.extend([0, 0, 0, 0, 0, 0, 0, 0, 5 << 4, 2, 0, 0, 0, 0, 0, 0]);
+        let id = ConnectionId::from_packet(&IpPacket::parse(&mut raw).unwrap()).unwrap();
+        let stream = TcpConnection::create_stream(&id).unwrap();
+        listener.accept().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(err) = TcpConnection::finish_connect(&stream) {
+            assert_eq!(io::ErrorKind::WouldBlock, err.kind());
+            assert!(Instant::now() < deadline, "Not connected");
+        }
+        assert!(stream.nodelay().unwrap());
     }
 }

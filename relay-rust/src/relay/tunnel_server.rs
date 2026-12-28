@@ -16,7 +16,7 @@
 
 use log::*;
 use mio::event::Event;
-use mio::net::TcpListener;
+use mio::net::{TcpListener, TcpStream};
 use mio::Interest;
 use std::cell::RefCell;
 use std::io;
@@ -87,8 +87,18 @@ impl TunnelServer {
         }
     }
 
+    fn accept_stream(tcp_listener: &TcpListener) -> io::Result<TcpStream> {
+        let (stream, _) = tcp_listener.accept()?;
+        // do not delay the small packets sent to the client
+        if let Err(err) = stream.set_nodelay(true) {
+            // it only impacts the latency
+            warn!(target: TAG, "Cannot disable Nagle's algorithm: {}", err);
+        }
+        Ok(stream)
+    }
+
     fn accept_client(&mut self, selector: &mut Selector) -> io::Result<()> {
-        let (stream, _) = self.tcp_listener.accept()?;
+        let stream = Self::accept_stream(&self.tcp_listener)?;
         let client_id = self.next_client_id;
         self.next_client_id += 1;
         let weak = self.self_weak.clone();
@@ -134,5 +144,29 @@ impl TunnelServer {
         for client in &self.clients {
             client.borrow_mut().clean_expired_connections(selector);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn data_are_not_delayed_to_the_client() {
+        let tcp_listener = TunnelServer::start_socket(0).unwrap();
+        let address = tcp_listener.local_addr().unwrap();
+        let _client = std::net::TcpStream::connect(address).unwrap();
+        // the listener is non-blocking
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let stream = loop {
+            match TunnelServer::accept_stream(&tcp_listener) {
+                Ok(stream) => break stream,
+                Err(err) => assert!(Instant::now() < deadline, "Cannot accept: {}", err),
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(stream.nodelay().unwrap());
     }
 }

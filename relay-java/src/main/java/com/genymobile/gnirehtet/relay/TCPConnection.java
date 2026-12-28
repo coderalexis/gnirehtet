@@ -17,6 +17,7 @@
 package com.genymobile.gnirehtet.relay;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
@@ -463,10 +464,17 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
 
     private SocketChannel createChannel() throws IOException {
         logi(TAG, "Open");
+        return openChannel(getRewrittenDestination());
+    }
+
+    static SocketChannel openChannel(InetSocketAddress destination) throws IOException {
         SocketChannel socketChannel = SocketChannel.open();
         try {
             socketChannel.configureBlocking(false);
-            socketChannel.connect(getRewrittenDestination());
+            // The TCP stack of the client has already decided when to send its data (according to the options of the socket of the
+            // application), so never delay them.
+            socketChannel.socket().setTcpNoDelay(true);
+            socketChannel.connect(destination);
         } catch (IOException e) {
             socketChannel.close();
             throw e;
