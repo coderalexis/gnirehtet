@@ -44,7 +44,7 @@ Estado (diciembre de 2026):
   - se activa con `-6/--ipv6` (añade `::/0`) o con una ruta IPv6 en `-r`; sin eso, el comportamiento y el formato del flujo son los de IPv4;
   - `-6` solo añade `::/0` si el host tiene salida IPv6 (se descartan las direcciones locales únicas); si no, avisa y sigue en IPv4;
   - el cliente usa `fd00::2/128`; `fd00::1` apunta al `::1` del host (como `10.0.2.2` → `127.0.0.1`);
-  - alcance: TCP y UDP salientes; se descartan fragmentos, cabeceras de extensión, ICMPv6 y conexiones entrantes.
+  - alcance: TCP, UDP y `ping` salientes; se descartan las cabeceras de extensión (salvo los fragmentos), el resto de ICMPv6 y las conexiones entrantes.
 - **DNS**: por defecto el relay envía al teléfono los servidores DNS del host (detección automática); `-d` los sustituye. Si el cliente no recibe ninguno, usa `8.8.8.8`.
 - Puerto por defecto: `31416`.
 
@@ -55,9 +55,18 @@ Estado (diciembre de 2026):
 - `TCP_NODELAY` en los sockets hacia la red (en Windows solo puede activarse después de conectar).
 - Un fallo de conexión inmediato se responde con RST|ACK; los paquetes TCP que no pertenecen a ninguna conexión se rechazan sin abrir un socket.
 - Cada lado se cierra por separado: si el teléfono cierra el suyo, se avisa al servidor (`shutdown`) y se sigue entregando su respuesta.
-- Un SYN repetido recibe otra vez el SYN/ACK; un hueco en la subida, ACK duplicados; una ventana cerrada con datos en espera se sondea al ritmo del RTO. Los fragmentos IPv4 se descartan.
-- Funciones con `#[inline(never)]` en `tcp_connection.rs`: es a propósito. Si el compilador las integra, la bajada en bucle local pierde entre un 8 y un 13 % (medido); comparar la velocidad al tocar ese archivo.
+- Un SYN repetido recibe otra vez el SYN/ACK; un hueco en la subida, ACK duplicados; una ventana cerrada con datos en espera se sondea al ritmo del RTO.
+- Se respeta el MSS que pide el teléfono (536 o 1220 si no lo indica). Un RST con un número de secuencia inesperado, pero dentro de la ventana, se contesta con un ACK y no cierra la conexión (RFC 5961).
 - Las conexiones a medio abrir o a medio cerrar caducan tras 2 h 4 min sin paquetes del teléfono; las establecidas no caducan.
+
+### Otros paquetes
+- Se comprueban las sumas de verificación de lo que envía el teléfono; un paquete alterado se descarta como si se hubiera perdido.
+- Los fragmentos IPv4 e IPv6 se reensamblan (`Reassembler`: 16 paquetes incompletos por cliente como mucho, 30 s).
+- `ping`: se envía de verdad al destino (`relay/ping.rs`), un hilo por petición, con `IcmpSendEcho` en Windows y sockets ICMP de datagramas en Linux y macOS. En Debian y Ubuntu no están permitidos por defecto y se ejecuta el comando `ping`. No se transmiten los errores ni el TTL, así que `traceroute` no funciona.
+
+### Velocidad
+- Funciones con `#[inline(never)]` en `tcp_connection.rs`: es a propósito. Si el compilador las integra, la bajada en bucle local pierde entre un 8 y un 13 % (medido); comparar la velocidad al tocar ese archivo o `router.rs`.
+- Todas las sumas de verificación usan `relay/checksum.rs`, que está pensado para que el compilador lo vectorice.
 
 ### Aplicación Android
 - IPv6 y su dirección solo se configuran si llega una ruta IPv6.
@@ -113,7 +122,7 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 - `adb.rs` (búsqueda de adb), `adb_monitor.rs` (seguimiento de dispositivos), `starting_devices.rs`, `install_adb.rs`, `zip.rs`.
 - `status.rs`, `status_report.rs`, `system_dns.rs`, `ipv6.rs` (activación y comprobación de salida IPv6), `routes.rs` (validación).
 - `relay/relay.rs` (bucle de eventos con `mio` y `tick`), `relay/selector.rs`, `relay/tunnel_server.rs`, `relay/client.rs` (búferes hacia el cliente), `relay/router.rs`.
-- `relay/tcp_connection.rs` (**una sola lógica TCP para IPv4 e IPv6**), `relay/send_buffer.rs`, `relay/retransmission.rs` (qué hay que reenviar), `relay/udp_connection.rs`, `relay/forced_loss.rs`.
+- `relay/tcp_connection.rs` (**una sola lógica TCP para IPv4 e IPv6**), `relay/send_buffer.rs`, `relay/retransmission.rs` (qué hay que reenviar), `relay/udp_connection.rs`, `relay/forced_loss.rs`, `relay/reassembler.rs`, `relay/ping.rs`, `relay/checksum.rs`.
 - `relay/ip_packet.rs`, `ip_packet_buffer.rs`, `ipv4_*.rs`, `ipv6_*.rs`, `tcp_header.rs`, `udp_header.rs`, `transport_header.rs`, `packetizer.rs`.
 - `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias. `tests/install_adb.rs`.
 

@@ -894,6 +894,13 @@ ACKs. If the window of the device is closed while some data are waiting, the rel
 server probes it, at the same intervals as the retransmissions: the packet opening it
 may have been lost.
 
+The packets received from the device are verified: an altered one is ignored, as if it
+were lost. A RST which is in the window but does not have the expected sequence number
+is not trusted: the relay server replies with an ACK, and the device confirms the RST if
+it closed the connection ([RFC 5961]).
+
+[RFC 5961]: https://tools.ietf.org/html/rfc5961#section-3
+
 To prevent retrieving a packet while our buffers are full, we indicate that we
 are not interested in reading ([`interest`][mio/reregister]) the TCP channel when some
 pending data remain to be written to the client buffer. Once some space becomes available, the client
@@ -916,6 +923,33 @@ expire.
 [RFC 5382]: https://tools.ietf.org/html/rfc5382#section-5
 
 
+### Fragments and ping
+
+A packet larger than the MTU of the VPN interface (16384 bytes) is fragmented by the
+device. The [`Reassembler`][rust/reassembler] stores the fragments until the packet is
+complete, then it is handled like any other one. The memory is bounded: at most 16
+incomplete packets per client, for 30 seconds. The fragments which overlap are dropped,
+with their packet ([RFC 5722]).
+
+An unprivileged program may not send ICMP packets, but the systems allow it to send
+echo requests. So [`ping.rs`][rust/ping] sends a new request to the actual destination,
+and generates the reply for the device once it receives its own one:
+
+ - on Windows, by `IcmpSendEcho()`;
+ - on Linux and macOS, by an ICMP datagram socket. Some distributions (Debian, Ubuntu)
+   do not allow it by default (see `net.ipv4.ping_group_range`): in that case, the
+   command `ping` is executed, which adds a few milliseconds.
+
+These calls are blocking, so every request has its own thread (at most 32 per client),
+which wakes up the event loop once it is complete. The errors (for example, an
+unreachable host) are not reported to the device: it only sees that there is no reply.
+The TTL is not forwarded either, so `traceroute` does not work.
+
+[rust/reassembler]: relay-rust/src/relay/reassembler.rs
+[rust/ping]: relay-rust/src/relay/ping.rs
+[RFC 5722]: https://tools.ietf.org/html/rfc5722
+
+
 ### IPv6
 
 The client enables IPv6 only if it receives an IPv6 route, so the protocol between
@@ -936,14 +970,13 @@ The differences with IPv4 are:
    (the relay server does not compute it), is mandatory.
  - `fd00::1` is mapped to `::1`, like `10.0.2.2` to `127.0.0.1`.
 
-The scope is the same as for IPv4: TCP and UDP connections initiated by the device,
-through the sockets of the computer. The following packets are dropped, and logged
-at the debug level (`-v`), including the IPv4 fragments:
+The scope is the same as for IPv4: TCP and UDP connections and `ping`, initiated by the
+device, through the sockets of the computer. The following packets are dropped, and
+logged at the debug level (`-v`):
 
- - everything which is neither TCP nor UDP, in particular ICMPv6, that the system
+ - the other protocols, in particular the other ICMPv6 packets, that the system
    regularly sends on the VPN interface;
- - the packets having an extension header, which includes the fragments. The MTU of
-   the VPN is large, so the applications have no reason to send any;
+ - the packets having an extension header, except the fragments;
  - the packets to multicast, link-local or unspecified addresses.
 
 

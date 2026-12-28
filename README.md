@@ -413,8 +413,8 @@ What works is the same as for IPv4: TCP and UDP connections initiated by the
 device, without any public address on the device (it has the private address
 `fd00::2`). In particular, the following packets are dropped (they are logged
 with `-v`):
- - ICMPv6 (so `ping` does not work, as with IPv4);
- - fragmented packets, and any packet having an extension header;
+ - ICMPv6, except the echo requests (so `ping` works, as with IPv4);
+ - packets having an extension header, except the fragments;
  - packets to multicast and link-local addresses.
 
 The computer cannot initiate a connection to the device.
