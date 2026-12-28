@@ -38,6 +38,7 @@ mod packet_source;
 mod packetizer;
 #[allow(clippy::module_inception)] // relay.rs is in relay/
 mod relay;
+mod retransmission;
 mod router;
 mod selector;
 mod send_buffer;

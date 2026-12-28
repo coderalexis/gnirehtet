@@ -53,36 +53,53 @@ const OPTION_MSS: u8 = 2;
 const OPTION_MSS_LENGTH: u8 = 4;
 const OPTION_WINDOW_SCALE: u8 = 3;
 const OPTION_WINDOW_SCALE_LENGTH: u8 = 3;
+const OPTION_SACK_PERMITTED: u8 = 4;
+const OPTION_SACK: u8 = 5;
 // RFC 7323: the shift count must be limited to 14
 const MAX_WINDOW_SHIFT: u8 = 14;
 
-/// Find the window scale option (RFC 7323) in a raw TCP header, and return its shift count.
-pub fn parse_window_shift(raw: &[u8]) -> Option<u8> {
-    if raw.len() < 20 {
-        return None;
-    }
-    let header_length = usize::from(raw[12] >> 4) * 4;
-    let options = raw.get(20..header_length)?;
-    let mut i = 0;
-    while i < options.len() {
-        match options[i] {
-            OPTION_END => break,
-            OPTION_NOP => i += 1,
-            kind => {
-                let length = usize::from(*options.get(i + 1)?);
-                if length < 2 || i + length > options.len() {
-                    // malformed option
-                    break;
+/// Iterate over the options of a raw TCP header (their kind and their value), up to the first
+/// malformed one.
+fn parse_options(raw: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    let header_length = raw.get(12).map_or(0, |byte| usize::from(byte >> 4) * 4);
+    let mut options = raw.get(20..header_length).unwrap_or(&[]);
+    std::iter::from_fn(move || {
+        while let Some((&kind, tail)) = options.split_first() {
+            match kind {
+                OPTION_END => return None,
+                OPTION_NOP => options = tail,
+                _ => {
+                    let length = usize::from(*tail.first()?);
+                    let value = options.get(2..length)?;
+                    options = &options[length..];
+                    return Some((kind, value));
                 }
-                if kind == OPTION_WINDOW_SCALE && length == usize::from(OPTION_WINDOW_SCALE_LENGTH)
-                {
-                    return Some(options[i + 2].min(MAX_WINDOW_SHIFT));
-                }
-                i += length;
             }
         }
-    }
-    None
+        None
+    })
+}
+
+/// Find the window scale option (RFC 7323) in a raw TCP header, and return its shift count.
+pub fn parse_window_shift(raw: &[u8]) -> Option<u8> {
+    parse_options(raw)
+        .find(|(kind, value)| *kind == OPTION_WINDOW_SCALE && value.len() == 1)
+        .map(|(_, value)| value[0].min(MAX_WINDOW_SHIFT))
+}
+
+/// Indicate whether a raw TCP header contains the option allowing the selective acknowledgements
+/// (RFC 2018).
+pub fn parse_sack_permitted(raw: &[u8]) -> bool {
+    parse_options(raw).any(|(kind, value)| kind == OPTION_SACK_PERMITTED && value.is_empty())
+}
+
+/// Return the ranges of sequence numbers (the end is excluded) of the selective acknowledgements
+/// (RFC 2018) of a raw TCP header.
+pub fn parse_sack(raw: &[u8]) -> impl Iterator<Item = (u32, u32)> + '_ {
+    parse_options(raw)
+        .filter(|(kind, _)| *kind == OPTION_SACK)
+        .flat_map(|(_, value)| value.as_chunks::<8>().0)
+        .map(|block| (BigEndian::read_u32(block), BigEndian::read_u32(&block[4..])))
 }
 
 /// Build the maximum segment size option to be appended to a TCP header.
@@ -100,6 +117,10 @@ pub fn window_scale_option(shift: u8) -> [u8; 4] {
         shift,
     ]
 }
+
+/// Option allowing the client to send selective acknowledgements (padded to 4 bytes), to be appended
+/// to a TCP header.
+pub const SACK_PERMITTED_OPTION: [u8; 4] = [OPTION_NOP, OPTION_NOP, OPTION_SACK_PERMITTED, 2];
 
 pub const TCP_MIN_HEADER_LENGTH: usize = 20;
 
@@ -892,5 +913,36 @@ mod tests {
         options.extend_from_slice(&window_scale_option(5));
         let raw = create_header_with_options(&options);
         assert_eq!(Some(5), parse_window_shift(&raw));
+    }
+
+    #[test]
+    fn sack_options() {
+        let header = |options: &[u8]| {
+            let mut raw = vec![0; 20];
+            raw[12] = ((20 + options.len()) as u8 / 4) << 4;
+            raw.extend(options);
+            raw
+        };
+        // options of the SYN of an Android device: MSS, SACK permitted, timestamps, window scale
+        let syn = [
+            2, 4, 0x3f, 0xd8, 4, 2, 8, 10, 0, 0, 0, 1, 0, 0, 0, 0, 1, 3, 3, 9,
+        ];
+        assert!(parse_sack_permitted(&header(&syn)));
+        assert_eq!(Some(9), parse_window_shift(&header(&syn)));
+        assert_eq!(0, parse_sack(&header(&syn)).count());
+        assert!(!parse_sack_permitted(&header(&[])));
+        assert!(!parse_sack_permitted(&[]));
+
+        let sack = [
+            1, 1, 5, 18, 0, 0, 0, 1, 0, 0, 0, 2, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 3,
+        ];
+        let ranges: Vec<_> = parse_sack(&header(&sack)).collect();
+        assert_eq!([(1, 2), (0xffff_ffff, 3)], ranges[..]);
+        assert!(!parse_sack_permitted(&header(&sack)));
+
+        // malformed options
+        for options in [[5, 0, 0, 0], [5, 1, 0, 0], [5, 10, 0, 0], [1, 1, 1, 5]] {
+            assert_eq!(0, parse_sack(&header(&options)).count());
+        }
     }
 }

@@ -35,6 +35,7 @@ use super::ip_header::IpHeader;
 use super::ip_packet::{IpPacket, MAX_PACKET_LENGTH};
 use super::packet_source::PacketSource;
 use super::packetizer::Packetizer;
+use super::retransmission::{Range, Retransmission};
 use super::selector::Selector;
 use super::send_buffer::SendBuffer;
 use super::stream_buffer::StreamBuffer;
@@ -64,17 +65,13 @@ const _: () = assert!((WINDOW as usize) << WINDOW_SHIFT <= CLIENT_TO_NETWORK_CAP
 //
 // The client may drop incoming packets when too many are received in a burst, even within its
 // window (the queues of its network stack are bounded by the memory used by the packets, which is
-// bigger than their payload). The lost data are retransmitted, but everything following them too
-// (go-back-N), and the relay has no congestion control: it is far more efficient not to trigger
-// losses. This is also the maximum amount of memory used to store the unacknowledged data of a
+// bigger than their payload). The lost data are retransmitted, but the relay has no congestion
+// control: it is far more efficient not to trigger losses. This is also the maximum amount of memory used to store the unacknowledged data of a
 // connection.
 const MAX_CLIENT_WINDOW: u32 = 1024 * 1024;
 
 // Maximum number of bytes read from the network socket at once
 const READ_CHUNK_SIZE: usize = 64 * 1024;
-
-// Number of duplicate ACKs indicating that a packet has been lost (RFC 5681)
-const DUP_ACKS_THRESHOLD: u8 = 3;
 
 // Delay without any acknowledgement after which the unacknowledged data are retransmitted. It is
 // doubled on every consecutive timeout.
@@ -131,14 +128,10 @@ pub struct TcpConnection {
     // to be retransmitted. The first byte has sequence number tcb.their_acknowledgement_number, and
     // the next byte to send has sequence number tcb.sequence_number.
     send_buffer: SendBuffer,
-    // sequence number following the last byte (or FIN) ever sent
-    send_max: Wrapping<u32>,
+    // what must be sent again
+    retransmission: Retransmission,
     // the network socket reached EOF (or must not be read anymore)
     network_eof: bool,
-    // the FIN must be sent again once the retransmitted data are sent
-    fin_to_resend: bool,
-    // number of consecutive duplicate ACKs received
-    dup_acks: u8,
     // registered to the client as a pending packet source
     pending: bool,
     // last time a packet was received from the client
@@ -171,6 +164,8 @@ struct Tcb {
     // shift count to apply to the window of the client (RFC 7323), None if the window scale option
     // is not negotiated
     client_window_shift: Option<u8>,
+    // the client reports the data received out of order (RFC 2018)
+    client_sack: bool,
 }
 
 // See RFC793: <https://tools.ietf.org/html/rfc793#page-23>
@@ -223,6 +218,7 @@ impl Tcb {
             client_window: 0,
             client_raw_window: 0,
             client_window_shift: None,
+            client_sack: false,
         }
     }
 
@@ -287,10 +283,8 @@ impl TcpConnection {
             client_to_network: StreamBuffer::new(CLIENT_TO_NETWORK_CAPACITY),
             network_to_client: packetizer,
             send_buffer: SendBuffer::new(max_client_window() as usize),
-            send_max: Wrapping(0),
+            retransmission: Retransmission::default(),
             network_eof: false,
-            fin_to_resend: false,
-            dup_acks: 0,
             pending: false,
             last_packet: Instant::now(),
             last_progress: Instant::now(),
@@ -573,7 +567,7 @@ impl TcpConnection {
         self.tcb.sequence_number += Wrapping(1); // SYN counts for 1 byte
                                                  // nothing is waiting for an acknowledgement yet
         self.tcb.their_acknowledgement_number = self.tcb.sequence_number.0;
-        self.send_max = self.tcb.sequence_number;
+        self.retransmission = Retransmission::new(self.tcb.sequence_number.0);
         Ok(())
     }
 
@@ -602,7 +596,8 @@ impl TcpConnection {
     /// segments of the default size (536 bytes).
     ///
     /// If the client supports window scaling (RFC 7323), then it also includes the window scale
-    /// option, which enables it in both directions.
+    /// option, which enables it in both directions. Likewise for the selective acknowledgements
+    /// (RFC 2018), but the relay only makes use of the ones received from the client.
     fn send_syn_ack_to_client(&mut self, selector: &mut Selector) {
         let flags = tcp_header::FLAG_SYN | tcp_header::FLAG_ACK;
         Self::update_headers(&mut self.network_to_client, &self.tcb, flags);
@@ -610,6 +605,9 @@ impl TcpConnection {
         let mut options = tcp_header::mss_option(self.max_payload_length() as u16).to_vec();
         if self.tcb.client_window_shift.is_some() {
             options.extend_from_slice(&tcp_header::window_scale_option(WINDOW_SHIFT));
+        }
+        if self.tcb.client_sack {
+            options.extend_from_slice(&tcp_header::SACK_PERMITTED_OPTION);
         }
         cx_debug!(
             target: TAG,
@@ -675,39 +673,8 @@ impl TcpConnection {
         if self.closed || !self.tcb.state.is_connected() {
             return;
         }
-        loop {
-            let offset = self.sent_len();
-            let unsent = self.send_buffer.len().saturating_sub(offset);
-            let window = self.tcb.remaining_client_window() as usize;
-            let len = cmp::min(cmp::min(unsent, window), self.max_payload_length());
-            if len == 0 {
-                break;
-            }
-            Self::update_headers(
-                &mut self.network_to_client,
-                &self.tcb,
-                tcp_header::FLAG_ACK | tcp_header::FLAG_PSH,
-            );
-            let first_retransmission = offset == 0 && self.has_unacknowledged();
-            let sent = if self
-                .forced_loss
-                .must_lose(self.tcb.sequence_number.0, first_retransmission)
-            {
-                // pretend that the packet has been sent
-                cx_debug!(target: TAG, self.id, "Dropping a packet (testing)");
-                true
-            } else {
-                let mut source = &self.send_buffer.slice_from(offset)[..len];
-                let ip_packet = self
-                    .network_to_client
-                    .packetize_read(&mut source, Some(len))
-                    .expect("Reading from memory cannot fail")
-                    .expect("The payload is not empty");
-                client_channel
-                    .send_stream_data_to_client(selector, &ip_packet)
-                    .is_ok()
-            };
-            if !sent {
+        while let Some(range) = self.next_range() {
+            if !self.send_range(selector, client_channel, range) {
                 // the client buffer is full: it will call back once some space is available
                 if !self.pending {
                     self.pending = true;
@@ -716,28 +683,111 @@ impl TcpConnection {
                 }
                 return;
             }
-            cx_debug!(
-                target: TAG,
-                self.id,
-                "Packet ({} bytes) sent to client {}",
-                len,
-                self.tcb.numbers()
-            );
-            self.data_packets += 1;
-            if self.is_retransmitting() {
-                self.retransmitted_packets += 1;
-            }
-            self.advance_sequence_number(len as u32);
         }
 
-        if self.network_eof && self.sent_len() >= self.send_buffer.len() {
+        if self.network_eof
+            && self.tcb.fin_sequence_number.is_none()
+            && self.sent_len() >= self.send_buffer.len()
+        {
             // all the data are sent
-            if self.tcb.fin_sequence_number.is_none() {
-                self.send_fin(selector, client_channel);
-            } else if self.fin_to_resend {
-                self.resend_fin(selector, client_channel);
+            self.send_fin(selector, client_channel);
+        }
+    }
+
+    /// Next data (or FIN) to send: the lost ones first, then the ones not sent yet, within the
+    /// limits of the client window.
+    //
+    // Inlining this function and send_range() into flush_to() makes the downloads ~8% slower
+    // (measured on x86-64).
+    #[inline(never)]
+    fn next_range(&self) -> Option<Range> {
+        let max_length = self.max_payload_length() as u32;
+        let base = self.tcb.their_acknowledgement_number;
+        if let Some(mut range) = self.retransmission.next_lost(max_length) {
+            if self.tcb.fin_sequence_number == Some(range.start) {
+                return Some(range);
+            }
+            // the FIN is sent separately
+            let window_end = cmp::min(self.tcb.client_window, self.send_buffer.len() as u32);
+            let end = cmp::min(range.end.wrapping_sub(base), window_end);
+            if range.start.wrapping_sub(base) < end {
+                range.end = base.wrapping_add(end);
+                return Some(range);
             }
         }
+        let unsent = self.send_buffer.len().saturating_sub(self.sent_len()) as u32;
+        let window = self.tcb.remaining_client_window();
+        let len = cmp::min(cmp::min(unsent, window), max_length);
+        let start = self.tcb.sequence_number.0;
+        (len > 0).then(|| Range {
+            start,
+            end: start.wrapping_add(len),
+        })
+    }
+
+    /// Send data (or the FIN again) to the client channel.
+    ///
+    /// Return false if the client buffer is full.
+    #[inline(never)]
+    fn send_range(
+        &mut self,
+        selector: &mut Selector,
+        client_channel: &mut ClientChannel,
+        range: Range,
+    ) -> bool {
+        if self.tcb.fin_sequence_number == Some(range.start) {
+            self.resend_fin(selector, client_channel);
+            self.retransmission.on_resent(range);
+            return true;
+        }
+        let retransmitted = range.start != self.tcb.sequence_number.0;
+        let offset = range
+            .start
+            .wrapping_sub(self.tcb.their_acknowledgement_number) as usize;
+        let len = range.end.wrapping_sub(range.start) as usize;
+        Self::update_headers(
+            &mut self.network_to_client,
+            &self.tcb,
+            tcp_header::FLAG_ACK | tcp_header::FLAG_PSH,
+        );
+        self.set_header_sequence_number(range.start);
+        if self
+            .forced_loss
+            .must_lose(range.start, retransmitted && offset == 0)
+        {
+            // pretend that the packet has been sent
+            cx_debug!(target: TAG, self.id, "Dropping a packet (testing)");
+        } else {
+            let mut source = &self.send_buffer.slice_from(offset)[..len];
+            let ip_packet = self
+                .network_to_client
+                .packetize_read(&mut source, Some(len))
+                .expect("Reading from memory cannot fail")
+                .expect("The payload is not empty");
+            if client_channel
+                .send_stream_data_to_client(selector, &ip_packet)
+                .is_err()
+            {
+                return false;
+            }
+        }
+        cx_debug!(
+            target: TAG,
+            self.id,
+            "Packet {} ({} bytes{}) sent to client {}",
+            range.start,
+            len,
+            if retransmitted { ", again" } else { "" },
+            self.tcb.numbers()
+        );
+        self.data_packets += 1;
+        if retransmitted {
+            self.retransmitted_packets += 1;
+            self.retransmission.on_resent(range);
+        } else {
+            self.advance_sequence_number(len as u32);
+        }
+        true
     }
 
     /// Maximum number of bytes of data per packet, in both directions (it depends on the IP version).
@@ -753,7 +803,7 @@ impl TcpConnection {
 
     /// Whether some data (or the FIN) sent to the client are not acknowledged.
     fn has_unacknowledged(&self) -> bool {
-        self.send_max.0 != self.tcb.their_acknowledgement_number
+        self.tcb.sequence_number.0 != self.tcb.their_acknowledgement_number
     }
 
     /// Increment the sequence number once data (or a FIN) are sent.
@@ -764,65 +814,39 @@ impl TcpConnection {
             self.rto = INITIAL_RTO;
         }
         self.tcb.sequence_number += Wrapping(len);
-        if !self.is_retransmitting() {
-            self.send_max = self.tcb.sequence_number;
-        }
+        self.retransmission.on_sent(self.tcb.sequence_number.0);
     }
 
-    /// Whether the next byte to send has already been sent.
-    fn is_retransmitting(&self) -> bool {
-        ((self.tcb.sequence_number - self.send_max).0 as i32) < 0
-    }
-
-    /// Handle the acknowledgement number of a packet received from the client.
+    /// Handle the acknowledgement number of a packet received from the client, and the ranges of
+    /// data received out of order it reports (RFC 2018).
     ///
     /// `duplicate_candidate` must be false if the packet may not be considered as a duplicate ACK
     /// (it has a payload, a SYN or FIN flag, or it updates the window).
-    fn handle_acknowledgement_number(&mut self, ack: u32, duplicate_candidate: bool) {
+    ///
+    /// The lost data are actually sent again by the next call to `flush_to()`.
+    fn handle_acknowledgement_number(
+        &mut self,
+        ack: u32,
+        sacked: &[Range],
+        duplicate_candidate: bool,
+    ) {
         let base = Wrapping(self.tcb.their_acknowledgement_number);
         let acked = (Wrapping(ack) - base).0;
-        let unacknowledged = (self.send_max - base).0;
-        if acked == 0 {
-            if duplicate_candidate && unacknowledged > 0 {
-                self.dup_acks = self.dup_acks.saturating_add(1);
-                if self.dup_acks == DUP_ACKS_THRESHOLD {
-                    cx_debug!(
-                        target: TAG,
-                        self.id,
-                        "{} duplicate ACKs, retransmitting from {}",
-                        self.dup_acks,
-                        ack
-                    );
-                    self.retransmit();
-                }
-            }
-            return;
-        }
-        if acked > unacknowledged {
+        if acked > (self.tcb.sequence_number - base).0 {
             // acknowledgement of data never sent (or an obsolete packet), ignore it
             return;
         }
-
+        let max_length = self.max_payload_length() as u32;
+        let progress = self
+            .retransmission
+            .on_ack(ack, sacked, duplicate_candidate, max_length);
         self.tcb.their_acknowledgement_number = ack;
         // the FIN is acknowledged like a byte, but it is not stored in the buffer
         self.send_buffer
             .consume(cmp::min(acked as usize, self.send_buffer.len()));
-        if (Wrapping(ack) - self.tcb.sequence_number).0 as i32 > 0 {
-            // during a retransmission, the client acknowledges data it had already received
-            self.tcb.sequence_number = Wrapping(ack);
-        }
-        self.dup_acks = 0;
-        self.last_progress = Instant::now();
-        self.rto = INITIAL_RTO;
-    }
-
-    /// Send again all the data which are not acknowledged by the client (go-back-N).
-    ///
-    /// The data are actually sent by the next call to `flush_to()`.
-    fn retransmit(&mut self) {
-        self.tcb.sequence_number = Wrapping(self.tcb.their_acknowledgement_number);
-        if self.tcb.fin_sequence_number.is_some() {
-            self.fin_to_resend = true;
+        if progress {
+            self.last_progress = Instant::now();
+            self.rto = INITIAL_RTO;
         }
     }
 
@@ -843,15 +867,21 @@ impl TcpConnection {
         cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
     }
 
-    /// Send the FIN again, after a retransmission of the data preceding it.
+    /// Send the FIN again.
     fn resend_fin(&mut self, selector: &mut Selector, client_channel: &mut ClientChannel) {
-        self.fin_to_resend = false;
+        // the FIN has the last sequence number
+        self.tcb.sequence_number -= Wrapping(1);
         self.reply_empty_packet_to_client(
             selector,
             client_channel,
             tcp_header::FLAG_FIN | tcp_header::FLAG_ACK,
         );
-        self.advance_sequence_number(1); // FIN counts for 1 byte
+        self.tcb.sequence_number += Wrapping(1);
+    }
+
+    fn set_header_sequence_number(&mut self, sequence_number: u32) {
+        let transport_header = self.network_to_client.transport_header_mut();
+        Self::tcp_header_of_transport_mut(transport_header).set_sequence_number(sequence_number);
     }
 
     #[inline]
@@ -960,8 +990,12 @@ impl TcpConnection {
                     .payload()
                     .is_some_and(|payload| !payload.is_empty());
                 let duplicate_candidate = !has_payload && !window_updated && !tcp_header.is_fin();
+                let sacked: Vec<_> = tcp_header::parse_sack(tcp_header.raw())
+                    .map(|(start, end)| Range { start, end })
+                    .collect();
                 self.handle_acknowledgement_number(
                     tcp_header.acknowledgement_number(),
+                    &sacked,
                     duplicate_candidate,
                 );
             }
@@ -1001,6 +1035,7 @@ impl TcpConnection {
                 self.tcb.acknowledgement_number
             );
             self.tcb.client_window_shift = tcp_header::parse_window_shift(tcp_header.raw());
+            self.tcb.client_sack = tcp_header::parse_sack_permitted(tcp_header.raw());
             self.tcb.set_syn_client_window(tcp_header.window());
             self.tcb.state = TcpState::SynSent;
             cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -1292,8 +1327,7 @@ impl Connection for TcpConnection {
         );
         self.last_progress = now;
         self.rto = cmp::min(self.rto * 2, MAX_RTO);
-        self.dup_acks = 0;
-        self.retransmit();
+        self.retransmission.on_timeout();
         self.flush_to(selector, client_channel);
         self.update_interests(selector);
     }

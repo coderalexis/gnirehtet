@@ -44,6 +44,8 @@ const UDP: u8 = 17;
 const WINDOW: u16 = 0xffff;
 // maximum segment size, NOP, window scale
 const SYN_OPTIONS: [u8; 8] = [2, 4, 0x3f, 0xd8, 1, 3, 3, 6];
+// the same, with SACK permitted
+const SYN_OPTIONS_SACK: [u8; 12] = [2, 4, 0x3f, 0xd8, 1, 3, 3, 6, 1, 1, 4, 2];
 
 /// Addresses used by the tests.
 #[derive(Clone, Copy)]
@@ -359,8 +361,12 @@ impl TcpClient {
     }
 
     fn connect(network: Network, port: u16) -> Self {
+        Self::connect_with_options(network, port, &SYN_OPTIONS)
+    }
+
+    fn connect_with_options(network: Network, port: u16, options: &[u8]) -> Self {
         let mut tcp_client = Self::new(network, port);
-        tcp_client.send(SYN, &SYN_OPTIONS, &[]);
+        tcp_client.send(SYN, options, &[]);
         let syn_ack = tcp_client.receive();
         assert_eq!(SYN | ACK, syn_ack.flags());
         tcp_client.acknowledgement_number = syn_ack.sequence_number().wrapping_add(1);
@@ -413,12 +419,14 @@ impl TcpClient {
     /// Receive a stream like a real TCP implementation, but pretend that some packets are lost.
     ///
     /// The packets received out of order are kept, and every received packet is acknowledged, which
-    /// generates duplicate ACKs after a loss.
+    /// generates duplicate ACKs after a loss. If `sack` is set, they also report the last range of
+    /// data received.
     ///
     /// `is_lost` is called for every packet, with the number of packets received before.
     fn receive_with_losses<F: Fn(usize) -> bool>(
         &mut self,
         length: usize,
+        sack: bool,
         is_lost: F,
     ) -> LossyTransfer {
         let start = self.acknowledgement_number;
@@ -455,7 +463,17 @@ impl TcpClient {
                 acknowledged += 1;
             }
             self.acknowledgement_number = start.wrapping_add(acknowledged as u32);
-            self.send(ACK, &[], &[]);
+            let mut options = Vec::new();
+            if sack && offset > acknowledged {
+                let first = data[..offset].iter().rposition(Option::is_none).unwrap() + 1;
+                let last = data[end..].iter().position(Option::is_none);
+                let range = [first, last.map_or(length, |i| end + i)];
+                options.extend([1, 1, 5, 10]);
+                for position in range {
+                    options.extend(start.wrapping_add(position as u32).to_be_bytes());
+                }
+            }
+            self.send(ACK, &options, &[]);
         }
         transfer.data = data.into_iter().map(Option::unwrap).collect();
         transfer
@@ -521,7 +539,14 @@ fn tcp_syn_ack(network: Network) {
     assert!(packet.payload().is_empty());
     assert_eq!(network.header_length + 28, packet.raw.len());
 
-    // the client does not support it
+    // the client also supports SACK
+    let mut tcp_client = TcpClient::new(network, port);
+    tcp_client.send(SYN, &SYN_OPTIONS_SACK, &[]);
+    let packet = tcp_client.receive();
+    let expected = [2, 4, mss[0], mss[1], 1, 3, 3, 2, 1, 1, 4, 2];
+    assert_eq!(expected, packet.tcp_options());
+
+    // the client does not support any of them
     let (port, _receiver) = start_server(network, read_all);
     let mut tcp_client = TcpClient::new(network, port);
     tcp_client.send(SYN, &[], &[]);
@@ -646,13 +671,35 @@ fn tcp_retransmission_after_duplicate_acks(network: Network) {
         read_all(stream)
     });
     let mut tcp_client = TcpClient::connect(network, port);
-    let transfer = tcp_client.receive_with_losses(LENGTH, |count| count == 2);
+    let transfer = tcp_client.receive_with_losses(LENGTH, false, |count| count == 2);
     assert!(create_data(LENGTH) == transfer.data);
     assert_eq!(1, transfer.lost);
     assert!(transfer.retransmitted > 0);
     // far before the timeout
     let delay = transfer.first_retransmission.unwrap() - transfer.first_loss.unwrap();
     assert!(delay < Duration::from_millis(400), "{:?}", delay);
+}
+
+/// Only the lost packets are sent again, not the ones following them.
+fn tcp_retransmission_of_lost_packets_only(network: Network) {
+    const LENGTH: usize = 2_000_000;
+    // the last packets are received, so that every loss is detected without timeout
+    let is_lost = |count| count % 20 == 3 && count < 100;
+    for options in [&SYN_OPTIONS[..], &SYN_OPTIONS_SACK] {
+        let (port, _receiver) = start_server(network, |mut stream| {
+            stream.write_all(&create_data(LENGTH)).unwrap();
+            read_all(stream)
+        });
+        let mut tcp_client = TcpClient::connect_with_options(network, port, options);
+        // limit the number of packets in transit
+        tcp_client.window = 0x1000;
+        tcp_client.send(ACK, &[], &[]);
+        let sack = options.len() > SYN_OPTIONS.len();
+        let transfer = tcp_client.receive_with_losses(LENGTH, sack, is_lost);
+        assert!(create_data(LENGTH) == transfer.data);
+        assert_eq!(5, transfer.lost);
+        assert_eq!(5, transfer.retransmitted, "SACK: {sack}");
+    }
 }
 
 /// Many packets are lost, including some retransmitted ones.
@@ -663,7 +710,7 @@ fn tcp_retransmission_of_many_packets(network: Network) {
         read_all(stream)
     });
     let mut tcp_client = TcpClient::connect(network, port);
-    let transfer = tcp_client.receive_with_losses(LENGTH, |count| count % 11 == 10);
+    let transfer = tcp_client.receive_with_losses(LENGTH, false, |count| count % 11 == 10);
     assert!(create_data(LENGTH) == transfer.data);
     assert!(transfer.lost > 10);
     assert!(transfer.retransmitted >= transfer.lost);
@@ -950,6 +997,7 @@ tests!(
     tcp_stray_packet,
     tcp_transfer,
     tcp_retransmission_after_duplicate_acks,
+    tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,
     tcp_retransmission_after_timeout,
     udp_echo,
@@ -968,6 +1016,7 @@ tests!(
     tcp_stray_packet,
     tcp_transfer,
     tcp_retransmission_after_duplicate_acks,
+    tcp_retransmission_of_lost_packets_only,
     tcp_retransmission_of_many_packets,
     tcp_retransmission_after_timeout,
     udp_echo,

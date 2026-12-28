@@ -49,7 +49,7 @@ Estado (diciembre de 2026):
 - Puerto por defecto: `31416`.
 
 ### TCP del relay
-- El relay es un extremo TCP frente al teléfono: opción MSS y escalado de ventana en el SYN/ACK, búfer de envío (`SendBuffer`), retransmisión rápida con 3 ACK duplicados y por temporizador (RTO de 500 ms que se duplica hasta 8 s), recorrido periódico `tick` cada 200 ms.
+- El relay es un extremo TCP frente al teléfono: opción MSS y escalado de ventana en el SYN/ACK, búfer de envío (`SendBuffer`), retransmisión solo de lo perdido según los avisos SACK del teléfono (`Retransmission`; sin SACK, con 3 ACK duplicados y de uno en uno) y por temporizador (RTO de 500 ms que se duplica hasta 8 s), recorrido periódico `tick` cada 200 ms.
 - Hasta 1 MiB de datos en tránsito por conexión hacia el teléfono.
 - En el búfer hacia el cliente, los datos TCP solo pueden ocupar 64 KB (`STREAM_DATA_CAPACITY`); el resto queda para datagramas y paquetes de control. Subirlo aumenta la latencia bajo carga sin ganar velocidad (medido: ~120 ms → ~35 ms al bajarlo).
 - `TCP_NODELAY` en los sockets hacia la red (en Windows solo puede activarse después de conectar).
@@ -110,7 +110,7 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 - `adb.rs` (búsqueda de adb), `adb_monitor.rs` (seguimiento de dispositivos), `starting_devices.rs`, `install_adb.rs`, `zip.rs`.
 - `status.rs`, `status_report.rs`, `system_dns.rs`, `ipv6.rs` (activación y comprobación de salida IPv6), `routes.rs` (validación).
 - `relay/relay.rs` (bucle de eventos con `mio` y `tick`), `relay/selector.rs`, `relay/tunnel_server.rs`, `relay/client.rs` (búferes hacia el cliente), `relay/router.rs`.
-- `relay/tcp_connection.rs` (**una sola lógica TCP para IPv4 e IPv6**), `relay/send_buffer.rs`, `relay/udp_connection.rs`, `relay/forced_loss.rs`.
+- `relay/tcp_connection.rs` (**una sola lógica TCP para IPv4 e IPv6**), `relay/send_buffer.rs`, `relay/retransmission.rs` (qué hay que reenviar), `relay/udp_connection.rs`, `relay/forced_loss.rs`.
 - `relay/ip_packet.rs`, `ip_packet_buffer.rs`, `ipv4_*.rs`, `ipv6_*.rs`, `tcp_header.rs`, `udp_header.rs`, `transport_header.rs`, `packetizer.rs`.
 - `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias. `tests/install_adb.rs`.
 

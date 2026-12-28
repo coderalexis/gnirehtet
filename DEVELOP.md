@@ -836,8 +836,8 @@ of the first packet received.
 However, contrary to UDP, TCP must provide reliable delivery. In particular,
 lost packets have to be retransmitted. Nonetheless, we can take advantage of the
 two TCP we are proxifying, so that we can provide reliability by delegating the
-retransmission mechanism to them. In fact, it is sufficient to guarantee that
-**we cannot lose packets from network to device**.
+retransmission mechanism to them, as long as **we do not lose packets from network
+to device**.
 
 Indeed, any packet written to a TCP channel is safe, since it will be managed by
 the TCP implementation from the system. Losing a raw IP packet received from the
@@ -846,8 +846,7 @@ to retransmit it. Therefore, **dropping packets from device to network does not
 break the connection**.
 
 On the other hand, once we retrieved a packet from a TCP channel from the
-network, we are responsible for it. Would it be dropped, there would be no way
-to recover the connection.
+network, we are responsible for it.
 
 As far as I know, there are only two possible causes of packet loss for which we
 are responsible:
@@ -862,12 +861,30 @@ number is [out-of-the-window][flow control].
 
 [flow control]: https://en.wikipedia.org/wiki/Transmission_Control_Protocol#Flow_control
 
-Therefore, by [contraposition], if we guarantee that we never retrieve a packet
-that we won't be able to store, and that we provide a valid checksum and respect
-the client TCP window, then **we won't lose any packet without implementing any
-retransmission mechanism**.
+Therefore, we never retrieve a packet that we won't be able to store, we provide a
+valid checksum and we respect the client TCP window.
 
-[contraposition]: https://en.wikipedia.org/wiki/Contraposition
+However, this is not sufficient: the device may also drop valid packets, for example
+if it receives too many of them in a burst. So the data are stored (in `SendBuffer`)
+until the device acknowledges them, and [`Retransmission`][rust/retransmission] decides
+what must be sent again:
+
+ - The device reports the data received after a missing packet ([SACK]). The tunnel
+   neither loses nor reorders the packets, so if some data have been received, then
+   everything sent before and not received has been dropped by the device. Only
+   that is sent again, without waiting for several duplicate ACKs.
+ - If the device does not support SACK, the first missing packet is sent again after 3
+   duplicate ACKs, then the next one once it is acknowledged ([NewReno]).
+ - If nothing is acknowledged for 500 ms (doubled on every consecutive timeout, up to
+   8 seconds), everything not received is sent again.
+
+Sending again data that the device already has must be avoided: it replies by duplicate
+ACKs, which look like a new loss. There is no congestion control: the tunnel already
+limits the throughput, and at most 1 MiB is in transit per connection.
+
+[rust/retransmission]: relay-rust/src/relay/retransmission.rs
+[SACK]: https://tools.ietf.org/html/rfc2018
+[NewReno]: https://tools.ietf.org/html/rfc6582
 
 To prevent retrieving a packet while our buffers are full, we indicate that we
 are not interested in reading ([`interest`][mio/reregister]) the TCP channel when some

@@ -20,8 +20,8 @@
 /// retransmission triggered by duplicate ACKs and one triggered by a timeout (when the
 /// retransmitted packet is lost too) are tested.
 ///
-/// However, all the packets following a lost one are sent again (go-back-N), so if their number is
-/// a multiple of the interval, the very same packet would be lost on every retransmission, and the
+/// However, all the packets not received are sent again after a timeout, so if their number is a
+/// multiple of the interval, the very same packet would be lost on every retransmission, and the
 /// connection would be blocked forever. Therefore, the first packet which is not acknowledged may
 /// be lost at most once when it is retransmitted: every second retransmission is guaranteed to
 /// make progress.
