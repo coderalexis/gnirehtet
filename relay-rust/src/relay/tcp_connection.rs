@@ -881,6 +881,9 @@ impl TcpConnection {
 
     /// Send an empty packet having an old sequence number: the client must reply with an ACK, which
     /// contains its current window.
+    // Not inlined, this makes the downloads slower.
+    #[cold]
+    #[inline(never)]
     fn probe_window(&mut self, selector: &mut Selector, client_channel: &mut ClientChannel) {
         cx_debug!(target: TAG, self.id, "The client window is closed, probing");
         let sequence_number = self.tcb.sequence_number;
@@ -1073,6 +1076,9 @@ impl TcpConnection {
         }
     }
 
+    // Not inlined, this makes the downloads slower.
+    #[cold]
+    #[inline(never)]
     fn handle_duplicate_syn(
         &mut self,
         selector: &mut Selector,
