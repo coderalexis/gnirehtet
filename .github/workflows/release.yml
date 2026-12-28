@@ -174,8 +174,8 @@ jobs:
           path: out/
           if-no-files-found: error
 
-  app-and-relay-java:
-    name: Android app and Java relay
+  app:
+    name: Android app
     needs: prepare
     runs-on: ubuntu-latest
     steps:
@@ -196,21 +196,7 @@ jobs:
 
       # the release key is not available here: the application is signed by the next job
       - name: Build
-        run: ./gradlew :relay-java:assembleRelease :app:assembleRelease :app:assembleDebug
-
-      - name: Check the Java relay
-        run: |
-          mkdir java
-          cp relay-java/build/libs/gnirehtet.jar java/
-          python3 scripts/check-relay.py --name java --target java --built native --run \
-            --info java/build-info.json java -jar java/gnirehtet.jar
-
-      - name: Upload the Java relay
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: relay-java
-          path: java/
-          if-no-files-found: error
+        run: ./gradlew :app:assembleRelease :app:assembleDebug
 
       - name: Upload the unsigned application
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -230,7 +216,7 @@ jobs:
   # This job does not execute anything from the repository or from its dependencies.
   sign:
     name: Sign the application
-    needs: [prepare, app-and-relay-java]
+    needs: [prepare, app]
     if: needs.prepare.outputs.mode == 'signed-test' || needs.prepare.outputs.mode == 'release'
     runs-on: ubuntu-latest
     environment: release
@@ -271,11 +257,11 @@ jobs:
 
   package:
     name: Package
-    needs: [prepare, relay-rust, app-and-relay-java, sign]
+    needs: [prepare, relay-rust, app, sign]
     # The macOS builds may be missing, so the result of relay-rust is not checked here:
     # the presence of the other ones is checked below.
     if: >-
-      ${{ !cancelled() && needs.app-and-relay-java.result == 'success' &&
+      ${{ !cancelled() && needs.app.result == 'success' &&
       (needs.sign.result == 'success' || needs.prepare.outputs.mode == 'unsigned-test') }}
     runs-on: ubuntu-latest
     env:
@@ -328,7 +314,7 @@ jobs:
           done
           [ "$MODE" != unsigned-test ] || args+=(--unsigned-test)
           python3 scripts/package-release.py --version "$VERSION" --out dist --report report.md \
-            --apk "$APK" --jar artifacts/relay-java/gnirehtet.jar "${args[@]}"
+            --apk "$APK" "${args[@]}"
           (cd dist && sha256sum --check --strict SHA256SUMS)
           for archive in dist/*.zip; do
             for file in LICENSE gnirehtet.apk; do

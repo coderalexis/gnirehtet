@@ -19,7 +19,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_GRADLE = "app/build.gradle"
 CARGO_TOML = "relay-rust/Cargo.toml"
 RUST_MAIN = "relay-rust/src/main.rs"
-JAVA_MAIN = "relay-java/src/main/java/com/genymobile/gnirehtet/Main.java"
 
 
 class ReleaseError(Exception):
@@ -43,10 +42,8 @@ def app_version_code():
     return find(APP_GRADLE, r"^\s*versionCode\s*=\s*(\d+)")
 
 
-def required_version_code(flavor):
-    """Return the version code of the application required by a relay server ("rust" or "java")."""
-    if flavor == "java":
-        return find(JAVA_MAIN, r'String REQUIRED_APK_VERSION_CODE = "(\d+)";')
+def required_version_code():
+    """Return the version code of the application required by the relay server."""
     return find(RUST_MAIN, r'const REQUIRED_APK_VERSION_CODE: &str = "(\d+)";')
 
 
@@ -55,14 +52,13 @@ def check_sources():
     name = app_version_name()
     cargo = find(CARGO_TOML, r'^version = "([^"]+)"')
     if cargo != name:
-        raise ReleaseError("The version of the Rust relay server (%s) is not the one of the application (%s)"
+        raise ReleaseError("The version of the relay server (%s) is not the one of the application (%s)"
                            % (cargo, name))
     code = app_version_code()
-    for flavor in ("rust", "java"):
-        required = required_version_code(flavor)
-        if required != code:
-            raise ReleaseError("The %s relay server requires the version code %s, but the application has %s"
-                               % (flavor, required, code))
+    required = required_version_code()
+    if required != code:
+        raise ReleaseError("The relay server requires the version code %s, but the application has %s"
+                           % (required, code))
     return name
 
 

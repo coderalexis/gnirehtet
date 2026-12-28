@@ -16,9 +16,8 @@
 
 //! Report of the command `status --json`.
 //!
-//! The format is documented in `DEVELOP.md`. It is the same for the Java version, so they must be
-//! changed together. If a field is removed, or if its meaning changes, then `SCHEMA` must be
-//! incremented (but not if a field is added).
+//! The format is documented in `DEVELOP.md`. If a field is removed, or if its meaning changes, then
+//! `SCHEMA` must be incremented (but not if a field is added).
 
 use crate::status::{self, AdbVersion};
 use std::fmt::Write;

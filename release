@@ -24,9 +24,8 @@ version=$(git describe --tags --always)
 
 rm -rf "$DIST"
 
-# it fails if the application is not the one required by the relay servers
+# it fails if the application is not the one required by the relay server
 python3 scripts/package-release.py --version "$version" --out "$DIST" \
     --apk app/build/outputs/apk/release/gnirehtet-release.apk \
-    --jar relay-java/build/libs/gnirehtet.jar \
     --rust linux64=relay-rust/target/release/gnirehtet \
     --rust win64=relay-rust/target/x86_64-pc-windows-gnu/release/gnirehtet.exe

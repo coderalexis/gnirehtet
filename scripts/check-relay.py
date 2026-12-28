@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """Check a relay server built for a release, and record what has been checked.
 
-Examples:
+Example:
     scripts/check-relay.py --name linux64 --target x86_64-unknown-linux-musl --built native \\
         --run --info build-info.json ./gnirehtet
-    scripts/check-relay.py --name java --target java --built native \\
-        --run --info build-info.json java -jar gnirehtet.jar
 
-The last argument is the file to check. Its header must match the target. With
---run, it is also executed: it must print its usage, then start a relay server
-which accepts a client. Without --run, it is recorded as "not executed": only
-use it if this computer cannot execute this architecture.
+The header of the file must match the target. With --run, it is also executed: it
+must print its usage, then start a relay server which accepts a client. Without
+--run, it is recorded as "not executed": only use it if this computer cannot
+execute this architecture.
 
 The version code of the application required by the relay server is read from
 the output of "status --json" with --run, and from the sources otherwise.
@@ -27,7 +25,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 
 import release_info
 from release_info import ReleaseError
@@ -79,11 +76,6 @@ def describe(data):
 
 def check_header(path, data, target):
     """Fail if the file is not an executable for the target, return its description."""
-    if target == "java":
-        with zipfile.ZipFile(path) as jar:
-            if "Main-Class: com.genymobile.gnirehtet.Main" not in jar.read("META-INF/MANIFEST.MF").decode():
-                raise ReleaseError("%s is not the Java relay server" % path)
-        return "JAR"
     expected_format = "PE" if "-windows-" in target else "Mach-O" if "-apple-" in target else "ELF"
     expected_arch = target.split("-")[0]
     try:
@@ -121,7 +113,7 @@ def read_required_version_code(command):
 
 
 def kill_tree(process):
-    """Kill a process and its children: java may be a launcher which starts the actual one."""
+    """Kill a process and its children."""
     if os.name == "nt" and process.poll() is None:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], stdout=subprocess.DEVNULL, check=False)
     # harmless if it is already terminated
@@ -171,24 +163,21 @@ def check_relay(command):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--name", required=True, help="name of the archive, for instance linux64")
-    parser.add_argument("--target", required=True, help="Rust target, or java")
+    parser.add_argument("--target", required=True, help="Rust target")
     parser.add_argument("--built", required=True, choices=["native", "cross"])
     parser.add_argument("--run", action="store_true", help="also execute it")
     parser.add_argument("--info", required=True, help="JSON file to write")
-    parser.add_argument("command", nargs=argparse.REMAINDER, help="command, ending with the file to check")
+    parser.add_argument("path", help="file to check")
     args = parser.parse_args()
-    if not args.command:
-        parser.error("the file to check is missing")
-
-    path = args.command[-1]
+    path = args.path
     with open(path, "rb") as f:
         data = f.read()
     description = check_header(path, data, args.target)
     print("%s: %s, %d bytes" % (path, description, len(data)))
 
-    required_version_code = release_info.required_version_code("java" if args.target == "java" else "rust")
+    required_version_code = release_info.required_version_code()
     if args.run:
-        command = args.command[:-1] + [os.path.abspath(path)]
+        command = [os.path.abspath(path)]
         check_usage(command, [])
         check_usage(command, ["--help"])
         actual = read_required_version_code(command)

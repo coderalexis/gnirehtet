@@ -70,28 +70,6 @@ jobs:
           grep -q 'Relay server started' relay.log
           kill "$pid"
 
-  relay-java:
-    name: Java relay (JDK ${{ matrix.java }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        java: [21, 25]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: ${{ matrix.java }}
-
-      - name: Set up Gradle (with cache)
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-
-      - name: Check
-        run: ./gradlew :relay-java:check
-
   app:
     name: Android app (JDK ${{ matrix.java }})
     runs-on: ubuntu-latest

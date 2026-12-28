@@ -4,13 +4,12 @@
 Example:
     scripts/package-release.py --version v2.7.0 --out dist \\
         --apk app/build/outputs/apk/release/gnirehtet-release.apk \\
-        --jar relay-java/build/libs/gnirehtet.jar \\
         --rust win64=gnirehtet.exe --rust linux64=gnirehtet
 
-One archive is created for the Java relay server, and one for every Rust relay
-server given by --rust NAME=PATH (the archive is named after NAME). Each of them
-contains the license and the same application, which must have the version required
-by the relay servers. The checksums of all the archives are written to SHA256SUMS.
+One archive is created for every relay server given by --rust NAME=PATH (the
+archive is named after NAME). Each of them contains the license and the same
+application, which must have the version required by the relay server. The
+checksums of all the archives are written to SHA256SUMS.
 
 With --report, a build-info.json file written by scripts/check-relay.py must be
 present next to each relay server. They are used to write a table (in Markdown)
@@ -42,7 +41,6 @@ PLATFORMS = {
     "linux-arm64": "Linux ARM64",
     "macos-arm64": "macOS Apple Silicon",
     "macos-x86_64": "macOS Intel",
-    "java": "Java 21 or later",
 }
 
 TEST_NOTICE = """\
@@ -79,14 +77,13 @@ def build_archive(path, folder, entries):
 
 
 def check_application(path, unsigned_test):
-    """Fail if the application is not the one required by the relay servers, return its version code."""
+    """Fail if the application is not the one required by the relay server, return its version code."""
     release_info.check_sources()
     apk = release_info.apk_info(path)
-    for flavor in ("rust", "java"):
-        required = release_info.required_version_code(flavor)
-        if apk["version_code"] != required:
-            raise ReleaseError("The %s relay server requires the version code %s, but %s has %s"
-                               % (flavor, required, path, apk["version_code"]))
+    required = release_info.required_version_code()
+    if apk["version_code"] != required:
+        raise ReleaseError("The relay server requires the version code %s, but %s has %s"
+                           % (required, path, apk["version_code"]))
     if apk["version_name"] != release_info.app_version_name():
         raise ReleaseError("Unexpected version name in %s: %s" % (path, apk["version_name"]))
     if apk["debuggable"] and not unsigned_test:
@@ -122,7 +119,7 @@ def write_report(path, version, rows):
         if name not in rows:
             continue
         archive, info = rows[name]
-        built = "once" if name == "java" else "natively" if info["built"] == "native" else "cross-compiled"
+        built = "natively" if info["built"] == "native" else "cross-compiled"
         if info["runner"]:
             built += " (%s)" % info["runner"]
         executed = "yes" if info["executed"] else "**built, not executed**"
@@ -145,9 +142,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", required=True, help="version in the archive names, like v2.7.0")
     parser.add_argument("--apk", required=True, help="signed APK")
-    parser.add_argument("--jar", required=True, help="Java relay server")
-    parser.add_argument("--rust", action="append", default=[], metavar="NAME=PATH",
-                        help="Rust relay server (may be repeated), for instance linux64=path/to/gnirehtet")
+    parser.add_argument("--rust", action="append", required=True, metavar="NAME=PATH",
+                        help="relay server (may be repeated), for instance linux64=path/to/gnirehtet")
     parser.add_argument("--out", required=True, help="output directory")
     parser.add_argument("--report", metavar="FILE", help="write what has been checked for each archive")
     parser.add_argument("--unsigned-test", action="store_true",
@@ -159,14 +155,14 @@ def main():
         name, _, path = item.partition("=")
         if not name or not path:
             parser.error("invalid --rust value: " + item)
-        if name not in PLATFORMS or name == "java":
+        if name not in PLATFORMS:
             parser.error("unknown platform: " + name)
         rust.append((name, path))
 
     version_code = check_application(args.apk, args.unsigned_test)
     infos = {}
     if args.report:
-        for name, path in rust + [("java", args.jar)]:
+        for name, path in rust:
             infos[name] = read_build_info(name, path, version_code)
 
     os.makedirs(args.out, exist_ok=True)
@@ -192,16 +188,6 @@ def main():
         archive = os.path.join(args.out, "%s-%s.zip" % (folder, args.version))
         build_archive(archive, folder, common + entries)
         archives[name] = archive
-
-    folder = "gnirehtet-java"
-    archive = os.path.join(args.out, "%s-%s.zip" % (folder, args.version))
-    build_archive(archive, folder, common + [
-        ("gnirehtet.jar", read(args.jar), 0o644),
-        ("gnirehtet", read_text("relay-java/scripts/gnirehtet", crlf=False), 0o755),
-        ("gnirehtet.cmd", read_text("relay-java/scripts/gnirehtet.cmd", crlf=True), 0o644),
-        ("gnirehtet-run.cmd", read_text("relay-java/scripts/gnirehtet-run.cmd", crlf=True), 0o644),
-    ])
-    archives["java"] = archive
 
     with open(os.path.join(args.out, "SHA256SUMS"), "w", newline="\n") as sums:
         for archive in archives.values():

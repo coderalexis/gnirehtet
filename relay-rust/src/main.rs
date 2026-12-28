@@ -52,7 +52,7 @@ use std::time::{Duration, Instant};
 const TAG: &str = "Main";
 const REQUIRED_APK_VERSION_CODE: &str = "15";
 
-// exit codes (same values as the Java version)
+// exit codes, documented in README.md
 const EXIT_UNKNOWN_COMMAND: i32 = 1;
 const EXIT_INVALID_ARGUMENTS: i32 = 2;
 const EXIT_EXECUTION_ERROR: i32 = 3;

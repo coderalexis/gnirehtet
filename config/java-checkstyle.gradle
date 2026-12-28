@@ -1,6 +1,0 @@
-apply plugin: 'checkstyle'
-
-checkstyle {
-    toolVersion = '10.26.1'
-    configFile = rootProject.file("config/checkstyle/checkstyle.xml")
-}

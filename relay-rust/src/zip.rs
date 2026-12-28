@@ -33,7 +33,7 @@ const METHOD_STORED: u16 = 0;
 const METHOD_DEFLATED: u16 = 8;
 const FLAG_ENCRYPTED: u16 = 1;
 
-// far more than any file of the platform tools (same value as in the Java version)
+// far more than any file of the platform tools
 const MAX_FILE_SIZE: usize = 100 * 1024 * 1024;
 
 pub struct ZipArchive<'a> {

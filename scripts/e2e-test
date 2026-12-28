@@ -4,11 +4,9 @@
 # Usage:
 #   scripts/e2e-test <apk> <relay command...>
 #
-# Examples:
+# Example:
 #   scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
 #       relay-rust/target/release/gnirehtet
-#   scripts/e2e-test app/build/outputs/apk/debug/gnirehtet-debug.apk \
-#       java -jar relay-java/build/libs/gnirehtet.jar
 #
 # Requirements:
 #  - one device or emulator visible by adb. If there are several ones, set
@@ -27,7 +25,7 @@
 #   E2E_UPLOADS     number of consecutive uploads (default: 3)
 #   E2E_DATAGRAMS   number of datagrams per UDP test (default: 500)
 #   E2E_FAMILY      IP version(s) of the tested connections: 4 (default), 6 or
-#                   both. If the relay server does not support IPv6, then 6 is an
+#                   both. If ::1 is not available on this computer, then 6 is an
 #                   error, and both skips the IPv6 tests (this is reported).
 #   E2E_REPORT      file to which the results are written, as JSON
 #   E2E_DNS_DOMAIN  domain having a wildcard DNS record: if set, also resolve
@@ -183,9 +181,7 @@ families=4
 start_args=()
 if [ "$FAMILY" != 4 ]; then
     reason=
-    if ! relay 2>&1 | grep -q -e '--ipv6'; then
-        reason="this relay server does not support IPv6"
-    elif [ "$SERVER_FAMILIES" != 4,6 ]; then
+    if [ "$SERVER_FAMILIES" != 4,6 ]; then
         reason="::1 is not available on this computer"
     fi
     if [ -z "$reason" ]; then
@@ -268,11 +264,13 @@ else
 fi
 
 status=$(relay status 2>&1)
-# only reported by the relay servers supporting IPv6
 case $status in
     *"has IPv6 connectivity"*) ipv6_connectivity=yes ;;
     *"has no IPv6 connectivity"*) ipv6_connectivity=no ;;
-    *) ipv6_connectivity= ;;
+    *)
+        ipv6_connectivity=unknown
+        fail "'status' does not report the IPv6 connectivity of this computer"
+        ;;
 esac
 if echo "$status" | grep -q '^\[ OK \]' && ! echo "$status" | grep -v 'DNS server' | grep -q '^\[FAIL\]'; then
     pass "'status' reports that everything is fine"
@@ -506,12 +504,7 @@ tun_up
 option_6_tun=$?
 dev ip addr show tun0 | grep -q 'inet6 fd00::2'
 option_6_address=$?
-if [ -z "$ipv6_connectivity" ]; then
-    check "-6 is rejected (IPv6 is not supported by this relay server)" [ $option_6_exit -ne 0 ]
-    [[ $option_6 == *"IPv6 requires the Rust relay"* ]]
-    check "the error of -6 is explicit" [ $? -eq 0 ]
-    check "the client is not started by the rejected command" [ $option_6_tun -ne 0 ]
-elif [ "$ipv6_connectivity" = no ]; then
+if [ "$ipv6_connectivity" = no ]; then
     [[ $option_6 == *"no IPv6 connectivity"* ]]
     check "-6 reports that this computer has no IPv6 connectivity" [ $? -eq 0 ]
     check "-6 without IPv6 connectivity starts the VPN anyway" [ $option_6_tun -eq 0 ]
@@ -539,7 +532,7 @@ sleep 10
 crashes=$("$ADB" logcat -d -T "$START_TIME" -s AndroidRuntime:E | grep -c "Process: $PACKAGE")
 check "the client did not crash" [ "$crashes" -eq 0 ]
 check "the relay server is still running" kill -0 "$relay_pid"
-check "the relay server did not panic" [ "$(grep -c -i -E 'panicked|Exception in thread' "$RELAY_LOG")" -eq 0 ]
+check "the relay server did not panic" [ "$(grep -c -i panicked "$RELAY_LOG")" -eq 0 ]
 
 if [ -n "${E2E_REPORT:-}" ]; then
     command -v cygpath > /dev/null && E2E_REPORT=$(cygpath -m "$E2E_REPORT")

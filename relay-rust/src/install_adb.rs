@@ -45,7 +45,7 @@ const FILES: &[&str] = if cfg!(windows) {
 /// This file contains the licenses, adb works without it.
 const OPTIONAL_FILE: &str = "NOTICE.txt";
 
-/// Limits of a download (same values as in the Java version).
+/// Limits of a download.
 struct Limits {
     size: u64,
     duration: Duration,
@@ -413,8 +413,8 @@ struct TempDirectory(PathBuf);
 impl TempDirectory {
     const PREFIX: &'static str = "platform-tools.tmp";
 
-    /// Delete the directories left by the previous executions which were killed (the ones created by
-    /// the Java version have a similar name). Several simultaneous installations are not supported.
+    /// Delete the directories left by the previous executions which were killed. Several simultaneous
+    /// installations are not supported.
     fn delete_stale(parent: &Path) {
         for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
             let name = entry.file_name();
