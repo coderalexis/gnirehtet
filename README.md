@@ -58,6 +58,25 @@ sources](#build-this-fork).
  - **Low latency during the downloads**: the other connections (DNS requests, calls,
    games) are not delayed by a download in progress. Nothing to enable.
 
+**Performance**
+
+Measured with a Samsung Galaxy S20 FE (Android 13) connected to a Windows 11 computer
+by a USB 2.0 link, over which `adb` alone transfers about 36 MB/s (1 MB = 10⁶ bytes).
+The details are in [`docs/benchmarks`](docs/benchmarks) (in Spanish).
+
+ - **Speed**: about 24 MB/s for a download and 26 to 32 MB/s for an upload, between
+   the device and the computer. On the Internet, a download through the tunnel was as
+   fast as on the computer itself (21 to 22 MB/s with a 200 Mbps connection).
+ - **With packet losses**: the downloads still reach about 25 MB/s when 1 packet out of
+   50 is dropped on purpose.
+ - **Latency**: about 5 ms without traffic, and about 35 ms for the other connections
+   during 3 downloads.
+ - **Reconnection**: the traffic is back 6 to 11 seconds after the cable is plugged
+   back, and about 7 seconds after the computer resumes from sleep.
+ - Small requests are sent immediately (`TCP_NODELAY`), a connection which cannot be
+   opened is rejected immediately instead of waiting for a timeout, and the connections
+   abandoned by an application are closed after about 2 hours.
+
 **Commands**
 
  - **`./gnirehtet status`** checks every link of the chain and reports how to fix what
@@ -596,7 +615,24 @@ license:
 The [developers page](DEVELOP.md#origin-of-the-ipv6-support) lists what comes from
 each of them.
 
+Other improvements come from pull requests sent to the original project, and from
+ideas of other forks:
+ - the detection of the connection by the applications is based on the pull requests
+   [Genymobile/gnirehtet#610], by Tom Beckett, and [Genymobile/gnirehtet#615], by
+   wenhsi907;
+ - not considering the VPN as a metered network, and `TCP_NODELAY`, are also done by
+   [matiasdieztj/gnirehtet];
+ - `TCP_NODELAY`, and stopping the VPN when the packets cannot be forwarded anymore,
+   are also done by [Gnirehtet-Continued].
+
+The comparison with these projects is in
+[`docs/analysis/competidores.md`](docs/analysis/competidores.md) (in Spanish).
+
 [Genymobile/gnirehtet#609]: https://github.com/Genymobile/gnirehtet/pull/609
+[Genymobile/gnirehtet#610]: https://github.com/Genymobile/gnirehtet/pull/610
+[Genymobile/gnirehtet#615]: https://github.com/Genymobile/gnirehtet/pull/615
+[matiasdieztj/gnirehtet]: https://github.com/matiasdieztj/gnirehtet
+[Gnirehtet-Continued]: https://github.com/GRIMREAPER35487/Gnirehtet-Continued
 [community-edition]: https://github.com/DavidMANZI-093/gnirehtet
 
 
