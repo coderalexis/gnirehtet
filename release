@@ -28,4 +28,5 @@ rm -rf "$DIST"
 python3 scripts/package-release.py --version "$version" --out "$DIST" \
     --apk app/build/outputs/apk/release/gnirehtet-release.apk \
     --rust linux64=relay-rust/target/release/gnirehtet \
-    --rust win64=relay-rust/target/x86_64-pc-windows-gnu/release/gnirehtet.exe
+    --rust win64=relay-rust/target/x86_64-pc-windows-gnu/release/gnirehtet.exe \
+    --tray win64=tray/target/x86_64-pc-windows-gnu/release/gnirehtet-tray.exe

@@ -16,6 +16,9 @@ not identify any developer): Apple Silicon refuses to execute a binary without i
 The version code of the application required by the relay server is read from
 the output of "status --json" with --run, and from the sources otherwise.
 
+With --tray, the header of the notification area icon (gnirehtet-tray.exe) is also checked.
+It is never executed here: its tests are executed by ci.yml.
+
 scripts/package-release.py --report reads the resulting JSON file.
 """
 import argparse
@@ -215,6 +218,7 @@ def main():
     parser.add_argument("--built", required=True, choices=["native", "cross"])
     parser.add_argument("--run", action="store_true", help="also execute it")
     parser.add_argument("--info", required=True, help="JSON file to write")
+    parser.add_argument("--tray", metavar="PATH", help="notification area icon to check")
     parser.add_argument("path", help="file to check")
     args = parser.parse_args()
     path = args.path
@@ -222,6 +226,12 @@ def main():
         data = f.read()
     description = check_header(path, data, args.target)
     print("%s: %s, %d bytes" % (path, description, len(data)))
+
+    tray = None
+    if args.tray:
+        with open(args.tray, "rb") as f:
+            tray = f.read()
+        print("%s: %s, %d bytes" % (args.tray, check_header(args.tray, tray, args.target), len(tray)))
 
     required_version_code = release_info.required_version_code()
     if args.run:
@@ -247,6 +257,8 @@ def main():
         "size": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
     }
+    if tray is not None:
+        info["tray_sha256"] = hashlib.sha256(tray).hexdigest()
     with open(args.info, "w", newline="\n") as f:
         json.dump(info, f, indent=2)
         f.write("\n")

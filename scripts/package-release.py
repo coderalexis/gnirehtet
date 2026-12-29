@@ -4,12 +4,14 @@
 Example:
     scripts/package-release.py --version v2.7.0 --out dist \\
         --apk app/build/outputs/apk/release/gnirehtet-release.apk \\
-        --rust win64=gnirehtet.exe --rust linux64=gnirehtet
+        --rust win64=gnirehtet.exe --rust linux64=gnirehtet \\
+        --tray win64=gnirehtet-tray.exe
 
 One archive is created for every relay server given by --rust NAME=PATH (the
 archive is named after NAME). Each of them contains the license and the same
 application, which must have the version required by the relay server. The
-checksums of all the archives are written to SHA256SUMS.
+checksums of all the archives are written to SHA256SUMS. The archives given by --tray
+NAME=PATH also contain the notification area icon.
 
 With --report, a build-info.json file written by scripts/check-relay.py must be
 present next to each relay server. They are used to write a table (in Markdown)
@@ -92,7 +94,7 @@ def check_application(path, unsigned_test):
     return apk["version_code"]
 
 
-def read_build_info(name, path, version_code):
+def read_build_info(name, path, tray, version_code):
     """Read what check-relay.py recorded, and check that it is about this file and this application."""
     info_path = os.path.join(os.path.dirname(path), "build-info.json")
     try:
@@ -103,6 +105,8 @@ def read_build_info(name, path, version_code):
         raise ReleaseError("%s is about %s, not %s" % (info_path, info["name"], name))
     if info["sha256"] != hashlib.sha256(read(path)).hexdigest():
         raise ReleaseError("%s is not the file which has been checked" % path)
+    if tray and info.get("tray_sha256") != hashlib.sha256(read(tray)).hexdigest():
+        raise ReleaseError("%s is not the file which has been checked" % tray)
     if info["required_apk_version_code"] != version_code:
         raise ReleaseError("The relay server %s requires the version code %s, but the application has %s"
                            % (name, info["required_apk_version_code"], version_code))
@@ -144,6 +148,8 @@ def main():
     parser.add_argument("--apk", required=True, help="signed APK")
     parser.add_argument("--rust", action="append", required=True, metavar="NAME=PATH",
                         help="relay server (may be repeated), for instance linux64=path/to/gnirehtet")
+    parser.add_argument("--tray", action="append", default=[], metavar="NAME=PATH",
+                        help="notification area icon added to an archive (may be repeated)")
     parser.add_argument("--out", required=True, help="output directory")
     parser.add_argument("--report", metavar="FILE", help="write what has been checked for each archive")
     parser.add_argument("--unsigned-test", action="store_true",
@@ -159,11 +165,18 @@ def main():
             parser.error("unknown platform: " + name)
         rust.append((name, path))
 
+    trays = {}
+    for item in args.tray:
+        name, _, path = item.partition("=")
+        if not path or name not in dict(rust):
+            parser.error("--tray does not match any --rust: " + item)
+        trays[name] = path
+
     version_code = check_application(args.apk, args.unsigned_test)
     infos = {}
     if args.report:
         for name, path in rust:
-            infos[name] = read_build_info(name, path, version_code)
+            infos[name] = read_build_info(name, path, trays.get(name), version_code)
 
     os.makedirs(args.out, exist_ok=True)
     common = [
@@ -185,6 +198,8 @@ def main():
             entries = [
                 ("gnirehtet", read(path), 0o755),
             ]
+        if name in trays:
+            entries.append(("gnirehtet-tray.exe", read(trays[name]), 0o755))
         archive = os.path.join(args.out, "%s-%s.zip" % (folder, args.version))
         build_archive(archive, folder, common + entries)
         archives[name] = archive

@@ -80,6 +80,34 @@ jobs:
           grep -q 'Relay server started' relay.log
           kill "$pid"
 
+  tray:
+    name: Notification area icon (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # it only works on Windows, but everything except the user interface must remain portable
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        working-directory: tray
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+
+      - name: Check formatting
+        run: cargo fmt -- --check
+
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test
+
   relay-rust-macos:
     name: Rust relay for macOS (cross-compiled, not executed)
     runs-on: ubuntu-latest

@@ -159,6 +159,12 @@ jobs:
         if: matrix.built == 'native'
         run: cargo build --release --target ${{ matrix.target }} --manifest-path relay-rust/Cargo.toml
 
+      - name: Test and build the notification area icon
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --release --target ${{ matrix.target }} --manifest-path tray/Cargo.toml
+          cargo build --release --target ${{ matrix.target }} --manifest-path tray/Cargo.toml
+
       - name: Install Zig and cargo-zigbuild
         if: matrix.built == 'cross'
         run: |
@@ -175,9 +181,14 @@ jobs:
           mkdir out
           cp relay-rust/target/${{ matrix.target }}/release/${{ matrix.binary }} out/
           python="$(command -v python3 || command -v python)"
+          tray=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp tray/target/${{ matrix.target }}/release/gnirehtet-tray.exe out/
+            tray=(--tray out/gnirehtet-tray.exe)
+          fi
           "$python" scripts/check-relay.py --name ${{ matrix.name }} --target ${{ matrix.target }} \
             --built ${{ matrix.built }} ${{ matrix.run && '--run' || '' }} \
-            --info out/build-info.json out/${{ matrix.binary }}
+            "${tray[@]}" --info out/build-info.json out/${{ matrix.binary }}
 
       - name: Upload the binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -359,6 +370,7 @@ jobs:
             case "$name" in win*) binary+=.exe ;; esac
             if [ -f "$binary" ]; then
               args+=(--rust "$name=$binary")
+              case "$name" in win*) args+=(--tray "$name=artifacts/rust-$name/gnirehtet-tray.exe") ;; esac
             else
               echo "::error::$name is missing"
               exit 1
@@ -369,7 +381,9 @@ jobs:
             --apk "$APK" "${args[@]}"
           (cd dist && sha256sum --check --strict SHA256SUMS)
           for archive in dist/*.zip; do
-            for file in LICENSE gnirehtet.apk; do
+            files=(LICENSE gnirehtet.apk)
+            case "$archive" in *-win*) files+=(gnirehtet-tray.exe) ;; esac
+            for file in "${files[@]}"; do
               # no "grep -q": unzip would fail if its output is not read until the end
               if ! unzip -Z1 "$archive" | grep "^[^/]*/$file\$" > /dev/null; then
                 echo "::error::$archive does not contain $file"
