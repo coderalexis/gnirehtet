@@ -23,7 +23,7 @@ use std::io::{self, Write};
 use std::mem;
 use std::net::Shutdown;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::binary;
 use super::close_listener::CloseListener;
@@ -268,6 +268,13 @@ impl Client {
         self.close_listener.on_closed(self);
     }
 
+    fn record_connection_error(&self) {
+        // `gnirehtet status` connects to the relay server only to check that it is listening
+        if self.connected_since.elapsed() >= Duration::from_secs(1) {
+            journal::record(JournalEvent::Error(ErrorCategory::ClientConnection));
+        }
+    }
+
     fn on_ready(&mut self, selector: &mut Selector, event: &Event) {
         #[allow(clippy::match_wild_err_arm)]
         match self.process(selector, event) {
@@ -311,7 +318,7 @@ impl Client {
                         return Err(err);
                     }
                     error!(target: TAG, "Cannot write client id #{}", self.id);
-                    journal::record(JournalEvent::Error(ErrorCategory::ClientConnection));
+                    self.record_connection_error();
                     self.close(selector);
                 }
             }
@@ -320,7 +327,7 @@ impl Client {
                 Ok(_) => self.process_pending(selector),
                 Err(err) => {
                     error!(target: TAG, "Cannot write: [{:?}] {}", err.kind(), err);
-                    journal::record(JournalEvent::Error(ErrorCategory::ClientConnection));
+                    self.record_connection_error();
                     self.close(selector);
                 }
             }
@@ -342,7 +349,7 @@ impl Client {
                     return Err(err);
                 }
                 error!(target: TAG, "Cannot read: [{:?}] {}", err.kind(), err);
-                journal::record(JournalEvent::Error(ErrorCategory::ClientConnection));
+                self.record_connection_error();
                 self.close(selector);
             }
         }

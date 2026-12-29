@@ -458,7 +458,7 @@ journal`:
 To always enable the journal, or to write it to another directory, set the
 [environment variable](#environment-variables) `GNIREHTET_JOURNAL`.
 
-It takes at most 25 KB per hour. The old files are never deleted automatically: to
+It takes about 25 KB per hour of use. The old files are never deleted automatically: to
 delete the journal, just delete its directory, even if gnirehtet is running. The format is
 described in [DEVELOP.md](DEVELOP.md#usage-journal).
 

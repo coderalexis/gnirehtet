@@ -145,8 +145,12 @@ fn connections() {
     let directory = TempDir::new("connections");
     let relay = Relay::start(&directory, &["--journal"], None);
     for i in 1..=3 {
+        let client = relay.connect();
+        // this is how the command "status" checks that the relay server is listening
         drop(relay.connect());
-        wait_for_events(&directory, "client_disconnected", i);
+        thread::sleep(Duration::from_millis(1100));
+        drop(client);
+        wait_for_events(&directory, "client_disconnected", 2 * i);
     }
     drop(relay);
     assert_eq!("1", report_value(&directory, "sessions"));
@@ -159,7 +163,14 @@ fn connections() {
     // this is unknown for this command
     assert!(!lines[0].contains("ipv6"));
     assert!(lines[1].ends_with("\"e\":\"client_connected\",\"client\":0}"));
-    assert_eq!(7, lines.len());
+    // neither are the connections closed immediately reported as errors
+    assert_eq!(
+        12,
+        lines
+            .iter()
+            .filter(|line| line.contains("connected"))
+            .count()
+    );
 }
 
 /// The end is only written if the program is interrupted, not if it is killed.

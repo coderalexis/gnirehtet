@@ -18,7 +18,7 @@
 
 use crate::json::{FlatObject, Json};
 use chrono::{DateTime, Days, NaiveDate, SecondsFormat, Utc};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fmt::Write;
@@ -225,11 +225,15 @@ struct Session {
     index: usize,
     // time of the last event
     last: DateTime<Utc>,
-    clients: usize,
-    // since when at least one client is connected
-    connected_since: Option<DateTime<Utc>>,
-    // the disconnections which are not followed by a connection yet
-    disconnections: VecDeque<DateTime<Utc>>,
+    // the connections and the disconnections of the clients: they are only handled at the end, because
+    // some of them must be ignored
+    client_events: Vec<ClientEvent>,
+}
+
+struct ClientEvent {
+    time: DateTime<Utc>,
+    client: Option<u64>,
+    connected: bool,
 }
 
 #[derive(Default)]
@@ -276,9 +280,7 @@ impl Reader {
             Session {
                 index: self.session_count,
                 last: time,
-                clients: 0,
-                connected_since: None,
-                disconnections: VecDeque::new(),
+                client_events: Vec::new(),
             }
         });
         session.last = time;
@@ -286,21 +288,25 @@ impl Reader {
         day.sessions.insert(session.index);
         day.extend_period(time, time);
         match event {
-            "client_connected" => {
-                session.clients += 1;
-                session.connected_since.get_or_insert(time);
-                if let Some(disconnection) = session.disconnections.pop_front() {
-                    day.gaps_s.push(seconds_between(disconnection, time));
-                }
-            }
+            "client_connected" => session.client_events.push(ClientEvent {
+                time,
+                client: object.number("client"),
+                connected: true,
+            }),
             "client_disconnected" => {
-                session.disconnections.push_back(time);
-                session.clients = session.clients.saturating_sub(1);
-                if session.clients == 0 {
-                    if let Some(start) = session.connected_since.take() {
-                        let index = session.index;
-                        self.add_connected(index, start, time);
-                    }
+                let client = object.number("client");
+                if object.number("duration_s") == Some(0) {
+                    // This is not the application, or it could not use the connection. In particular,
+                    // `gnirehtet status` connects to the relay server to check that it is listening.
+                    session
+                        .client_events
+                        .retain(|event| client.is_none() || event.client != client);
+                } else {
+                    session.client_events.push(ClientEvent {
+                        time,
+                        client,
+                        connected: false,
+                    });
                 }
             }
             "minute" => day.add_minute(object),
@@ -315,10 +321,38 @@ impl Reader {
 
     /// End the current session, at the time of its last event if it is not known.
     fn end_session(&mut self, time: Option<DateTime<Utc>>) {
-        if let Some(session) = self.session.take() {
-            if let Some(start) = session.connected_since {
-                self.add_connected(session.index, start, time.unwrap_or(session.last));
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        let mut clients: usize = 0;
+        // since when at least one client is connected
+        let mut connected_since = None;
+        // the disconnections which are not followed by a connection yet
+        let mut disconnections = Vec::new();
+        for ClientEvent {
+            time, connected, ..
+        } in session.client_events
+        {
+            if connected {
+                clients += 1;
+                connected_since.get_or_insert(time);
+                // the last one: the other ones may be from devices which are not used anymore
+                if let Some(disconnection) = disconnections.pop() {
+                    let day = self.days.entry(time.date_naive()).or_default();
+                    day.gaps_s.push(seconds_between(disconnection, time));
+                }
+            } else {
+                disconnections.push(time);
+                clients = clients.saturating_sub(1);
+                if clients == 0 {
+                    if let Some(start) = connected_since.take() {
+                        self.add_connected(session.index, start, time);
+                    }
+                }
             }
+        }
+        if let Some(start) = connected_since {
+            self.add_connected(session.index, start, time.unwrap_or(session.last));
         }
     }
 
@@ -608,9 +642,9 @@ mod tests {
         let summary = read_testdata(None, "2026-12-28");
         let total = &summary.total;
         assert_eq!(3, total.sessions.len());
-        assert_eq!(vec![7, 20, 90, 32], total.gaps_s);
-        assert_eq!(Some((20 + 32) / 2), total.median_gap_s());
-        assert_eq!(Some(90), total.max_gap_s());
+        assert_eq!(vec![7, 20, 30, 92], total.gaps_s);
+        assert_eq!(Some((20 + 30) / 2), total.median_gap_s());
+        assert_eq!(Some(92), total.max_gap_s());
         assert_eq!(1_200_000_000, total.peak_down_bytes);
         assert_eq!(120_000_000, total.peak_up_bytes);
         assert_eq!((13, 7), (total.resent_fast, total.resent_timeout));

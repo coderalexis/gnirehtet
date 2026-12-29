@@ -1,5 +1,5 @@
 {"t":"2026-12-01T00:30:00Z","e":"minute","down_bytes":1200000000,"down_packets":80000,"up_bytes":60000,"up_packets":30000,"tcp_opened":5,"tcp_closed":15,"tcp_failed":0,"data_packets":61000,"resent_fast":10,"resent_timeout":7,"bad_checksum":1,"ignored":0,"reassembled":0,"pings":0,"buffer_drops":0,"clients":1,"tcp_active":0,"udp_active":0}
-{"t":"2026-12-01T00:40:00Z","e":"client_disconnected","client":1,"duration_s":7788}
+{"t":"2026-12-01T00:40:00Z","e":"client_disconnected","client":2,"duration_s":7788}
 {"t":"2026-12-01T00:45:00Z","e":"stop","reason":"interrupted","duration_s":9900}
 {"t":"2026-12-03T10:00:00Z","e":"start","schema":1,"version":"2.8.0","command":"autorun","ipv6":true,"os":"windows","arch":"x86_64"}
 {"t":"2026-12-03T10:00:10Z","e":"client_connected","client":0}

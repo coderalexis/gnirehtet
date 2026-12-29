@@ -13,8 +13,9 @@ There are two exceptions:
 The files of `status/` are the expected results of `gnirehtet status --json`.
 
 The files of `journal/` are a usage journal written by hand, with what a real one may
-contain: a session over two months, a truncated line (the program was killed), an event and
-keys which do not exist, and an end which is missing. `report.txt` and `report.json` are the
+contain: a session over two months, a connection opened by `gnirehtet status`, a truncated
+line (the program was killed), an event and keys which do not exist, and an end which is
+missing. `report.txt` and `report.json` are the
 expected results of `gnirehtet journal` and `gnirehtet journal --json`.
 
 Their line endings are part of the data, so git must not change them.

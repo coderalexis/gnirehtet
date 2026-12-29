@@ -652,7 +652,7 @@ All the lines contain `t`, the time (UTC, RFC 3339), and `e`, the event:
 | `tunnel` | `run` could not set up the tunnel again |
 | `start_client` | the client could not be installed or started (including its tunnel) |
 | `vpn_inactive` | the VPN is not active 10 seconds after having started the client |
-| `client_connection` | an error, and not a normal end, closed the connection to a client |
+| `client_connection` | an error, and not a normal end, closed the connection to a client. On Windows, this is the case when the adb server is stopped |
 | `client_data` | a client sent something which is not an IP packet |
 | `relay` | the relay server failed |
 
@@ -696,9 +696,11 @@ use different directories.
 The command `journal` ([`journal_report.rs`][rust/journal-report]) reads all the files.
 It has no dependency to parse JSON: [`json.rs`][rust/json] only reads flat objects. The
 invalid lines are ignored, but counted. If the end of a session is missing, then it ends at its
-last event. A reconnection is a `client_connected` which follows a `client_disconnected`
-in the same session, whatever its reason is: a client stopped then started by the user is
-one of them.
+last event. A client disconnected after less than one second (`duration_s` is 0) is ignored:
+`gnirehtet status` opens such a connection to check that the relay server is listening. A
+reconnection is a `client_connected` which follows a `client_disconnected` in the same
+session, whatever its reason is: a client stopped then started by the user is one of them.
+With several devices, it is associated to the last disconnection.
 
 `journal --json` prints the same values as one object:
 

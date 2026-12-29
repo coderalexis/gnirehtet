@@ -4,7 +4,9 @@
 {"t":"2026-11-30T22:01:00Z","e":"minute","down_bytes":600000000,"down_packets":40000,"up_bytes":6000000,"up_packets":20000,"tcp_opened":40,"tcp_closed":30,"tcp_failed":2,"data_packets":39000,"resent_fast":3,"resent_timeout":0,"bad_checksum":0,"ignored":5,"reassembled":0,"pings":0,"buffer_drops":0,"clients":1,"tcp_active":10,"udp_active":4}
 {"t":"2026-11-30T22:30:04Z","e":"device_disconnected","device":0}
 {"t":"2026-11-30T22:30:05Z","e":"client_disconnected","client":0,"duration_s":1800}
+{"t":"2026-11-30T22:30:08Z","e":"client_connected","client":1}
+{"t":"2026-11-30T22:30:08Z","e":"client_disconnected","client":1,"duration_s":0}
 {"t":"2026-11-30T22:30:10Z","e":"device_connected","device":0}
 {"t":"2026-11-30T22:30:11Z","e":"error","category":"tunnel"}
-{"t":"2026-11-30T22:30:12Z","e":"client_connected","client":1}
+{"t":"2026-11-30T22:30:12Z","e":"client_connected","client":2}
 {"t":"2026-11-30T22:31:00Z","e":"minute","down_bytes":1500,"down_packets":10,"up_bytes":1200,"up_packets":12,"tcp_opened":0,"tcp_closed":0,"tcp_failed":1,"data_packets":0,"resent_fast":0,"resent_timeout":0,"bad_checksum":0,"ignored":0,"reassembled":0,"pings":3,"buffer_drops":2,"clients":1,"tcp_active":0,"udp_active":1}
