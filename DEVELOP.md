@@ -41,13 +41,15 @@ release versions.
 
 Several _gradle_ tasks are exposed in the root project:
 
- - `debugRust` and `releaseRust` build the Android application and the relay server;
+ - `debugRust` and `releaseRust` build the Android application, the relay server and the
+   [notification area icon](#notification-area-icon);
  - `checkAll` executes all their tests and checks (Checkstyle, lint, `cargo fmt`).
 
 Before pushing anything:
 
     ./gradlew debugRust checkAll
     cd relay-rust && cargo clippy --all-targets -- -D warnings
+    cd ../tray && cargo clippy --all-targets -- -D warnings
 
 Even if the Rust build tasks are exposed through `gradle` (which wraps calls to
 `cargo`), it is often more convenient to use `cargo` directly.
@@ -137,8 +139,8 @@ It then:
     ([`scripts/check-relay.py`](scripts/check-relay.py)): it must start, accept a
     client, and require the expected version of the application;
  3. waits for an approval, then signs the application with the release key;
- 4. creates the archives (containing the relay server, the application and the
-    [license](LICENSE)) and `SHA256SUMS`, provided that the application has the
+ 4. creates the archives (containing the relay server, the application, the
+    [license](LICENSE) and, on Windows, the notification area icon) and `SHA256SUMS`, provided that the application has the
     version code required by the relay server
     ([`scripts/package-release.py`](scripts/package-release.py));
  5. creates a **draft** release, whose notes are `docs/releases/<tag>.md`,
@@ -1133,6 +1135,117 @@ the retransmission of the lost packets; here, both IP versions share the same co
 
 [ce]: https://github.com/DavidMANZI-093/gnirehtet
 [pr609]: https://github.com/Genymobile/gnirehtet/pull/609
+
+
+## Notification area icon
+
+The directory [`tray`](tray) contains a separate program, `gnirehtet-tray.exe`. **It never
+handles the network, and does not check anything itself**: it executes `gnirehtet.exe`
+(which must be in the same directory) and displays the result of
+[`status --json`](#status-as-json). The relay server does not know it.
+
+| File | Role |
+|---|---|
+| `machine.rs` | what to do and what to display, without executing anything nor reading the clock |
+| `controller.rs` | thread executing what the machine decides |
+| `supervisor.rs` | process executing `gnirehtet autorun`, see below |
+| `cli.rs`, `status.rs`, `json.rs` | execution of the commands and report of `status --json` |
+| `log_events.rs` | detection of the changes from the logs of `autorun` |
+| `settings.rs`, `autostart.rs`, `icon.rs` | settings, command started with the session, drawing of the icons |
+| `platform/` | what depends on the system: consoles, jobs, interruption |
+| `windows_ui.rs`, `windows_ui/registry.rs` | icon, menu, notifications and registry, only on Windows |
+
+Everything except the last line is also compiled and tested on Linux, to make another user
+interface possible.
+
+
+### Stop properly
+
+On _Ctrl+C_, `autorun` only writes the end of its journal: contrary to `run`, it does not
+stop the clients. In addition, a program without any console cannot receive _Ctrl+C_. So
+the program starts another instance of itself, the _supervisor_:
+
+    gnirehtet-tray.exe  ->  gnirehtet-tray.exe --supervise  ->  gnirehtet.exe autorun --journal
+
+Closing the standard input of the supervisor is the only way to stop it. It does not matter
+whether the user chose _Disconnect_ or _Quit_, or whether the first process crashed or was
+killed: the system closes the pipe in all the cases. Then, the supervisor:
+
+ 1. attaches itself to the (invisible) console of `gnirehtet.exe` and sends _Ctrl+Break_ to
+    its process group. Unlike _Ctrl+C_, it can be sent to a single group, and `gnirehtet`
+    handles it in the same way. If it is still running after 5 seconds, it is killed;
+ 2. executes `gnirehtet status --json`, then `gnirehtet stop -s SERIAL` for each device whose
+    tunnel targets this relay server or whose VPN is active. If something still listens on
+    the port, then this is another relay server: nothing is stopped;
+ 3. checks that the VPN is not active anymore, tries again if necessary, and reports a
+    failure.
+
+It does the same if `autorun` fails. A lock file prevents a new supervisor from starting
+before the end of the previous one, which would stop the new clients.
+
+`gnirehtet.exe` belongs to a _job_, so Windows kills it if the supervisor is killed. The adb
+server does not (`JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`), because other programs may use it.
+
+What is not covered: the VPN of a device stays active if the device is unplugged, if both
+processes are killed (for example, by `taskkill /IM gnirehtet-tray.exe /F`), or if the
+computer is turned off abruptly. If only the supervisor is killed, `gnirehtet` is started
+again a few seconds later. At the end of the session, Windows only gives 5 seconds to the
+programs, and may refuse to execute new ones, so this is only a best effort.
+
+
+### Check the status
+
+`gnirehtet status --json` takes about 3 seconds with a phone. It executes several commands on
+it, and opens a connection to the relay server, which writes two lines (150 bytes) to the
+[usage journal](#usage-journal). Therefore, it is not executed at a short fixed interval, but:
+
+ - 2 seconds after an event: a client connected or disconnected, a message about a device
+   printed by `autorun`, a USB device plugged or unplugged (`WM_DEVICECHANGE`);
+ - when the menu is opened, if the last report is older than 10 seconds;
+ - otherwise after 10, 20, 40, 80, 160, then every 300 seconds, as long as nothing changes.
+   This is about 2 KB per hour in the journal, which grows by about 25 KB per hour of use;
+ - never if it is disconnected.
+
+The logs are only used to know _when_ to execute it, and to display the last error: if their
+format changes, a change is just detected later. The connections of `status` itself are
+ignored, as in the journal (they are shorter than one second). The logs contain the
+addresses of the connections, so they are never stored.
+
+If `autorun` fails (for example, if the port is not available), it is started again after 5
+seconds, then less and less often, up to every 2 minutes.
+
+
+### Dependencies
+
+The user interface directly calls Win32, with [`windows-sys`][windows-sys]. The main
+alternative was the crate [`tray-icon`][tray-icon]:
+
+| | `windows-sys` | `tray-icon` 0.29 |
+|---|---|---|
+| Crates on Windows | 2, already used by the relay server | about 15 |
+| Crates on Linux | - | about 90, and the libraries of GTK |
+| Size | the whole program is 0.6 MB | adds about 0.2 MB to an empty program |
+| License | MIT or Apache 2.0 | MIT or Apache 2.0 |
+| Code to maintain | about 600 lines for the user interface | less, but the messages of Windows (end of session, USB devices), the notifications and the registry still require Win32 |
+
+The size does not matter, but `tray-icon` would not avoid the specific code and would add many
+dependencies to update. It remains a good candidate for a version for Linux or macOS.
+
+[windows-sys]: https://github.com/microsoft/windows-rs
+[tray-icon]: https://github.com/tauri-apps/tray-icon
+
+
+### Test the icon
+
+    cd tray
+    cargo test
+
+[`tests/supervisor.rs`](tray/tests/supervisor.rs) executes the real program, without its icon,
+with a [fake `gnirehtet`](tray/examples/fake-gnirehtet.rs). To try the program without changing
+your settings, set `GNIREHTET_TRAY_DIR` to another directory. The archives of the
+releases contain a build which does not depend on the C runtime DLLs:
+
+    RUSTFLAGS="-C target-feature=+crt-static" cargo build --release
 
 
 ## Hack

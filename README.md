@@ -96,6 +96,11 @@ The details are in [`docs/benchmarks`](docs/benchmarks) (in Spanish).
  - **[Exit codes](#exit-codes)** to use the commands in scripts, and the invalid routes
    and DNS servers are reported on the computer.
 
+**Windows**
+
+ - An optional **icon in the notification area**, `gnirehtet-tray.exe`, connects and
+   disconnects without any console (see [Notification area icon](#notification-area-icon-windows)).
+
 **Android application**
 
  - It works **from Android 5.0 to Android 15**, and asks for the permission to show its
@@ -265,6 +270,7 @@ The Windows archive contains:
  - `gnirehtet.apk`
  - `gnirehtet.exe`
  - `gnirehtet-run.cmd`
+ - `gnirehtet-tray.exe` (from the next releases)
 
 ##### MacOS
 
@@ -314,6 +320,9 @@ See [DEVELOP.md](DEVELOP.md) for more details (release builds, signing…).
 An application built on another computer is not signed with the same key as the
 one of the releases: uninstall the installed application first
 (`./gnirehtet uninstall`).
+
+On Windows, the [notification area icon](#notification-area-icon-windows) is also built,
+in `tray/target/debug/gnirehtet-tray.exe`: copy it to the same directory.
 
 
 ### Homebrew
@@ -369,6 +378,43 @@ Alternatively, you can enable reverse tethering for all connected devices
 It handles each device independently: it sets up its connection again if it is
 unplugged and plugged back, or if `adb` is restarted. If a device is restarted, then
 it waits until you unlock it.
+
+
+## Notification area icon (Windows)
+
+`gnirehtet-tray.exe` is an optional program which displays an icon next to the clock,
+instead of keeping a console open. Double-click on it (it must be in the same directory
+as `gnirehtet.exe` and `gnirehtet.apk`), right-click the icon (it may be hidden behind
+the arrow `^`), then choose _Connect_.
+
+| Icon | State |
+|---|---|
+| grey ring | disconnected |
+| blue ring with a dot | connecting, or waiting for a device |
+| green disc with a check mark | connected |
+| orange triangle | problem: the tooltip and the menu describe it |
+
+The menu contains:
+ - the current state;
+ - **Connect** or **Disconnect**: start or stop `gnirehtet autorun --journal`, so all the
+   connected devices are handled, and the [usage journal](#usage-journal) is recorded (it
+   stays on your computer);
+ - **Start with Windows**: only for your user, without any administrator right;
+ - **Open journal summary**: the output of `gnirehtet journal`;
+ - **Quit**.
+
+It remembers whether you left it connected: if so, it connects by itself the next time it
+is started. _Disconnect_ and _Quit_ also stop the VPN on the devices, which takes a few
+seconds. If a device is unplugged at this time, its VPN cannot be stopped: do it from its
+notification.
+
+This program does not handle the network itself, it only executes `gnirehtet.exe`. **The
+command line is unchanged**: it does not need this program, and it is still what
+you should use in scripts, or to pass options. If _gnirehtet_ is already running in a
+console, the icon reports that the port is not available, and does not disturb it.
+
+Its settings are in `%LOCALAPPDATA%\gnirehtet\tray`. To remove it, disable _Start with
+Windows_, quit, then delete `gnirehtet-tray.exe` and this directory.
 
 
 ## Run

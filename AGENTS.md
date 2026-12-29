@@ -17,6 +17,7 @@ Estado (diciembre de 2026):
 
 - `app/` → cliente Android (APK). `minSdk` 21, `targetSdk`/`compileSdk` 35.
 - `relay-rust/` → relay + CLI en Rust (binario nativo).
+- `tray/` → icono opcional junto al reloj para Windows (Rust, binario aparte `gnirehtet-tray.exe`). Solo ejecuta el CLI.
 - `scripts/` → pruebas de extremo a extremo y herramientas de publicación (sección 6).
 - `testdata/` → datos de las pruebas del relay (salidas reales de `adb`, informes de `status`, un registro de uso, un zip falso de platform-tools).
 - `docs/benchmarks/` → medidas y resultados (en español). `docs/releases/` → notas de versión (en inglés) y lista de comprobación para publicar.
@@ -25,7 +26,7 @@ Estado (diciembre de 2026):
 - `README.md` → uso. `DEVELOP.md` → arquitectura, decisiones y origen del código reutilizado.
 - `dist/`, `docs/analysis/` y los archivos `PLAN-*.md` / `PROMPTS-*.md` de la raíz son locales (excluidos de git): no se suben. `docs/analysis/` contiene notas internas sobre otros proyectos; en público solo van los créditos del README.
 
-`settings.gradle` incluye 2 módulos: `:app`, `:relay-rust`.
+`settings.gradle` incluye 3 módulos: `:app`, `:relay-rust`, `:tray`.
 
 ---
 
@@ -119,6 +120,13 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 - `PersistentRelayTunnel.java`, `RelayTunnel.java`, `RelayTunnelProvider.java`: conexión y reconexión al relay.
 - `VpnConfiguration.java`, `CIDR.java`: DNS y rutas. `Notifier.java`: notificaciones.
 
+### Icono de Windows (`tray/src/`)
+- `machine.rs` (estados y decisiones, sin efectos), `controller.rs` (los ejecuta), `supervisor.rs` (ejecuta `autorun` y lo para todo), `cli.rs`, `status.rs`, `log_events.rs`. `windows_ui.rs`: solo la interfaz.
+- **No reimplementa nada de red ni comprobaciones**: el estado sale de `gnirehtet status --json`; los registros solo sirven para saber cuándo volver a consultarlo y para mostrar el último error.
+- `autorun` **no** para la VPN con Ctrl+C (`run` sí): lo hace el supervisor con `gnirehtet stop`. Cerrar su entrada estándar es la única forma de pararlo, así que también funciona si se mata el proceso del icono.
+- No consultar `status` a intervalos cortos: tarda unos 3 s, ejecuta órdenes en el teléfono y escribe en el registro de uso. Detalle en `DEVELOP.md`.
+- Los registros de `autorun` contienen las direcciones de las conexiones: no guardarlos en disco.
+
 ### Relay Rust (`relay-rust/src/`)
 - `main.rs`: CLI y comandos. `cli_args.rs`: argumentos. `execution_error.rs`: códigos de salida.
 - `adb.rs` (búsqueda de adb), `adb_monitor.rs` (seguimiento de dispositivos), `starting_devices.rs`, `install_adb.rs`, `zip.rs`.
@@ -137,11 +145,13 @@ Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android
 
 ### Antes de cada push (obligatorio)
 - `cd relay-rust && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test`
-- `./gradlew debugRust checkAll` (compila, pruebas, Checkstyle y lint de los dos módulos)
+- Lo mismo en `tray/`: `cd tray && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- `./gradlew debugRust checkAll` (compila, pruebas, Checkstyle y lint de los tres módulos)
 
 ### Por módulo
 - `./gradlew :app:assembleDebug`, `./gradlew :app:test`
 - `cd relay-rust && cargo build --release`
+- `cd tray && cargo build --release`. Para probarlo, copiarlo junto a `gnirehtet.exe` y `gnirehtet.apk`, con `GNIREHTET_TRAY_DIR` y `GNIREHTET_JOURNAL` apuntando a otra carpeta para no tocar los datos del usuario.
 
 ### Extremo a extremo (con un emulador o un teléfono)
 - `scripts/e2e-test <apk> <comando del relay...>` (sin argumentos lista sus opciones): integridad de descargas y subidas, paralelo, UDP y DNS bajo carga, conexión rechazada, descartes del dispositivo. Opciones útiles: `ANDROID_SERIAL`, `E2E_FAMILY=4|6|both`, `E2E_REPORT=<json>`, `E2E_NO_INSTALL=1` (para un teléfono real).
@@ -151,7 +161,7 @@ Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android
 - Para medir contra Internet hace falta un servidor rápido y cercano; comparar siempre con el host directo en el mismo momento: el túnel no puede superar la conexión del host.
 
 ### CI (GitHub Actions; el repositorio es público, así que es gratuito)
-- `ci.yml`: en cada push y PR; Rust en Linux y Windows, la app con JDK 21 y 25, y compilación cruzada del relay para macOS desde Linux (no se ejecuta: no hay máquinas macOS disponibles con regularidad).
+- `ci.yml`: en cada push y PR; Rust en Linux y Windows, el icono en Windows y Linux (sin interfaz), la app con JDK 21 y 25, y compilación cruzada del relay para macOS desde Linux (no se ejecuta: no hay máquinas macOS disponibles con regularidad).
 - `e2e.yml`: manual (`gh workflow run e2e.yml --ref <rama>`), emulador API 34, con IPv6 y pérdida forzada. Puede fallar de forma esporádica en «the device did not drop any packet»: es intermitencia del emulador, no relajar la comprobación.
 - `release.yml`: con una etiqueta `v*` crea un **borrador** de release; a mano admite los modos `unsigned-test` y `signed-test`, que nunca publican. Compila Windows, Linux y macOS (x86-64 y ARM64), todos obligatorios; los de macOS se compilan en Linux y no se ejecutan. Con `native-macos=true` se prueban además en máquinas macOS: es opcional, nada depende de ello, y si no hay máquina la ejecución queda en rojo a los 15 minutos. Comprueba arquitecturas, la pareja relay/APK y genera `SHA256SUMS`. La firma está en un job aparte ligado al entorno `release`.
 - Compilación para macOS: `scripts/build-macos`, con `cargo-zigbuild` y Zig (versiones y hashes fijados en `scripts/build-macos-requirements.txt`) y sin el SDK de Apple. Si una dependencia nueva falla al enlazar con «undefined symbol», añadir el nombre en `relay-rust/macos-stubs/` (explicado en `DEVELOP.md`). No descargar el SDK de Apple.
@@ -203,6 +213,7 @@ Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android
 ## 9) Sin verificar todavía
 
 - IPv6 hacia Internet real y `-6` en un host con IPv6 (solo probado contra el propio host).
+- El icono de Windows: el inicio con la sesión, el cierre de sesión real y el cable desenchufado mientras está en marcha.
 - macOS (se compila en Linux en cada push; nunca ejecutado con un teléfono) y el tráfico de un teléfono con un host ARM64 o Linux.
 - La firma real y la creación del borrador de release; la descarga real de `install-adb`.
 - Android distinto de 13 (teléfono) y 14–15 (emuladores) para la red subyacente; el caso de solo datos móviles.
