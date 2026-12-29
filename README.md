@@ -99,8 +99,9 @@ The details are in [`docs/benchmarks`](docs/benchmarks) (in Spanish).
 **Windows**
 
  - An optional **icon in the notification area**, `gnirehtet-tray.exe`, connects and
-   disconnects without any console, and its window displays the speed, the devices and
-   the problems (see [Notification area icon](#notification-area-icon-windows)).
+   disconnects without any console. Its window guides you the first time, displays the
+   speed, the devices and the problems, and contains the settings, in English and Spanish
+   (see [Notification area icon](#notification-area-icon-windows)).
 
 **Android application**
 
@@ -338,6 +339,18 @@ brew install gnirehtet
 
 ## Run (simple)
 
+The first time:
+
+ 1. on the phone, enable the _developer options_ (tap _Build number_ seven times in the
+    information about the phone), then _USB debugging_;
+ 2. plug the phone into the computer, and accept the USB debugging request on the phone;
+ 3. execute `gnirehtet run`, and accept the VPN request on the phone.
+
+On Windows, the [notification area icon](#notification-area-icon-windows) does it without any
+console: double-click on `gnirehtet-tray.exe`, and its guide explains and checks each step, with
+the differences between the manufacturers. If something does not work, `gnirehtet status` tells
+what is missing.
+
 _Note: On Windows, replace `./gnirehtet` by `gnirehtet` in the following
 commands._
 
@@ -395,7 +408,15 @@ arrow `^`) to open its window, then choose _Connect_.
 | green disc with a check mark | connected |
 | orange triangle | problem: the tooltip and the menu describe it |
 
-The window displays the same state, and:
+The first time, the window displays a **setup guide**. Its steps are checked automatically:
+`adb` is available, the phone is detected, it accepts this computer, the application is
+installed, the VPN is allowed. It explains how to enable USB debugging (on Samsung, Xiaomi,
+Google Pixel and other phones), and what the phone asks. If `adb` is missing, the guide can execute
+[`gnirehtet install-adb`](#adb): it displays the address, the destination and the license first,
+and nothing is downloaded before you accept. You can close the guide, and open it again from the
+menu.
+
+The main page of the window displays the same state as the icon, and:
  - the **download and upload speeds**, updated every second, and the totals since you
    connected (for all the devices, including the headers of the packets);
  - the **devices**, with a switch for each one. A device which is switched off is
@@ -404,29 +425,36 @@ The window displays the same state, and:
    on;
  - the **problems** found by `gnirehtet status`, and how to fix them.
 
-Closing the window (or pressing _Escape_) does not stop anything. A device is named by its
-manufacturer and its model; its serial is only displayed if several ones have the same
-name, or if the name is not known.
+The other pages are:
+ - **Settings**: start with Windows (only for your user, without any administrator right),
+   reconnect when the program starts, the language, the DNS servers, [IPv6](#ipv6),
+   the [usage journal](#usage-journal), and in the advanced settings the port and the
+   routes. The options are checked by `gnirehtet`. If using them requires to
+   reconnect, you are asked first;
+ - **Usage journal**: what `gnirehtet journal` computes, for the last 7 days or for everything,
+   in local time. Contrary to the command line, this program enables the journal by default. It
+   stays on your computer.
 
-The menu (right-click) contains:
- - **Open gnirehtet**: open the window;
- - the current state;
- - **Connect** or **Disconnect**: start or stop `gnirehtet autorun --journal`, so all the
-   connected devices are handled, and the [usage journal](#usage-journal) is recorded (it
-   stays on your computer);
- - **Start with Windows**: only for your user, without any administrator right;
- - **Open journal summary**: the output of `gnirehtet journal`;
- - **Quit**.
+Closing the window does not stop anything. _Escape_ goes back to the main page, then closes the
+window. A device is named by its manufacturer and its model; its serial is only displayed if
+several ones have the same name, or if the name is not known.
+
+The menu (right-click) contains the current state, _Connect_ or _Disconnect_, _Start with
+Windows_, the pages of the window and _Quit_.
+
+The program is available in English and Spanish. It uses the language of Windows, unless you choose
+another one in its settings. The messages of `gnirehtet` itself are only in English: in Spanish,
+a translated summary is displayed before the original message.
 
 It remembers whether you left it connected: if so, it connects by itself the next time it
-is started. _Disconnect_ and _Quit_ also stop the VPN on the devices, which takes a few
-seconds. If a device is unplugged at this time, its VPN cannot be stopped: do it from its
-notification.
+is started, unless you disable it in the settings. _Disconnect_ and _Quit_ also stop the VPN on
+the devices, which takes a few seconds. If a device is unplugged at this time, its VPN cannot be
+stopped: do it from its notification.
 
 This program does not handle the network itself, it only executes `gnirehtet.exe`. **The
 command line is unchanged**: it does not need this program, and it is still what
-you should use in scripts, or to pass options. If _gnirehtet_ is already running in a
-console, the icon reports that the port is not available, and does not disturb it.
+you should use in scripts. If _gnirehtet_ is already running in a console, the icon reports that
+the port is not available, and does not disturb it.
 
 Its settings are in `%LOCALAPPDATA%\gnirehtet\tray`. To remove it, disable _Start with
 Windows_, quit, then delete `gnirehtet-tray.exe` and this directory.

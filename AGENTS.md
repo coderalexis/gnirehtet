@@ -83,7 +83,7 @@ Estado (diciembre de 2026):
 ```
 gnirehtet install|uninstall|reinstall [[-s] SERIAL]
 gnirehtet run       [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--journal] [--live-stats]
-gnirehtet autorun                 [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--journal] [--live-stats] [--ignore-devices FILE]
+gnirehtet autorun                 [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--journal] [--live-stats] [--ignore-devices FILE] [--check-options]
 gnirehtet start     [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
 gnirehtet autostart               [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--ignore-devices FILE]
 gnirehtet restart   [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
@@ -99,6 +99,7 @@ gnirehtet install-adb [-y]
 - `status` comprueba cada eslabón (adb, aplicación, túnel, relay, VPN, DNS) y dice cómo arreglarlo. Su salida por defecto no debe cambiar para un solo dispositivo utilizable (hay quien la procesa); la salida estructurada es `status --json` (`schema: 1`, documentado en `DEVELOP.md`).
 - `--journal` activa el registro de uso (apagado por defecto): eventos y contadores por minuto en un archivo local, que `journal` resume. **Nunca** debe contener direcciones, puertos, nombres ni números de serie: por eso `journal.rs` no acepta textos, solo números y constantes. Formato en `DEVELOP.md`.
 - `--live-stats` (contadores cada segundo, en JSON) y `--ignore-devices` (archivo de números de serie que `autorun` y `autostart` no arrancan, releído en cada detección) existen para el icono de Windows. Formatos en `DEVELOP.md`.
+- `autorun --check-options` solo valida las demás opciones (código 0 sin salida, o el error y código 2). Lo usa el icono para no duplicar las reglas.
 - Los mensajes de `status` y sus soluciones están solo en `checks.rs`, para el informe de texto y el JSON.
 - `run` restablece el túnel cuando el dispositivo vuelve (cable, reinicio de adb); `autorun` además arranca la VPN en cada dispositivo que aparece y espera a que termine de arrancar y se desbloquee.
 - Con varios dispositivos, `run` sin serie falla y lista los disponibles; ningún comando debe afectar a otro dispositivo.
@@ -123,8 +124,12 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 - `VpnConfiguration.java`, `CIDR.java`: DNS y rutas. `Notifier.java`: notificaciones.
 
 ### Icono de Windows (`tray/src/`)
-- `machine.rs` (estados y decisiones, sin efectos), `controller.rs` (los ejecuta), `supervisor.rs` (ejecuta `autorun` y lo para todo), `cli.rs`, `status.rs`, `log_events.rs`, `traffic.rs` (velocidades), `ignored_devices.rs` (dispositivos apagados), `window_model.rs` (contenido de la ventana), `texts.rs` (**todos** los textos). `windows_ui.rs` y `windows_ui/window.rs`: solo la interfaz.
+- `machine.rs` (estados y decisiones, sin efectos), `controller.rs` (los ejecuta), `supervisor.rs` (ejecuta `autorun` y lo para todo), `cli.rs`, `status.rs`, `log_events.rs`, `traffic.rs` (velocidades), `ignored_devices.rs` (dispositivos apagados), `window_model.rs` (contenido de la ventana), `pages.rs` (página actual, formulario y órdenes), `guide.rs` (paso de la guía), `journal.rs` (resumen del diario), `settings.rs`, `reason.rs` (motivos sin texto), `texts.rs` (**todos** los textos, en inglés y español). `windows_ui.rs` y `windows_ui/window.rs`: solo la interfaz.
 - La ventana usa controles estándar de Win32 (teclado y lectores de pantalla) y no debe tener lógica: lo que muestra se decide y se prueba en `window_model.rs` y `machine.rs`. Durante las llamadas a Win32 no puede haber nada prestado (`RefCell`): el sistema envía mensajes dentro de ellas.
+- Textos: cada línea de `texts.rs` lleva los dos idiomas; no guardar textos ya traducidos en el estado (usar `Reason`). Los mensajes del CLI no se traducen: se muestran tal cual, presentados como el mensaje original.
+- La guía avanza sola con `status --json`; no añadir pasos que el usuario tenga que confirmar. Las rutas de menús de los teléfonos necesitan una fuente (están en `DEVELOP.md`); si no la hay, describirlas sin precisar.
+- `install-adb` nunca se acepta sin un clic del usuario después de ver la dirección, el destino y la licencia.
+- Los ajustes de conexión se validan con `autorun --check-options` y nunca cortan la conexión sin confirmación. Al añadir una clave a `settings.txt`, un archivo antiguo sin ella debe seguir funcionando.
 - Un dispositivo apagado se escribe en `ignored-devices.txt` **antes** de pararlo; si no, `autorun` podría volver a arrancarlo.
 - **No reimplementa nada de red ni comprobaciones**: el estado sale de `gnirehtet status --json`; los registros solo sirven para saber cuándo volver a consultarlo y para mostrar el último error.
 - `autorun` **no** para la VPN con Ctrl+C (`run` sí): lo hace el supervisor con `gnirehtet stop`. Cerrar su entrada estándar es la única forma de pararlo, así que también funciona si se mata el proceso del icono.
@@ -218,7 +223,7 @@ Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android
 ## 9) Sin verificar todavía
 
 - IPv6 hacia Internet real y `-6` en un host con IPv6 (solo probado contra el propio host).
-- El icono de Windows: el inicio con la sesión, el cierre de sesión real y el cable desenchufado mientras está en marcha. Su ventana, con un teléfono (solo se ha usado con el emulador), con ratón y teclado físicos, con un lector de pantalla y en alto contraste.
+- El icono de Windows: el inicio con la sesión, el cierre de sesión real y el cable desenchufado mientras está en marcha. Su ventana, con un teléfono (solo se ha usado con el emulador), con ratón y teclado físicos, con un lector de pantalla y en alto contraste. La descarga real de adb desde la guía, el tema claro en las páginas nuevas y los nombres de los menús en español de Samsung y Xiaomi.
 - macOS (se compila en Linux en cada push; nunca ejecutado con un teléfono) y el tráfico de un teléfono con un host ARM64 o Linux.
 - La firma real y la creación del borrador de release; la descarga real de `install-adb`.
 - Android distinto de 13 (teléfono) y 14–15 (emuladores) para la red subyacente; el caso de solo datos móviles.

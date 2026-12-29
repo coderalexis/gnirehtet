@@ -663,6 +663,14 @@ It only prevents the automatic start: `gnirehtet start` and `gnirehtet stop` sti
 these devices.
 
 
+#### Check the options
+
+`autorun --check-options`, with the same other options, only checks them: nothing is printed and the
+exit code is 0 if they are valid, otherwise the error is printed as usual and the exit code
+is 2. It neither executes `adb` nor listens on the port. The notification area icon uses it, so
+that the rules are not duplicated.
+
+
 #### Usage journal
 
 If it is requested (by `--journal` or by the variable `GNIREHTET_JOURNAL`), the relay server
@@ -1208,13 +1216,17 @@ handles the network, and does not check anything itself**: it executes `gnirehte
 | `supervisor.rs` | process executing `gnirehtet autorun`, see below |
 | `cli.rs`, `status.rs`, `json.rs` | execution of the commands and report of `status --json` |
 | `log_events.rs` | detection of the changes from the logs of `autorun` |
+| `guide.rs` | current step of the setup guide, from the report of `status` |
+| `journal.rs` | report of `journal --json` |
+| `pages.rs` | current page of the window, what the user is writing, and the commands of the controls |
+| `reason.rs` | why something does not work: it is converted to a text only to be displayed |
 | `traffic.rs` | speeds and totals, from the [live statistics](#live-statistics) |
 | `window_model.rs` | content of the window, as a list of items |
-| `texts.rs` | all the texts, so that they can be translated |
+| `texts.rs` | all the texts, in English and Spanish |
 | `settings.rs`, `ignored_devices.rs`, `autostart.rs` | settings, devices switched off, command started with the session |
 | `icon.rs`, `canvas.rs` | drawing of the icons, of the buttons and of the switches |
 | `platform/` | what depends on the system: consoles, jobs, interruption |
-| `windows_ui.rs`, `windows_ui/window.rs`, `windows_ui/registry.rs` | icon, menu, notifications, window and registry, only on Windows |
+| `windows_ui.rs`, `windows_ui/*.rs` | icon, menu, notifications, window, registry, language and time zone, only on Windows |
 
 Everything except the last line is also compiled and tested on Linux, to make another user
 interface possible.
@@ -1228,8 +1240,9 @@ the program starts another instance of itself, the _supervisor_:
 
     gnirehtet-tray.exe  ->  gnirehtet-tray.exe --supervise  ->  gnirehtet.exe autorun
 
-The options of `autorun` are `--journal`, [`--live-stats`](#live-statistics) and
-[`--ignore-devices`](#ignored-devices).
+The options of `autorun` are [`--live-stats`](#live-statistics),
+[`--ignore-devices`](#ignored-devices), and the ones of the [settings](#settings-of-the-icon),
+which the supervisor reads when it starts.
 
 Closing the standard input of the supervisor is the only way to stop it. It does not matter
 whether the user chose _Disconnect_ or _Quit_, or whether the first process crashed or was
@@ -1263,7 +1276,7 @@ programs, and may refuse to execute new ones, so this is only a best effort.
 having a key. `window.rs` compares it with the previous one, and only creates, changes or
 deletes the controls which differ. It knows neither the devices nor the problems.
 
-The controls are the standard ones (`STATIC` and `BUTTON`), so that the keyboard and the screen
+The controls are the standard ones (`STATIC`, `BUTTON` and `EDIT`), so that the keyboard and the screen
 readers can use them. The buttons and the switches are drawn by the program. The window is drawn
 in memory first (`WS_EX_COMPOSITED`), to avoid flickering when the speeds change. It follows the
 scale of its screen, the light or dark mode of the applications and the high contrast. If it is
@@ -1275,6 +1288,75 @@ as the window is opened. If the window is closed, they are not displayed.
 The problems which are expected are hidden: the ones that _Connect_ fixes while it is
 disconnected, the ones of a device during the 20 seconds necessary to connect it, and the ones of
 the devices which are switched off.
+
+
+### Setup guide
+
+The guide never asks the user whether a step is done: `guide.rs` finds the first condition which is
+not met in the report of `status --json`, for the device which is the most advanced. While
+the guide is displayed and not finished, the status is checked every 4 seconds: some changes, like
+the authorization of the computer, do not always cause an event. It is displayed when the program
+starts, until a device has been connected once (`guide-done` in the settings).
+
+To install `adb`, the program executes `gnirehtet install-adb`, displays all what it prints
+until its question, and only writes `y` to its standard input if the user clicks the button which
+accepts. If the user cancels, the input is closed, which is a refusal.
+
+The names of the menus of the phones come from these pages. When a page could not be read, or when
+the names depend on the version, the text of the guide is deliberately less precise:
+
+| Phones | Source |
+|---|---|
+| Google Pixel, others | [Configure on-device developer options](https://developer.android.com/studio/debug/dev-options), and the resources of the Android 15 emulator for the names in Spanish |
+| Samsung | the same page, [Developer options](https://www.samsung.com/ca/support/mobile-devices/galaxy-phone-developer-options/) and [Auto Blocker](https://www.samsung.com/us/support/answer/ANS10003636/) |
+| Xiaomi | [How to enable the developer options](https://www.mi.com/global/support/article/KA-06515/), only read through a search engine. The option which allows to install by USB is only described by users |
+
+The names in Spanish have not been checked on the phones of Samsung and Xiaomi.
+
+There is no equivalent in a terminal (like a command `gnirehtet setup`): `gnirehtet status` already
+tells what is missing and how to fix it, and the relay server does not share any code with this
+program, so the steps would have been written twice.
+
+
+### Settings of the icon
+
+`settings.txt`, in the directory of the settings, contains one `key=value` per line:
+
+| Key | Default | Value |
+|---|---|---|
+| `connect` | `false` | the user left it connected |
+| `reconnect` | `true` | connect when the program starts if `connect` is `true` |
+| `guide-done` | `false` | a device has been connected once |
+| `language` | `auto` | `auto` (the one of Windows), `en` or `es` |
+| `ipv6` | `false` | pass `--ipv6` |
+| `journal` | `true` | pass `--journal` |
+| `dns`, `port`, `routes` | absent | values of `-d`, `-p` and `-r` |
+
+The first version of the file only contained `connect`: the other keys have their default value,
+except that the guide is considered as done if `connect` is `true`. The unknown lines are kept.
+
+The first group of settings of the window is used immediately. The options of the connection are
+only saved by a button, after having been accepted by
+[`autorun --check-options`](#check-the-options), whose error is displayed as is. If it is connected
+and if they are different, then the user chooses between saving and reconnecting, saving for the next
+connection, or cancelling. Until the next connection, the previous options are still used to
+check and stop the current one.
+
+
+### Languages of the icon
+
+Each line of the table of `texts.rs` contains a text in all the languages, so a missing one
+does not compile. A test checks that the values to insert (`{0}`, `{1}`...) are the same, and that
+no text has been left untranslated. The state of the program contains reasons instead of texts (see
+`reason.rs`), so another language is used as soon as it is chosen.
+
+`gnirehtet` itself is not translated. In Spanish, for the problems, the program displays its own
+summary, found by the `id` of the problem in `status --json`, then the original message,
+introduced as such. The other messages of `gnirehtet` (errors, validation of the options, conditions
+of `install-adb`) are also displayed as is, introduced by a text of the program.
+
+The days of the usage journal are in UTC, and their statistics cannot be split. So the window
+displays when each one started and ended in local time, instead of its date.
 
 
 ### Devices switched off
@@ -1301,6 +1383,7 @@ it, and opens a connection to the relay server, which writes two lines (150 byte
  - when the menu or the window is opened, if the last report is older than 10 seconds;
  - otherwise after 10, 20, 40, 80, 160, then every 300 seconds, as long as nothing changes.
    This is about 2 KB per hour in the journal, which grows by about 25 KB per hour of use;
+ - every 4 seconds while the user follows the [setup guide](#setup-guide);
  - never if it is disconnected, unless the window is open, because it displays the devices.
 
 The logs are only used to know _when_ to execute it, and to display the last error: if their
@@ -1333,10 +1416,10 @@ For the window, the alternatives were [`eframe`][egui] (egui), a toolkit written
 
 | | `windows-sys` | `eframe` 0.38 | `native-windows-gui` 1.0 |
 |---|---|---|---|
-| Size of the whole program | 0.8 MB (+0.2 MB) | 13.6 MB for a window with a text and a check box | not measured |
+| Size of the whole program | 0.8 MB (+0.2 MB), and 1.0 MB with the guide, the settings and the journal | 13.6 MB for a window with a text and a check box | not measured |
 | Crates on Windows | 2, no new one | 175 | 12 |
 | License | MIT or Apache 2.0 | MIT or Apache 2.0 | MIT |
-| Code to maintain | about 1000 lines in `window.rs` | less | less, but the switches would still have to be drawn |
+| Code to maintain | about 1200 lines in `window.rs` | less | less, but the switches would still have to be drawn |
 | Other systems | no | yes | no |
 
 `eframe` would be a better choice for a complex interface, or for several systems, but it is out of
