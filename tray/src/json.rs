@@ -76,6 +76,17 @@ impl Value {
         }
     }
 
+    /// Return the number if it is a positive integer which is represented exactly.
+    pub fn as_u64(&self) -> Option<u64> {
+        const MAX: f64 = 9_007_199_254_740_992.0; // 2^53
+        match self {
+            Value::Number(value) if value.fract() == 0.0 => {
+                (0.0..=MAX).contains(value).then_some(*value as u64)
+            }
+            _ => None,
+        }
+    }
+
     pub fn as_array(&self) -> Option<&[Value]> {
         match self {
             Value::Array(values) => Some(values),

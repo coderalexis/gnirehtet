@@ -20,9 +20,11 @@
 //! displays what `gnirehtet status --json` reports.
 
 pub mod autostart;
+pub mod canvas;
 pub mod cli;
 pub mod controller;
 pub mod icon;
+pub mod ignored_devices;
 pub mod json;
 pub mod log_events;
 pub mod machine;
@@ -30,3 +32,6 @@ pub mod platform;
 pub mod settings;
 pub mod status;
 pub mod supervisor;
+pub mod texts;
+pub mod traffic;
+pub mod window_model;

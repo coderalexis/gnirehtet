@@ -37,7 +37,8 @@ fn main() {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     // the program must be started in its own directory, where gnirehtet.apk is searched
     match args[..] {
-        ["autorun", "--journal"] => autorun(),
+        ["autorun", "--journal", "--live-stats", "--ignore-devices", path] => autorun(path),
+        ["start", "-s", serial] => start(serial),
         ["status", "--json"] => status(),
         ["stop", "-s", serial] => stop(serial),
         ["journal"] => println!("Summary of the journal"),
@@ -63,7 +64,7 @@ fn record(call: &str) {
     writeln!(file, "{}", call).unwrap();
 }
 
-fn autorun() {
+fn autorun(ignored: &str) {
     interruption::handle();
     if exists("other-relay") {
         eprintln!(
@@ -72,12 +73,24 @@ fn autorun() {
         exit(3);
     }
     record("autorun");
-    for serial in devices() {
+    let ignored = fs::read_to_string(ignored).unwrap_or_default();
+    let is_ignored = |serial: &String| ignored.lines().any(|line| line == serial);
+    for serial in devices().iter().filter(|serial| !is_ignored(serial)) {
         println!("2026-12-28 10:00:00.000 INFO Main: Starting client...");
         fs::write(format!("vpn-{}", serial), "").unwrap();
         println!("2026-12-28 10:00:00.000 INFO TunnelServer: Client #0 connected");
     }
+    let mut count = 0;
     while !interruption::received() {
+        if count % 50 == 0 {
+            println!(
+                "{{\"e\":\"stats\",\"schema\":1,\"uptime_ms\":{},\"down_bytes\":{},\"up_bytes\":{}}}",
+                count * 20,
+                count * 1000,
+                count
+            );
+        }
+        count += 1;
         if exists("crash") {
             exit(3);
         }
@@ -109,6 +122,11 @@ fn status() {
         exists("running") || exists("other-relay"),
         devices.join(",")
     );
+}
+
+fn start(serial: &str) {
+    record(&format!("start {}", serial));
+    fs::write(format!("vpn-{}", serial), "").unwrap();
 }
 
 fn stop(serial: &str) {

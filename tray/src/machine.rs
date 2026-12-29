@@ -20,12 +20,20 @@
 //! connection to the relay server, which writes two lines to the usage journal. Therefore, it is
 //! executed:
 //!  - when something may have changed: a message of `gnirehtet autorun`, a USB device plugged or
-//!    unplugged, the menu opened;
+//!    unplugged, the menu or the window opened;
 //!  - otherwise, less and less often (`MIN_INTERVAL` to `MAX_INTERVAL`), in case an event was missed;
-//!  - never, if the user did not request to connect.
+//!  - never, if the user did not request to connect, unless the window is open (it displays the
+//!    devices).
+//!
+//! The user may switch off a device. Then, `gnirehtet autorun` ignores it, so it is not connected
+//! until the user switches it on again, even if it is unplugged or if this program is started again.
+//! This is independent of the global state: nothing is connected if the user disconnects everything,
+//! and only the other devices are connected afterwards.
 
 use crate::icon::Icon;
-use crate::status::Status;
+use crate::status::{Device, Status};
+use crate::texts;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 /// Several events typically occur at the same time: wait for the last ones.
@@ -36,6 +44,9 @@ const MAX_INTERVAL: Duration = Duration::from_secs(300);
 const FRESH: Duration = Duration::from_secs(10);
 /// Installing the application and starting the VPN may take this time: this is not a problem yet.
 const START_DELAY: Duration = Duration::from_secs(20);
+/// After a device is switched off, its VPN is stopped again if it is still active: `gnirehtet` may
+/// have been starting it at the same time. Later, it has been started by something else.
+const SWITCH_OFF_DELAY: Duration = Duration::from_secs(60);
 /// Stopping several devices which do not answer may take some time.
 const STOP_TIMEOUT: Duration = Duration::from_secs(90);
 /// Delays before starting `gnirehtet` again after a failure.
@@ -53,6 +64,8 @@ pub enum State {
     Starting,
     Stopping,
     NoDevice,
+    /// There are devices, but the user switched all of them off.
+    AllDevicesOff,
     Connected {
         count: usize,
         /// Why another device is not connected.
@@ -67,13 +80,51 @@ pub struct View {
     pub state: State,
     /// The user requested to connect: the menu contains "Disconnect" instead of "Connect".
     pub connect: bool,
+    // only displayed by the window
+    /// `None` if they are not known yet.
+    pub devices: Option<Vec<DeviceView>>,
+    pub problems: Vec<ProblemView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceView {
+    pub serial: String,
+    pub label: String,
+    /// The user wants this device to be connected.
+    pub on: bool,
+    pub link: Link,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Connected,
+    Connecting,
+    NotConnected,
+    Off,
+    /// It is not controlled by this program.
+    OffButActive,
+    /// It will be connected if the user requests to connect.
+    Ready,
+    /// Same as `Ready`, but there is a problem.
+    NotReady,
+    /// The user did not request to connect, but something else did.
+    AlreadyActive,
+}
+
+/// A problem described by `gnirehtet status`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProblemView {
+    /// The label of the device, if it is about a device.
+    pub device: Option<String>,
+    pub message: String,
+    pub hint: Option<String>,
 }
 
 impl View {
     pub fn icon(&self) -> Icon {
         match self.state {
             State::Stopped | State::Stopping => Icon::Stopped,
-            State::Starting | State::NoDevice => Icon::Waiting,
+            State::Starting | State::NoDevice | State::AllDevicesOff => Icon::Waiting,
             State::Connected { .. } => Icon::Connected,
             State::Problem(_) => Icon::Problem,
         }
@@ -81,19 +132,13 @@ impl View {
 
     pub fn text(&self) -> String {
         match &self.state {
-            State::Stopped => "Disconnected".to_string(),
-            State::Starting => "Connecting…".to_string(),
-            State::Stopping => "Disconnecting…".to_string(),
-            State::NoDevice => "Waiting for a device".to_string(),
-            State::Connected { count, issue } => {
-                let plural = if *count > 1 { "s" } else { "" };
-                let mut text = format!("Connected ({} device{})", count, plural);
-                if let Some(issue) = issue {
-                    text.push_str(&format!(". {}", issue));
-                }
-                text
-            }
-            State::Problem(message) => format!("Problem: {}", message),
+            State::Stopped => texts::STOPPED.to_string(),
+            State::Starting => texts::STARTING.to_string(),
+            State::Stopping => texts::STOPPING.to_string(),
+            State::NoDevice => texts::NO_DEVICE.to_string(),
+            State::AllDevicesOff => texts::ALL_DEVICES_OFF.to_string(),
+            State::Connected { count, issue } => texts::connected(*count, issue.as_deref()),
+            State::Problem(message) => texts::problem(message),
         }
     }
 }
@@ -110,6 +155,10 @@ pub enum Action {
     CheckStatus,
     /// Remember whether the user left it connected.
     Save(bool),
+    /// Remember the devices that the user switched off (before starting or stopping them).
+    SaveIgnored(BTreeSet<String>),
+    StartDevice(String),
+    StopDevice(String),
     Notify(String),
     Exit,
 }
@@ -142,12 +191,26 @@ pub struct Machine {
     starting_since: Option<Instant>,
     retry_at: Option<Instant>,
     retry_delay: Duration,
+    window_open: bool,
+    // the devices that the user switched off
+    ignored: BTreeSet<String>,
+    // until when the VPN of these devices must be stopped if it is active
+    switching_off: HashMap<String, Instant>,
+    // the last report
+    status: Option<Status>,
+    // since when these devices are not connected, although this may be only temporary
+    not_connected_since: HashMap<String, Instant>,
 }
 
 impl Machine {
     /// Create a machine which is not connected.
-    pub fn new() -> Self {
+    pub fn new(ignored: BTreeSet<String>) -> Self {
         Self {
+            window_open: false,
+            ignored,
+            switching_off: HashMap::new(),
+            status: None,
+            not_connected_since: HashMap::new(),
             connect: false,
             quitting: false,
             phase: Phase::Idle,
@@ -170,13 +233,109 @@ impl Machine {
         View {
             state: self.state.clone(),
             connect: self.connect,
+            devices: self.status.as_ref().map(|status| {
+                let devices = status.devices.iter();
+                devices
+                    .map(|device| DeviceView {
+                        serial: device.serial.clone(),
+                        label: status.label(device),
+                        on: !self.ignored.contains(&device.serial),
+                        link: self.link(device),
+                    })
+                    .collect()
+            }),
+            problems: self.problems(),
         }
+    }
+
+    fn is_working(&self) -> bool {
+        !self.failed && matches!(self.phase, Phase::Running { .. })
+    }
+
+    /// Indicate whether the status is useful.
+    fn can_check(&self) -> bool {
+        self.is_working()
+            || (self.window_open
+                && !self.connect
+                && !self.quitting
+                && matches!(self.phase, Phase::Idle))
+    }
+
+    fn link(&self, device: &Device) -> Link {
+        let active = device.vpn_active == Some(true);
+        if self.ignored.contains(&device.serial) {
+            return if active {
+                Link::OffButActive
+            } else {
+                Link::Off
+            };
+        }
+        if self.is_working() {
+            if device.ok {
+                Link::Connected
+            } else if self.is_connecting(&device.serial) {
+                Link::Connecting
+            } else {
+                Link::NotConnected
+            }
+        } else if !device.is_usable() {
+            Link::NotReady
+        } else if active {
+            Link::AlreadyActive
+        } else {
+            Link::Ready
+        }
+    }
+
+    /// Indicate whether the device was probably being connected at the last check.
+    fn is_connecting(&self, serial: &str) -> bool {
+        match (self.not_connected_since.get(serial), self.last_check) {
+            (Some(since), Some(now)) => now.saturating_duration_since(*since) < START_DELAY,
+            _ => false,
+        }
+    }
+
+    /// Select the problems which are neither expected in the current state, nor about a device which
+    /// is switched off.
+    fn problems(&self) -> Vec<ProblemView> {
+        let Some(status) = &self.status else {
+            return Vec::new();
+        };
+        let working = self.is_working();
+        let mut problems = Vec::new();
+        for problem in &status.problems {
+            // the relay server is started by "Connect"
+            if problem.id != "relay" || (working && self.state != State::Starting) {
+                problems.push((None, problem));
+            }
+        }
+        for device in &status.devices {
+            let relevant = match self.link(device) {
+                Link::NotConnected => true,
+                // "Connect" cannot fix it
+                Link::NotReady => true,
+                _ => false,
+            };
+            if relevant {
+                let problems_of_device = device.problems.iter();
+                problems.extend(problems_of_device.map(|p| (Some(status.label(device)), p)));
+            }
+        }
+        problems
+            .into_iter()
+            .map(|(device, problem)| ProblemView {
+                device,
+                message: problem.message.clone(),
+                hint: problem.hint.clone(),
+            })
+            .collect()
     }
 
     /// When `on_tick()` must be called, or `None` if there is nothing to do.
     pub fn deadline(&self) -> Option<Instant> {
         match self.phase {
-            Phase::Idle => self.retry_at,
+            // it never waits for both of them
+            Phase::Idle => self.retry_at.or(self.next_check.filter(|_| !self.checking)),
             // the end of a check is an event
             Phase::Running { .. } => self.next_check.filter(|_| !self.checking),
             Phase::Stopping { deadline } => Some(deadline),
@@ -215,21 +374,73 @@ impl Machine {
         self.update(now)
     }
 
+    /// The user switched a device on or off.
+    pub fn on_switch(&mut self, now: Instant, serial: &str, on: bool) -> Vec<Action> {
+        let changed = if on {
+            self.ignored.remove(serial)
+        } else {
+            self.ignored.insert(serial.to_string())
+        };
+        if !changed {
+            return Vec::new();
+        }
+        let mut actions = vec![Action::SaveIgnored(self.ignored.clone())];
+        self.switching_off.remove(serial);
+        self.not_connected_since.remove(serial);
+        if self.is_working() {
+            let serial = serial.to_string();
+            if on {
+                self.not_connected_since.insert(serial.clone(), now);
+                self.last_check = Some(now);
+                actions.push(Action::StartDevice(serial));
+            } else {
+                // do not display the previous state until the next check
+                self.forget_vpn(Some(&serial));
+                self.switching_off
+                    .insert(serial.clone(), now + SWITCH_OFF_DELAY);
+                actions.push(Action::StopDevice(serial));
+            }
+            self.schedule_soon(now);
+        }
+        actions
+    }
+
+    /// The VPN of a device (or of all of them) has just been stopped.
+    fn forget_vpn(&mut self, serial: Option<&str>) {
+        for device in self
+            .status
+            .iter_mut()
+            .flat_map(|status| &mut status.devices)
+        {
+            if serial.is_none_or(|serial| serial == device.serial) {
+                device.ok = false;
+                device.vpn_active = None;
+            }
+        }
+    }
+
     /// Something may have changed.
     pub fn on_activity(&mut self, now: Instant) {
-        if self.failed {
-            // the relay server which is listening, if there is one, is not ours
-        } else if self.checking {
-            self.check_again = true;
-        } else {
-            self.schedule_soon(now);
+        // after a failure, the relay server which is listening, if there is one, is not ours
+        self.schedule_soon(now);
+    }
+
+    pub fn on_window_opened(&mut self, now: Instant) {
+        self.window_open = true;
+        self.on_menu_opened(now);
+    }
+
+    pub fn on_window_closed(&mut self) {
+        self.window_open = false;
+        if !self.can_check() {
+            self.next_check = None;
         }
     }
 
     /// The user looks at the status.
     pub fn on_menu_opened(&mut self, now: Instant) {
         let fresh = |last: Instant| now.duration_since(last) < FRESH;
-        if !self.checking && !self.failed && !self.last_check.is_some_and(fresh) {
+        if !self.checking && self.can_check() && !self.last_check.is_some_and(fresh) {
             self.next_check = Some(now);
         }
     }
@@ -241,11 +452,26 @@ impl Machine {
     pub fn on_status(&mut self, now: Instant, status: Result<Status, String>) -> Vec<Action> {
         self.checking = false;
         self.last_check = Some(now);
-        if self.failed || !matches!(self.phase, Phase::Running { .. }) {
+        if !self.can_check() {
             return Vec::new();
         }
+        if !self.is_working() {
+            // only the content of the window is updated
+            let status = status.ok();
+            let changed = status != self.status;
+            self.status = status;
+            self.schedule_next(now, changed);
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
         let (state, transient) = match status {
-            Ok(status) => describe(&status),
+            Ok(status) => {
+                let description = describe(&status, &self.ignored);
+                self.update_devices(now, &status);
+                actions.extend(self.stop_again(now, &status));
+                self.status = Some(status);
+                description
+            }
             Err(message) => (State::Problem(message), true),
         };
         let state = if transient {
@@ -259,7 +485,17 @@ impl Machine {
             self.starting_since = None;
             state
         };
-        self.interval = if state == State::Starting || state != self.state {
+        // a device may be connecting although another one is connected
+        let connecting = |device: &DeviceView| device.link == Link::Connecting;
+        let connecting = self.view().devices.iter().flatten().any(connecting);
+        let changed = connecting || state == State::Starting || state != self.state;
+        self.schedule_next(now, changed);
+        actions.extend(self.set_state(state));
+        actions
+    }
+
+    fn schedule_next(&mut self, now: Instant, changed: bool) {
+        self.interval = if changed {
             MIN_INTERVAL
         } else {
             (self.interval * 2).min(MAX_INTERVAL)
@@ -269,7 +505,33 @@ impl Machine {
         } else {
             self.next_check = Some(now + self.interval);
         }
-        self.set_state(state)
+    }
+
+    /// Determine which devices are probably being connected.
+    fn update_devices(&mut self, now: Instant, status: &Status) {
+        // the value is kept after the delay, otherwise it would start again
+        let previous = std::mem::take(&mut self.not_connected_since);
+        for device in &status.devices {
+            let transient = device.issue().is_some_and(|issue| issue.transient);
+            if transient && !self.ignored.contains(&device.serial) {
+                let since = previous.get(&device.serial).copied().unwrap_or(now);
+                self.not_connected_since
+                    .insert(device.serial.clone(), since);
+            }
+        }
+    }
+
+    /// Stop the devices which have been switched off while `gnirehtet` was starting them.
+    fn stop_again(&mut self, now: Instant, status: &Status) -> Vec<Action> {
+        self.switching_off.retain(|_, deadline| now < *deadline);
+        status
+            .devices
+            .iter()
+            .filter(|device| {
+                device.vpn_active == Some(true) && self.switching_off.contains_key(&device.serial)
+            })
+            .map(|device| Action::StopDevice(device.serial.clone()))
+            .collect()
     }
 
     /// `gnirehtet` stopped unexpectedly. The supervisor will terminate soon.
@@ -282,7 +544,7 @@ impl Machine {
         let message = self
             .last_error
             .clone()
-            .unwrap_or_else(|| "gnirehtet stopped unexpectedly".to_string());
+            .unwrap_or_else(|| texts::UNEXPECTED_STOP.to_string());
         self.set_state(State::Problem(message))
     }
 
@@ -299,6 +561,10 @@ impl Machine {
         }
         self.phase = Phase::Idle;
         self.failed = false;
+        self.next_check = None;
+        self.switching_off.clear();
+        self.forget_vpn(None);
+        self.schedule_soon(now);
         actions.extend(self.update(now));
         actions
     }
@@ -312,8 +578,9 @@ impl Machine {
                 };
                 vec![Action::Kill]
             }
-            Phase::Running { .. }
-                if !self.checking && self.next_check.is_some_and(|next| now >= next) =>
+            _ if self.can_check()
+                && !self.checking
+                && self.next_check.is_some_and(|next| now >= next) =>
             {
                 self.checking = true;
                 self.next_check = None;
@@ -338,6 +605,8 @@ impl Machine {
                 } // otherwise, keep displaying the problem until it is fixed
                 self.last_error = None;
                 self.starting_since = None;
+                self.not_connected_since.clear();
+                self.next_check = None;
                 self.schedule_soon(now);
                 vec![Action::Start]
             }
@@ -357,6 +626,7 @@ impl Machine {
                 self.state = State::Stopping;
                 self.next_check = None;
                 self.check_again = false;
+                self.switching_off.clear();
                 vec![Action::Stop]
             }
             _ => Vec::new(),
@@ -364,7 +634,12 @@ impl Machine {
     }
 
     fn schedule_soon(&mut self, now: Instant) {
-        if matches!(self.phase, Phase::Running { .. }) {
+        if !self.can_check() {
+            return;
+        }
+        if self.checking {
+            self.check_again = true;
+        } else {
             self.interval = MIN_INTERVAL;
             let soon = now + SETTLE_DELAY;
             self.next_check = Some(self.next_check.map_or(soon, |next| next.min(soon)));
@@ -388,7 +663,7 @@ impl Machine {
 
 impl Default for Machine {
     fn default() -> Self {
-        Self::new()
+        Self::new(BTreeSet::new())
     }
 }
 
@@ -407,25 +682,33 @@ fn shorten(message: &str) -> String {
 
 /// Return the state corresponding to a report, and whether it may be only temporary because
 /// `gnirehtet` has just been started or because a device has just been plugged.
-fn describe(status: &Status) -> (State, bool) {
+fn describe(status: &Status, ignored: &BTreeSet<String>) -> (State, bool) {
     let problem = |message: &str, transient| (State::Problem(message.to_string()), transient);
     if !status.adb_found {
-        return problem("adb is not found, execute 'gnirehtet install-adb'", false);
+        return problem(texts::ADB_NOT_FOUND, false);
     }
     if status.adb_error.is_some() {
-        return problem("adb does not work, execute 'gnirehtet status'", true);
+        return problem(texts::ADB_ERROR, true);
     }
     if !status.relay_listening {
-        return problem("the relay server does not answer", true);
+        return problem(texts::RELAY_NOT_LISTENING, true);
     }
     if status.devices.is_empty() {
         return (State::NoDevice, false);
     }
-    let count = status.devices.iter().filter(|device| device.ok).count();
-    let issue = status.devices.iter().find_map(|device| {
+    let devices: Vec<_> = status
+        .devices
+        .iter()
+        .filter(|device| !ignored.contains(&device.serial))
+        .collect();
+    if devices.is_empty() {
+        return (State::AllDevicesOff, false);
+    }
+    let count = devices.iter().filter(|device| device.ok).count();
+    let issue = devices.iter().find_map(|device| {
         let mut issue = device.issue()?;
-        if status.devices.len() > 1 {
-            issue.message = format!("{}: {}", device.serial, issue.message);
+        if devices.len() > 1 {
+            issue.message = texts::about_device(&status.label(device), &issue.message);
         }
         Some(issue)
     });
@@ -442,7 +725,7 @@ fn describe(status: &Status) -> (State, bool) {
 mod tests {
     use super::*;
     use crate::status::tests::{device, status};
-    use crate::status::Device;
+    use crate::status::Problem;
 
     const fn seconds(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -477,7 +760,7 @@ mod tests {
 
     /// Start, and execute the first check.
     fn started(now: Instant) -> Machine {
-        let mut machine = Machine::new();
+        let mut machine = Machine::default();
         let actions = machine.on_connect(now);
         assert_eq!(vec![Action::Save(true), Action::Start], actions);
         assert_eq!(State::Starting, machine.view().state);
@@ -616,22 +899,30 @@ mod tests {
     fn describe_reports() {
         let mut report = status(vec![device("a"), unauthorized(), device("b")]);
         let view = View {
-            state: describe(&report).0,
+            state: describe(&report, &BTreeSet::new()).0,
             connect: true,
+            devices: None,
+            problems: Vec::new(),
         };
         assert_eq!(
             "Connected (2 devices). phone: accept the USB debugging request on the device",
             view.text()
         );
         report.relay_listening = false;
-        assert!(matches!(describe(&report), (State::Problem(message), true)
-            if message.contains("relay")));
+        assert!(
+            matches!(describe(&report, &BTreeSet::new()), (State::Problem(message), true)
+            if message.contains("relay"))
+        );
         report.adb_error = Some("error".to_string());
-        assert!(matches!(describe(&report), (State::Problem(message), true)
-            if message.contains("adb")));
+        assert!(
+            matches!(describe(&report, &BTreeSet::new()), (State::Problem(message), true)
+            if message.contains("adb"))
+        );
         report.adb_found = false;
-        assert!(matches!(describe(&report), (State::Problem(message), false)
-            if message.contains("install-adb")));
+        assert!(
+            matches!(describe(&report, &BTreeSet::new()), (State::Problem(message), false)
+            if message.contains("install-adb"))
+        );
     }
 
     #[test]
@@ -703,7 +994,7 @@ mod tests {
     #[test]
     fn quit() {
         let now = Instant::now();
-        let mut machine = Machine::new();
+        let mut machine = Machine::default();
         assert_eq!(vec![Action::Exit], machine.on_quit(now));
 
         let mut machine = started(now);
@@ -748,5 +1039,208 @@ mod tests {
         let result = Ok(status(vec![device("phone")]));
         assert!(machine.on_status(now + seconds(3), result).is_empty());
         assert_eq!(State::Stopping, machine.view().state);
+    }
+
+    fn named(serial: &str, vpn_active: bool) -> Device {
+        let problem = |id: &str| Problem {
+            id: id.to_string(),
+            message: format!("{} problem", id),
+            hint: Some("solution".to_string()),
+        };
+        Device {
+            name: Some(format!("Phone {}", serial)),
+            ok: vpn_active,
+            vpn_active: Some(vpn_active),
+            problems: if vpn_active {
+                Vec::new()
+            } else {
+                vec![problem("vpn")]
+            },
+            ..device(serial)
+        }
+    }
+
+    fn links(machine: &Machine) -> Vec<Link> {
+        let devices = machine.view().devices.unwrap();
+        devices.iter().map(|device| device.link).collect()
+    }
+
+    fn ignored(serials: &[&str]) -> BTreeSet<String> {
+        serials.iter().map(|serial| serial.to_string()).collect()
+    }
+
+    #[test]
+    fn switch_a_device_off_and_on() {
+        let mut now = Instant::now();
+        let mut machine = started(now);
+        let both = || Ok(status(vec![named("A", true), named("B", true)]));
+        check(&mut machine, &mut now, both());
+        assert_eq!([Link::Connected, Link::Connected], links(&machine)[..]);
+
+        let expected = vec![
+            // the device must be ignored before being stopped
+            Action::SaveIgnored(ignored(&["B"])),
+            Action::StopDevice("B".to_string()),
+        ];
+        assert_eq!(expected, machine.on_switch(now, "B", false));
+        assert!(machine.on_switch(now, "B", false).is_empty());
+        assert_eq!([Link::Connected, Link::Off], links(&machine)[..]);
+
+        // gnirehtet was starting it at the same time
+        now += seconds(2);
+        assert_eq!(vec![Action::CheckStatus], machine.on_tick(now));
+        assert_eq!(
+            vec![Action::StopDevice("B".to_string())],
+            machine.on_status(now, both())
+        );
+        assert_eq!([Link::Connected, Link::OffButActive], links(&machine)[..]);
+        let only_a = || Ok(status(vec![named("A", true), named("B", false)]));
+        check(&mut machine, &mut now, only_a());
+        // it is not a problem
+        assert_eq!("Connected (1 device)", machine.view().text());
+        assert!(machine.view().problems.is_empty());
+
+        // started by something else much later
+        now += seconds(60);
+        machine.on_activity(now);
+        now += seconds(2);
+        machine.on_tick(now);
+        assert!(machine.on_status(now, both()).is_empty());
+
+        let expected = vec![
+            Action::SaveIgnored(ignored(&[])),
+            Action::StartDevice("B".to_string()),
+        ];
+        check(&mut machine, &mut now, only_a());
+        assert_eq!(expected, machine.on_switch(now, "B", true));
+        assert_eq!([Link::Connected, Link::Connecting], links(&machine)[..]);
+        check(&mut machine, &mut now, only_a());
+        assert_eq!([Link::Connected, Link::Connecting], links(&machine)[..]);
+        assert!(machine.view().problems.is_empty());
+        for _ in 0..2 {
+            // checked often enough to report the problem
+            assert_eq!(seconds(10), check(&mut machine, &mut now, only_a()));
+        }
+        assert_eq!([Link::Connected, Link::NotConnected], links(&machine)[..]);
+        let problems = machine.view().problems;
+        assert_eq!(1, problems.len());
+        assert_eq!(Some("Phone B"), problems[0].device.as_deref());
+        assert_eq!(Some("solution"), problems[0].hint.as_deref());
+    }
+
+    #[test]
+    fn all_devices_off() {
+        let mut now = Instant::now();
+        // the choice is remembered
+        let mut machine = Machine::new(ignored(&["A"]));
+        machine.on_connect(now);
+        check(&mut machine, &mut now, Ok(status(vec![named("A", false)])));
+        assert_eq!(State::AllDevicesOff, machine.view().state);
+        assert_eq!(Icon::Waiting, machine.view().icon());
+        assert_eq!([Link::Off], links(&machine)[..]);
+        // the other ones are connected
+        let result = Ok(status(vec![named("A", false), named("B", true)]));
+        check(&mut machine, &mut now, result);
+        assert_eq!(connected(), machine.view().state);
+    }
+
+    #[test]
+    fn switch_while_disconnected() {
+        let now = Instant::now();
+        let mut machine = Machine::default();
+        // only remembered
+        assert_eq!(
+            vec![Action::SaveIgnored(ignored(&["A"]))],
+            machine.on_switch(now, "A", false)
+        );
+        assert_eq!(
+            vec![Action::SaveIgnored(ignored(&[]))],
+            machine.on_switch(now, "A", true)
+        );
+        assert_eq!(None, machine.deadline());
+        assert_eq!(State::Stopped, machine.view().state);
+    }
+
+    #[test]
+    fn window_while_disconnected() {
+        let mut now = Instant::now();
+        let mut machine = Machine::default();
+        machine.on_window_opened(now);
+        assert_eq!(None, machine.view().devices);
+        let mut report = status(vec![named("A", false), unauthorized()]);
+        report.relay_listening = false;
+        report.problems = vec![
+            Problem {
+                id: "relay".to_string(),
+                message: "expected".to_string(),
+                hint: None,
+            },
+            Problem {
+                id: "dns".to_string(),
+                message: "unexpected".to_string(),
+                hint: None,
+            },
+        ];
+        report.devices[1].problems = vec![Problem {
+            id: "device_state".to_string(),
+            message: "unauthorized".to_string(),
+            hint: None,
+        }];
+        assert_eq!(
+            seconds(0),
+            check(&mut machine, &mut now, Ok(report.clone()))
+        );
+        // the global state is not affected
+        assert_eq!(State::Stopped, machine.view().state);
+        assert_eq!([Link::Ready, Link::NotReady], links(&machine)[..]);
+        // only what "Connect" does not fix
+        let messages = |machine: &Machine| -> Vec<_> {
+            let problems = machine.view().problems.into_iter();
+            problems.map(|problem| problem.message).collect()
+        };
+        assert_eq!(["unexpected", "unauthorized"], messages(&machine)[..]);
+
+        // a device is plugged
+        machine.on_activity(now);
+        assert_eq!(
+            seconds(2),
+            check(&mut machine, &mut now, Ok(report.clone()))
+        );
+        // the status is still checked, but less and less often
+        assert!(machine.deadline().unwrap() > now + seconds(10));
+
+        // connected during a check
+        machine.on_activity(now);
+        now += seconds(2);
+        assert_eq!(vec![Action::CheckStatus], machine.on_tick(now));
+        machine.on_connect(now);
+        machine.on_status(now, Ok(report));
+        assert_eq!(State::Starting, machine.view().state);
+        let result = Ok(status(vec![named("A", true)]));
+        assert_eq!(seconds(2), check(&mut machine, &mut now, result));
+        assert_eq!([Link::Connected], links(&machine)[..]);
+
+        machine.on_disconnect(now);
+        machine.on_supervisor_exit(now);
+        // without waiting for the next check
+        assert_eq!([Link::Ready], links(&machine)[..]);
+        assert_eq!(Some(now + seconds(2)), machine.deadline());
+        machine.on_window_closed();
+        assert_eq!(None, machine.deadline());
+        machine.on_activity(now);
+        assert_eq!(None, machine.deadline());
+    }
+
+    #[test]
+    fn window_while_waiting_for_a_retry() {
+        let now = Instant::now();
+        let mut machine = started(now);
+        machine.on_window_opened(now);
+        machine.on_error("cannot listen");
+        machine.on_supervisor_exit(now);
+        machine.on_activity(now);
+        // the devices are connected to another relay server
+        assert_eq!(Some(now + seconds(5)), machine.deadline());
+        assert_eq!(vec![Action::Start], machine.on_tick(now + seconds(5)));
     }
 }

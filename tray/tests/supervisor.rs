@@ -31,6 +31,8 @@ use traylib::machine::{State, View};
 use traylib::platform::EXECUTABLE_SUFFIX;
 use traylib::settings::Settings;
 use traylib::supervisor::ARGUMENT;
+use traylib::traffic::Traffic;
+use traylib::{ignored_devices, machine::Link};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -218,11 +220,21 @@ fn report_activity() {
     let mut supervisor = installation.supervise();
     let mut lines = BufReader::new(supervisor.stdout.take().unwrap()).lines();
     // the client is started, then it has been connected for one second
-    for _ in 0..2 {
-        assert_eq!("activity", lines.next().unwrap().unwrap());
+    let is_stats = |line: &String| line.starts_with("stats ");
+    let mut stats = Vec::new();
+    let mut activities = 0;
+    while activities < 2 {
+        let line = lines.next().unwrap().unwrap();
+        if is_stats(&line) {
+            stats.push(line);
+        } else {
+            assert_eq!("activity", line);
+            activities += 1;
+        }
     }
+    assert_eq!("stats 0 0 0", stats[0]);
     drop(supervisor.stdin.take());
-    assert_eq!(0, lines.count());
+    assert!(lines.all(|line| is_stats(&line.unwrap())));
     supervisor.wait().unwrap();
 }
 
@@ -267,6 +279,7 @@ fn wait_for_the_previous_supervisor() {
 
 enum Displayed {
     View(View),
+    Traffic(Traffic),
     Notification(String),
     Exit,
 }
@@ -276,6 +289,10 @@ struct FakeInterface(Sender<Displayed>);
 impl UserInterface for FakeInterface {
     fn show(&self, view: &View) {
         let _ = self.0.send(Displayed::View(view.clone()));
+    }
+
+    fn show_traffic(&self, traffic: &Traffic) {
+        let _ = self.0.send(Displayed::Traffic(*traffic));
     }
 
     fn notify(&self, message: &str) {
@@ -288,10 +305,14 @@ impl UserInterface for FakeInterface {
 }
 
 fn wait_state(displayed: &Receiver<Displayed>, expected: &State) {
+    wait_view(displayed, |view| view.state == *expected);
+}
+
+fn wait_view<F: Fn(&View) -> bool>(displayed: &Receiver<Displayed>, condition: F) {
     loop {
         match displayed.recv_timeout(TIMEOUT).unwrap() {
-            Displayed::View(view) if view.state == *expected => return,
-            Displayed::View(_) => {}
+            Displayed::View(view) if condition(&view) => return,
+            Displayed::View(_) | Displayed::Traffic(_) => {}
             Displayed::Notification(message) => panic!("unexpected notification: {}", message),
             Displayed::Exit => panic!("unexpected exit"),
         }
@@ -316,6 +337,7 @@ fn connect_disconnect_and_quit() {
             installation.program(),
             settings.clone(),
             Settings::load(&settings).unwrap().unwrap_or_default(),
+            ignored_devices::load(&settings).unwrap(),
             FakeInterface(sender),
         );
         (events, displayed, thread)
@@ -337,10 +359,14 @@ fn connect_disconnect_and_quit() {
     events.send(Event::Quit).unwrap();
     wait_state(&displayed, &State::Stopping);
     wait_state(&displayed, &State::Stopped);
-    assert!(matches!(
-        displayed.recv_timeout(TIMEOUT),
-        Ok(Displayed::Exit)
-    ));
+    loop {
+        match displayed.recv_timeout(TIMEOUT).unwrap() {
+            Displayed::Exit => break,
+            // the speeds are not displayed anymore
+            Displayed::Traffic(traffic) => assert_eq!(None, traffic.speeds),
+            _ => panic!("nothing else must be displayed"),
+        }
+    }
     thread.join().unwrap();
     assert!(!installation.exists("vpn-phone"));
     assert!(!installation.is_running());
@@ -366,4 +392,75 @@ fn connect_disconnect_and_quit() {
         with_interruption(&[cycle, cycle, cycle].concat()),
         installation.calls()
     );
+
+    switch_devices();
+}
+
+/// Switch a device off, then on. It is called by the other test because of the environment variable.
+fn switch_devices() {
+    let installation = Installation::new(&["phone", "tablet"]);
+    let settings = installation.directory.join("settings");
+    env::set_var("GNIREHTET_TRAY_DIR", &settings);
+    let start = || {
+        let (sender, displayed) = mpsc::channel();
+        let (events, thread) = Controller::start(
+            Cli::in_directory(&installation.directory).unwrap(),
+            installation.program(),
+            settings.clone(),
+            Settings::load(&settings).unwrap().unwrap_or_default(),
+            ignored_devices::load(&settings).unwrap(),
+            FakeInterface(sender),
+        );
+        (events, displayed, thread)
+    };
+    let links = |displayed: &Receiver<Displayed>, expected: [Link; 2]| {
+        wait_view(displayed, |view| {
+            let devices = view.devices.iter().flatten();
+            devices.map(|device| device.link).eq(expected)
+        });
+    };
+    let switch = |on| Event::Switch {
+        serial: "tablet".to_string(),
+        on,
+    };
+
+    let (events, displayed, thread) = start();
+    // the devices are displayed although nothing is started
+    events.send(Event::WindowOpened).unwrap();
+    links(&displayed, [Link::Ready, Link::Ready]);
+    events.send(Event::Connect).unwrap();
+    links(&displayed, [Link::Connected, Link::Connected]);
+    let traffic = loop {
+        match displayed.recv_timeout(TIMEOUT).unwrap() {
+            Displayed::Traffic(traffic) if traffic.speeds.is_some() => break traffic,
+            _ => {}
+        }
+    };
+    assert_eq!(Some((50_000, 50)), traffic.speeds);
+
+    events.send(switch(false)).unwrap();
+    links(&displayed, [Link::Connected, Link::Off]);
+    wait_until("stop", || !installation.exists("vpn-tablet"));
+    assert!(installation.exists("vpn-phone"));
+    events.send(Event::Quit).unwrap();
+    thread.join().unwrap();
+
+    // it is still off the next time, until it is switched on
+    let (events, displayed, thread) = start();
+    wait_state(
+        &displayed,
+        &State::Connected {
+            count: 1,
+            issue: None,
+        },
+    );
+    assert!(installation.exists("vpn-phone") && !installation.exists("vpn-tablet"));
+    events.send(switch(true)).unwrap();
+    wait_until("start", || installation.exists("vpn-tablet"));
+    links(&displayed, [Link::Connected, Link::Connected]);
+    events.send(Event::Disconnect).unwrap();
+    wait_state(&displayed, &State::Stopped);
+    assert!(!installation.exists("vpn-phone") && !installation.exists("vpn-tablet"));
+    events.send(Event::Quit).unwrap();
+    thread.join().unwrap();
 }

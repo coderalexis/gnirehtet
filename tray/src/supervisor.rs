@@ -27,8 +27,11 @@
 //! If the supervisor itself is killed, then the system kills `gnirehtet autorun` (on Windows).
 
 use crate::cli::{wait_timeout, Cli};
+use crate::ignored_devices;
 use crate::log_events::{ActivityDetector, LogLine};
 use crate::platform;
+use crate::texts;
+use crate::traffic::Stats;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Write};
 use std::path::Path;
@@ -52,6 +55,8 @@ const STOP_DELAY: Duration = Duration::from_millis(500);
 pub enum Message {
     /// The status may have changed.
     Activity,
+    /// The traffic counters, every second.
+    Stats(Stats),
     /// `gnirehtet` printed an error.
     Error(String),
     /// `gnirehtet` stopped, although it was not requested. The clients are about to be stopped.
@@ -66,6 +71,14 @@ impl Message {
         match line.split_once(' ').unwrap_or((line, "")) {
             ("activity", "") => Some(Message::Activity),
             ("failed", "") => Some(Message::Failed),
+            ("stats", text) => {
+                let mut numbers = text.split(' ').map_while(|number| number.parse().ok());
+                Some(Message::Stats(Stats {
+                    uptime_ms: numbers.next()?,
+                    down_bytes: numbers.next()?,
+                    up_bytes: numbers.next()?,
+                }))
+            }
             ("error", text) => Some(Message::Error(text.to_string())),
             ("not-stopped", text) => Some(Message::NotStopped(text.to_string())),
             _ => None,
@@ -76,6 +89,10 @@ impl Message {
         match self {
             Message::Activity => "activity\n".to_string(),
             Message::Failed => "failed\n".to_string(),
+            Message::Stats(stats) => format!(
+                "stats {} {} {}\n",
+                stats.uptime_ms, stats.down_bytes, stats.up_bytes
+            ),
             Message::Error(text) => format!("error {}\n", text),
             Message::NotStopped(text) => format!("not-stopped {}\n", text),
         }
@@ -93,6 +110,7 @@ impl Message {
 enum Event {
     StopRequested,
     Log(LogLine),
+    Stats(Stats),
 }
 
 /// Execute `gnirehtet autorun` until the standard input is closed.
@@ -106,7 +124,9 @@ pub fn run(cli: &Cli, directory: &Path) -> io::Result<()> {
     let _lock = lock(directory)?;
 
     let (reader, writer) = io::pipe()?;
-    let mut command = cli.command(["autorun", "--journal"]);
+    let mut command = cli.command(["autorun", "--journal", "--live-stats", "--ignore-devices"]);
+    // the current directory of the command is different
+    command.arg(std::path::absolute(ignored_devices::path(directory))?);
     command.stdout(writer.try_clone()?).stderr(writer);
     let mut child = platform::spawn_supervised(&mut command)?;
     drop(command); // it owns the other end of the pipe
@@ -124,6 +144,10 @@ pub fn run(cli: &Cli, directory: &Path) -> io::Result<()> {
                     Message::Error(error).send();
                 }
                 detector.on_event(&line.event, Instant::now())
+            }
+            Ok(Event::Stats(stats)) => {
+                Message::Stats(stats).send();
+                false
             }
             Err(RecvTimeoutError::Timeout) => {
                 if child.try_wait()?.is_some() {
@@ -170,10 +194,12 @@ fn watch_logs(reader: PipeReader, sender: Sender<Event>) {
         let mut reader = BufReader::new(reader);
         let mut line = Vec::new();
         while let Ok(1..) = reader.by_ref().read_until(b'\n', &mut line) {
-            if let Some(line) = LogLine::parse(&String::from_utf8_lossy(&line)) {
-                if sender.send(Event::Log(line)).is_err() {
-                    return;
-                }
+            let text = String::from_utf8_lossy(&line);
+            let event = Stats::parse(&text)
+                .map(Event::Stats)
+                .or_else(|| LogLine::parse(&text).map(Event::Log));
+            if event.is_some_and(|event| sender.send(event).is_err()) {
+                return;
             }
             line.clear();
         }
@@ -220,10 +246,13 @@ fn stop_clients(cli: &Cli) -> Result<(), String> {
             // the result is checked by the next attempt
             let _ = cli.stop(serial);
         }
-        error = format!(
-            "the VPN may still be active on {}: stop it from its notification",
-            serials.join(", ")
-        );
+        let labels: Vec<_> = status
+            .devices
+            .iter()
+            .filter(|device| serials.contains(&device.serial.as_str()))
+            .map(|device| status.label(device))
+            .collect();
+        error = texts::not_stopped(&labels.join(", "));
     }
     // the last attempt has not been checked yet
     thread::sleep(STOP_DELAY);
@@ -242,6 +271,11 @@ mod tests {
         for message in [
             Message::Activity,
             Message::Failed,
+            Message::Stats(Stats {
+                uptime_ms: 1000,
+                down_bytes: 5_000_000_000,
+                up_bytes: 0,
+            }),
             Message::Error("cannot listen on port 31416".to_string()),
             Message::NotStopped("the VPN may still be active".to_string()),
         ] {
@@ -249,5 +283,6 @@ mod tests {
         }
         assert_eq!(None, Message::parse(""));
         assert_eq!(None, Message::parse("something else"));
+        assert_eq!(None, Message::parse("stats 1 2"));
     }
 }

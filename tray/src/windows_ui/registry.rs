@@ -14,16 +14,19 @@
  * limitations under the License.
  */
 
-//! Start this program with the session of the user. It does not require any administrator right.
+//! Start this program with the session of the user (it does not require any administrator right), and
+//! read the theme.
 
 use super::wide;
 use std::io;
+use std::mem;
 use std::path::Path;
 use std::ptr;
 use traylib::autostart;
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD,
+    RRF_RT_REG_SZ,
 };
 
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -39,6 +42,25 @@ pub fn set_autostart(program: &Path, enabled: bool) -> io::Result<()> {
     } else {
         delete(KEY, VALUE)
     }
+}
+
+/// Indicate whether the user chose the dark mode for the applications.
+pub fn is_dark_theme() -> bool {
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    let mut light = 1u32;
+    let mut size = mem::size_of_val(&light) as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(KEY).as_ptr(),
+            wide("AppsUseLightTheme").as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&raw mut light).cast(),
+            &mut size,
+        )
+    };
+    result == ERROR_SUCCESS && light == 0
 }
 
 /// Return `None` if the value does not exist or could not be read.

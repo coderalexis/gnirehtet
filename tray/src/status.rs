@@ -17,6 +17,7 @@
 //! The report printed by `gnirehtet status --json` (its format is documented in `DEVELOP.md`).
 
 use crate::json::Value;
+use crate::texts;
 
 const SCHEMA: u32 = 1;
 /// State of a device which is usable via adb.
@@ -29,11 +30,24 @@ pub struct Status {
     pub relay_port: u32,
     pub relay_listening: bool,
     pub devices: Vec<Device>,
+    /// The problems which are not about a device.
+    pub problems: Vec<Problem>,
+}
+
+/// A problem described by `gnirehtet status`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub id: String,
+    pub message: String,
+    /// How to fix it.
+    pub hint: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub serial: String,
+    /// The manufacturer and the model.
+    pub name: Option<String>,
     pub state: String,
     pub ok: bool,
     // the following fields are `None` if they are not known
@@ -41,6 +55,7 @@ pub struct Device {
     pub compatible: Option<bool>,
     pub tunnel: Option<Tunnel>,
     pub vpn_active: Option<bool>,
+    pub problems: Vec<Problem>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +95,26 @@ impl Status {
                 .iter()
                 .map(Device::from_json)
                 .collect::<Option<_>>()?,
+            problems: Problem::list(value),
         })
+    }
+
+    /// Return how to name a device. The serial is only displayed if it is necessary to distinguish
+    /// several devices.
+    pub fn label(&self, device: &Device) -> String {
+        let Some(name) = &device.name else {
+            return device.serial.clone();
+        };
+        let count = self
+            .devices
+            .iter()
+            .filter(|other| other.name.as_ref() == Some(name))
+            .count();
+        if count > 1 {
+            texts::device_with_serial(name, &device.serial)
+        } else {
+            name.clone()
+        }
     }
 
     /// Return the devices on which the client must be stopped after the end of the relay server.
@@ -102,7 +136,7 @@ impl Status {
     fn stoppable_devices<F: Fn(&Device) -> bool>(&self, filter: F) -> Vec<&str> {
         self.devices
             .iter()
-            .filter(|device| device.state == DEVICE_READY && device.installed != Some(false))
+            .filter(|device| device.is_usable() && device.installed != Some(false))
             .filter(|device| match device.tunnel {
                 Some(Tunnel::Port(port)) => port == self.relay_port,
                 _ => true,
@@ -113,12 +147,37 @@ impl Status {
     }
 }
 
+impl Problem {
+    /// Read the field `problems` of the report or of a device.
+    fn list(value: &Value) -> Vec<Self> {
+        let problems = value.get("problems").and_then(Value::as_array);
+        let text = |problem: &Value, key| problem.get(key)?.as_str().map(String::from);
+        problems
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|problem| {
+                Some(Self {
+                    id: text(problem, "id")?,
+                    message: text(problem, "message")?,
+                    hint: text(problem, "hint"),
+                })
+            })
+            .collect()
+    }
+}
+
 impl Device {
+    /// Indicate whether commands can be executed on the device.
+    pub fn is_usable(&self) -> bool {
+        self.state == DEVICE_READY
+    }
+
     fn from_json(value: &Value) -> Option<Self> {
         let apk = value.get("apk")?;
         let tunnel = value.get("tunnel")?;
         Some(Self {
             serial: value.get("serial")?.as_str()?.to_string(),
+            name: value.get("name").and_then(Value::as_str).map(String::from),
             state: value.get("state")?.as_str()?.to_string(),
             ok: value.get("ok")?.as_bool()?,
             installed: apk.get("installed").and_then(Value::as_bool),
@@ -134,6 +193,7 @@ impl Device {
                     }
                 }),
             vpn_active: value.get("vpn")?.get("active").and_then(Value::as_bool),
+            problems: Problem::list(value),
         })
     }
 
@@ -144,12 +204,9 @@ impl Device {
         }
         let (message, transient) = match self.state.as_str() {
             DEVICE_READY => (self.link_issue(), true),
-            "unauthorized" => (
-                "accept the USB debugging request on the device".to_string(),
-                false,
-            ),
-            "offline" => ("the device is offline, plug it again".to_string(), true),
-            state => (format!("the state of the device is '{}'", state), true),
+            "unauthorized" => (texts::UNAUTHORIZED.to_string(), false),
+            "offline" => (texts::OFFLINE.to_string(), true),
+            state => (texts::device_state(state), true),
         };
         Some(Issue { message, transient })
     }
@@ -157,15 +214,15 @@ impl Device {
     /// Explain which link does not work on a device which is usable.
     fn link_issue(&self) -> String {
         if self.installed == Some(false) {
-            "the application is not installed"
+            texts::NOT_INSTALLED
         } else if self.compatible == Some(false) {
-            "the version of the application is not the expected one"
+            texts::NOT_COMPATIBLE
         } else if self.vpn_active == Some(false) {
-            "the VPN is not started, unlock the device and accept the request"
+            texts::VPN_NOT_STARTED
         } else if self.tunnel.is_some() {
-            "the tunnel is not set up"
+            texts::TUNNEL_MISSING
         } else {
-            "the device does not answer"
+            texts::NO_ANSWER
         }
         .to_string()
     }
@@ -182,12 +239,14 @@ pub mod tests {
     pub fn device(serial: &str) -> Device {
         Device {
             serial: serial.to_string(),
+            name: None,
             state: DEVICE_READY.to_string(),
             ok: true,
             installed: Some(true),
             compatible: Some(true),
             tunnel: Some(Tunnel::Port(31416)),
             vpn_active: Some(true),
+            problems: Vec::new(),
         }
     }
 
@@ -198,6 +257,7 @@ pub mod tests {
             relay_port: 31416,
             relay_listening: true,
             devices,
+            problems: Vec::new(),
         }
     }
 
@@ -207,6 +267,8 @@ pub mod tests {
         let ok = Status::parse(OK).unwrap();
         assert!(ok.adb_found && ok.relay_listening);
         assert!(ok.devices.iter().any(|device| device.issue().is_none()));
+        assert_eq!(Some("Samsung SM-G780G"), ok.devices[0].name.as_deref());
+        assert!(ok.problems.is_empty() && ok.devices[0].problems.is_empty());
 
         let problems = Status::parse(PROBLEMS).unwrap();
         assert!(!problems.relay_listening);
@@ -221,6 +283,10 @@ pub mod tests {
         assert!(issues[2].message.contains("USB debugging") && !issues[2].transient);
         assert!(issues[3].message.contains("offline"));
         assert!(issues[4].message.contains("not_found"));
+        assert_eq!("dns", problems.problems[1].id);
+        assert!(problems.problems[1].hint.as_ref().unwrap().contains("-d"));
+        assert_eq!(3, problems.devices[0].problems.len());
+        assert_eq!(None, problems.devices[4].problems[0].hint);
 
         let no_adb = Status::parse(NO_ADB).unwrap();
         assert!(!no_adb.adb_found && no_adb.adb_error.is_some());
@@ -234,6 +300,22 @@ pub mod tests {
         assert!(Status::parse("{\"schema\": 1}").is_err());
         let next = OK.replace("\"schema\": 1", "\"schema\": 2");
         assert!(Status::parse(&next).unwrap_err().contains("not supported"));
+    }
+
+    #[test]
+    fn labels() {
+        let named = |serial, name: &str| Device {
+            name: Some(name.to_string()),
+            ..device(serial)
+        };
+        let status = status(vec![
+            named("A", "Phone"),
+            named("B", "Tablet"),
+            named("C", "Phone"),
+            device("D"),
+        ]);
+        let labels: Vec<_> = status.devices.iter().map(|d| status.label(d)).collect();
+        assert_eq!(["Phone (A)", "Tablet", "Phone (C)", "D"], labels[..]);
     }
 
     #[test]

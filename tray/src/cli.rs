@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 
 /// Far more than necessary, even if a device or a DNS server does not answer.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// The application may have to be installed first.
+const START_TIMEOUT: Duration = Duration::from_secs(120);
 const WAIT_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug)]
@@ -79,17 +81,26 @@ impl Cli {
         Status::parse(&output.stdout)
     }
 
+    /// Start the client on a device, once the relay server is started.
+    pub fn start(&self, serial: &str) -> io::Result<()> {
+        self.execute_on_device("start", serial, START_TIMEOUT)
+    }
+
     /// Stop the client on a device.
     pub fn stop(&self, serial: &str) -> io::Result<()> {
-        let mut command = self.command(["stop", "-s", serial]);
+        self.execute_on_device("stop", serial, TIMEOUT)
+    }
+
+    fn execute_on_device(&self, name: &str, serial: &str, timeout: Duration) -> io::Result<()> {
+        let mut command = self.command([name, "-s", serial]);
         command.stderr(Stdio::null());
-        let output = execute(command, TIMEOUT)?;
+        let output = execute(command, timeout)?;
         if output.status.success() {
             Ok(())
         } else {
             Err(io::Error::other(format!(
-                "gnirehtet stop failed ({})",
-                output.status
+                "gnirehtet {} failed ({})",
+                name, output.status
             )))
         }
     }

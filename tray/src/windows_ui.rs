@@ -14,13 +14,14 @@
  * limitations under the License.
  */
 
-//! The icon, its menu and its notifications, on Windows.
+//! The icon, its menu, its notifications and its [window], on Windows.
 //!
 //! The icon is owned by a window which is never displayed, and which must be a top-level one to receive
 //! the messages broadcast by the system. The actions are executed by the thread of the
 //! [controller](traylib::controller), so this one never blocks (except at the end of the session).
 
 mod registry;
+mod window;
 
 use std::env;
 use std::fs::{self, File};
@@ -39,6 +40,8 @@ use traylib::controller::{Controller, Event, UserInterface};
 use traylib::icon::Icon;
 use traylib::machine::{Machine, View};
 use traylib::settings::{self, Settings};
+use traylib::traffic::Traffic;
+use traylib::{ignored_devices, texts};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -51,7 +54,6 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const NAME: &str = "gnirehtet";
 /// The name is used to find the window of another instance.
 const WINDOW_CLASS: &str = "GnirehtetTray";
 const LOCK_FILE_NAME: &str = "tray.lock";
@@ -65,6 +67,7 @@ const WM_SHOW_NOTIFICATION: u32 = WM_APP + 2;
 const WM_EXIT: u32 = WM_APP + 3;
 /// Sent by another instance.
 const WM_ALREADY_RUNNING: u32 = WM_APP + 4;
+const WM_SHOW_TRAFFIC: u32 = WM_APP + 5;
 /// A key was pressed on the icon (missing in windows-sys).
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 
@@ -74,6 +77,7 @@ const ID_DISCONNECT: usize = 2;
 const ID_AUTOSTART: usize = 3;
 const ID_JOURNAL: usize = 4;
 const ID_QUIT: usize = 5;
+const ID_OPEN: usize = 6;
 
 const TIMER_ADD_ICON: usize = 1;
 /// The taskbar may not be ready at the beginning of the session.
@@ -93,6 +97,7 @@ struct App {
 /// What the other threads send to the thread of the window.
 struct Shared {
     view: Mutex<View>,
+    traffic: Mutex<Traffic>,
     notifications: Mutex<Vec<String>>,
     exited: Mutex<bool>,
     exited_changed: Condvar,
@@ -103,7 +108,8 @@ static SHARED: OnceLock<Shared> = OnceLock::new();
 
 fn shared() -> &'static Shared {
     SHARED.get_or_init(|| Shared {
-        view: Mutex::new(Machine::new().view()),
+        view: Mutex::new(Machine::default().view()),
+        traffic: Mutex::default(),
         notifications: Mutex::new(Vec::new()),
         exited: Mutex::new(false),
         exited_changed: Condvar::new(),
@@ -137,6 +143,14 @@ impl UserInterface for Window {
         self.post(WM_SHOW_VIEW);
     }
 
+    fn show_traffic(&self, traffic: &Traffic) {
+        *lock(&shared().traffic) = *traffic;
+        // it changes every second: do nothing if it is not displayed
+        if window::is_open() {
+            self.post(WM_SHOW_TRAFFIC);
+        }
+    }
+
     fn notify(&self, message: &str) {
         self.notify(message.to_string());
     }
@@ -160,20 +174,13 @@ pub fn run() -> ExitCode {
 
 fn try_run() -> Result<(), String> {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let cli = Cli::find().map_err(|err| {
-        format!(
-            "{}.\n\nThis program only controls gnirehtet: keep it in the same directory as \
-             gnirehtet.exe and gnirehtet.apk.",
-            err
-        )
-    })?;
-    let program = env::current_exe().map_err(|err| format!("Cannot find this program: {}", err))?;
-    let directory =
-        settings::directory().ok_or("The variable LOCALAPPDATA is not defined".to_string())?;
+    let cli = Cli::find().map_err(texts::missing_program)?;
+    let program = env::current_exe().map_err(texts::program_not_found)?;
+    let directory = settings::directory().ok_or(texts::NO_LOCAL_APPDATA.to_string())?;
 
     // released by the system at the end of the process
     let Some(_lock) = lock_instance(&directory)
-        .map_err(|err| format!("Cannot use the directory {}: {}", directory.display(), err))?
+        .map_err(|err| texts::directory_error(directory.display(), err))?
     else {
         // the other instance shows where its icon is
         unsafe {
@@ -185,8 +192,8 @@ fn try_run() -> Result<(), String> {
         return Ok(());
     };
 
-    let saved =
-        Settings::load(&directory).map_err(|err| format!("Cannot read the settings: {}", err))?;
+    let saved = Settings::load(&directory).map_err(texts::load_settings_error)?;
+    let ignored = ignored_devices::load(&directory).map_err(texts::load_settings_error)?;
     let first_start = saved.is_none();
     let settings = saved.unwrap_or_default();
     if first_start {
@@ -194,12 +201,13 @@ fn try_run() -> Result<(), String> {
         let _ = settings.save(&directory);
     }
 
-    let window = create_window().map_err(|err| format!("Cannot create a window: {}", err))?;
+    let window = create_window().map_err(texts::window_error)?;
     let (sender, _) = Controller::start(
         cli.clone(),
         program.clone(),
         directory.clone(),
         settings,
+        ignored,
         Window(window),
     );
     let app = App {
@@ -213,14 +221,16 @@ fn try_run() -> Result<(), String> {
     assert!(APP.set(app).is_ok());
     add_icon(window);
     if first_start {
-        Window(window).notify("Right-click this icon, then choose Connect.".to_string());
+        Window(window).notify(texts::FIRST_START.to_string());
     }
 
     unsafe {
         let mut message: MSG = mem::zeroed();
         while GetMessageW(&mut message, ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
+            if !window::handle_key(&message) {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
     }
     Ok(())
@@ -251,7 +261,7 @@ fn create_window() -> io::Result<HWND> {
         let window = CreateWindowExW(
             0,
             class_name.as_ptr(),
-            wide(NAME).as_ptr(),
+            wide(texts::NAME).as_ptr(),
             WS_OVERLAPPED,
             0,
             0,
@@ -282,7 +292,8 @@ unsafe extern "system" fn window_procedure(
     match message {
         WM_ICON => match lparam as u32 & 0xffff {
             // the coordinates are signed: the icon may be on a screen at the left of the main one
-            WM_CONTEXTMENU | NIN_SELECT | NIN_KEYSELECT => {
+            NIN_SELECT | NIN_KEYSELECT => window::open(app),
+            WM_CONTEXTMENU => {
                 let position = POINT {
                     x: i32::from(wparam as u16 as i16),
                     y: i32::from((wparam >> 16) as u16 as i16),
@@ -292,11 +303,13 @@ unsafe extern "system" fn window_procedure(
             _ => {}
         },
         WM_COMMAND => execute_command(app, window, wparam & 0xffff),
-        WM_SHOW_VIEW => update_icon(window),
-        WM_SHOW_NOTIFICATION => show_notifications(window),
-        WM_ALREADY_RUNNING => {
-            Window(window).notify("gnirehtet is already running here.".to_string())
+        WM_SHOW_VIEW => {
+            update_icon(window);
+            window::refresh();
         }
+        WM_SHOW_TRAFFIC => window::refresh(),
+        WM_SHOW_NOTIFICATION => show_notifications(window),
+        WM_ALREADY_RUNNING => Window(window).notify(texts::ALREADY_RUNNING.to_string()),
         WM_DEVICECHANGE => {
             send(app, Event::DeviceChange);
             return 1;
@@ -346,18 +359,21 @@ fn show_menu(app: &App, window: HWND, position: POINT) {
     };
     unsafe {
         let menu = CreatePopupMenu();
+        item(ID_OPEN, MF_STRING, texts::OPEN)(menu);
+        // displayed in bold: this is what a click on the icon does
+        SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
         item(0, MF_DISABLED, &view.text())(menu);
         separator(menu);
         if view.connect {
-            item(ID_DISCONNECT, MF_STRING, "Disconnect")(menu);
+            item(ID_DISCONNECT, MF_STRING, texts::DISCONNECT)(menu);
         } else {
-            item(ID_CONNECT, MF_STRING, "Connect")(menu);
+            item(ID_CONNECT, MF_STRING, texts::CONNECT)(menu);
         }
         separator(menu);
-        item(ID_AUTOSTART, autostart, "Start with Windows")(menu);
-        item(ID_JOURNAL, MF_STRING, "Open journal summary")(menu);
+        item(ID_AUTOSTART, autostart, texts::START_WITH_WINDOWS)(menu);
+        item(ID_JOURNAL, MF_STRING, texts::OPEN_JOURNAL)(menu);
         separator(menu);
-        item(ID_QUIT, MF_STRING, "Quit")(menu);
+        item(ID_QUIT, MF_STRING, texts::QUIT)(menu);
 
         // otherwise, the menu is not closed when the user clicks elsewhere
         SetForegroundWindow(window);
@@ -377,20 +393,21 @@ fn show_menu(app: &App, window: HWND, position: POINT) {
 
 fn execute_command(app: &'static App, window: HWND, id: usize) {
     match id {
+        ID_OPEN => window::open(app),
         ID_CONNECT => send(app, Event::Connect),
         ID_DISCONNECT => send(app, Event::Disconnect),
         ID_QUIT => send(app, Event::Quit),
         ID_AUTOSTART => {
             let enabled = registry::is_autostart_enabled(&app.program);
             if let Err(err) = registry::set_autostart(&app.program, !enabled) {
-                Window(window).notify(format!("Could not change this setting: {}", err));
+                Window(window).notify(texts::change_setting_error(err));
             }
         }
         ID_JOURNAL => {
             let window = Window(window);
             thread::spawn(move || {
                 if let Err(err) = open_journal(app) {
-                    window.notify(format!("Could not open the journal summary: {}", err));
+                    window.notify(texts::journal_error(err));
                 }
             });
         }
@@ -422,8 +439,11 @@ fn view_data(window: HWND) -> NOTIFYICONDATAW {
     let mut data = icon_data(window);
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = WM_ICON;
-    data.hIcon = create_icon(view.icon());
-    copy_text(&mut data.szTip, &format!("{}: {}", NAME, view.text()));
+    data.hIcon = create_icon(view.icon(), unsafe { GetSystemMetrics(SM_CXSMICON) });
+    copy_text(
+        &mut data.szTip,
+        &format!("{}: {}", texts::NAME, view.text()),
+    );
     data
 }
 
@@ -454,18 +474,18 @@ fn show_notifications(window: HWND) {
         let mut data = icon_data(window);
         data.uFlags = NIF_INFO;
         data.dwInfoFlags = NIIF_NONE;
-        copy_text(&mut data.szInfoTitle, NAME);
+        copy_text(&mut data.szInfoTitle, texts::NAME);
         copy_text(&mut data.szInfo, &message);
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
     }
 }
 
 /// Return a null handle on failure: there is no image in that case, but everything else works.
-fn create_icon(icon: Icon) -> HICON {
+fn create_icon(icon: Icon, size: i32) -> HICON {
     const BITMAP_HEADER_SIZE: usize = 40;
     const ICON_VERSION: u32 = 0x0003_0000;
     const IS_ICON: BOOL = 1;
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 256) as usize;
+    let size = size.clamp(16, 256) as usize;
 
     // the format of an image in a file .ico: a header, the colors, then a mask (not used, because the
     // colors have a transparency)
@@ -501,7 +521,7 @@ fn show_error(message: &str) {
         MessageBoxW(
             ptr::null_mut(),
             wide(message).as_ptr(),
-            wide(NAME).as_ptr(),
+            wide(texts::NAME).as_ptr(),
             MB_OK | MB_ICONERROR,
         );
     }
@@ -543,7 +563,7 @@ mod tests {
     #[test]
     fn create_icons() {
         for icon in [Icon::Stopped, Icon::Waiting, Icon::Connected, Icon::Problem] {
-            let handle = create_icon(icon);
+            let handle = create_icon(icon, 16);
             assert!(!handle.is_null());
             unsafe { DestroyIcon(handle) };
         }
