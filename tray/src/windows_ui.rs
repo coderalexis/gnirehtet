@@ -21,6 +21,7 @@
 //! [controller](traylib::controller), so this one never blocks (except at the end of the session).
 
 mod registry;
+mod system;
 mod window;
 
 use std::env;
@@ -29,19 +30,20 @@ use std::io;
 use std::iter;
 use std::mem;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::ptr;
 use std::sync::mpsc::Sender;
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
-use std::thread;
 use std::time::Duration;
 use traylib::cli::Cli;
 use traylib::controller::{Controller, Event, UserInterface};
 use traylib::icon::Icon;
+use traylib::ignored_devices;
 use traylib::machine::{Machine, View};
+use traylib::pages::{Page, Panel};
 use traylib::settings::{self, Settings};
+use traylib::texts::{self, fill, t};
 use traylib::traffic::Traffic;
-use traylib::{ignored_devices, texts};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -57,7 +59,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 /// The name is used to find the window of another instance.
 const WINDOW_CLASS: &str = "GnirehtetTray";
 const LOCK_FILE_NAME: &str = "tray.lock";
-const JOURNAL_FILE_NAME: &str = "journal-summary.txt";
 const ICON_ID: u32 = 1;
 
 // messages of the icon and of the other threads
@@ -68,6 +69,7 @@ const WM_EXIT: u32 = WM_APP + 3;
 /// Sent by another instance.
 const WM_ALREADY_RUNNING: u32 = WM_APP + 4;
 const WM_SHOW_TRAFFIC: u32 = WM_APP + 5;
+const WM_SHOW_PANEL: u32 = WM_APP + 6;
 /// A key was pressed on the icon (missing in windows-sys).
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 
@@ -78,6 +80,8 @@ const ID_AUTOSTART: usize = 3;
 const ID_JOURNAL: usize = 4;
 const ID_QUIT: usize = 5;
 const ID_OPEN: usize = 6;
+const ID_GUIDE: usize = 7;
+const ID_SETTINGS: usize = 8;
 
 const TIMER_ADD_ICON: usize = 1;
 /// The taskbar may not be ready at the beginning of the session.
@@ -86,18 +90,22 @@ const ADD_ICON_INTERVAL_MS: u32 = 2000;
 const END_SESSION_TIMEOUT: Duration = Duration::from_millis(4500);
 
 struct App {
-    cli: Cli,
     program: PathBuf,
-    directory: PathBuf,
+    window: HWND,
     sender: Sender<Event>,
     /// Sent by the taskbar when it is started again: all the icons are lost.
     taskbar_created: u32,
 }
 
+// the handles may be used from any thread
+unsafe impl Send for App {}
+unsafe impl Sync for App {}
+
 /// What the other threads send to the thread of the window.
 struct Shared {
     view: Mutex<View>,
     traffic: Mutex<Traffic>,
+    panel: Mutex<Panel>,
     notifications: Mutex<Vec<String>>,
     exited: Mutex<bool>,
     exited_changed: Condvar,
@@ -110,6 +118,7 @@ fn shared() -> &'static Shared {
     SHARED.get_or_init(|| Shared {
         view: Mutex::new(Machine::default().view()),
         traffic: Mutex::default(),
+        panel: Mutex::default(),
         notifications: Mutex::new(Vec::new()),
         exited: Mutex::new(false),
         exited_changed: Condvar::new(),
@@ -151,6 +160,13 @@ impl UserInterface for Window {
         }
     }
 
+    fn show_panel(&self, panel: &Panel) {
+        *lock(&shared().panel) = panel.clone();
+        if window::is_open() {
+            self.post(WM_SHOW_PANEL);
+        }
+    }
+
     fn notify(&self, message: &str) {
         self.notify(message.to_string());
     }
@@ -174,13 +190,19 @@ pub fn run() -> ExitCode {
 
 fn try_run() -> Result<(), String> {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let cli = Cli::find().map_err(texts::missing_program)?;
-    let program = env::current_exe().map_err(texts::program_not_found)?;
-    let directory = settings::directory().ok_or(texts::NO_LOCAL_APPDATA.to_string())?;
+    let system_language = system::language();
+    texts::set_language(system_language);
+    let directory = settings::directory().ok_or(t().no_local_appdata)?;
+    let saved = Settings::load(&directory);
+    if let Ok(Some(settings)) = &saved {
+        texts::set_language(settings.language.resolve(system_language));
+    }
+    let cli = Cli::find().map_err(|err| fill(t().missing_program, &[&err]))?;
+    let program = env::current_exe().map_err(|err| fill(t().program_not_found, &[&err]))?;
 
     // released by the system at the end of the process
     let Some(_lock) = lock_instance(&directory)
-        .map_err(|err| texts::directory_error(directory.display(), err))?
+        .map_err(|err| fill(t().directory_error, &[&directory.display(), &err]))?
     else {
         // the other instance shows where its icon is
         unsafe {
@@ -192,36 +214,32 @@ fn try_run() -> Result<(), String> {
         return Ok(());
     };
 
-    let saved = Settings::load(&directory).map_err(texts::load_settings_error)?;
-    let ignored = ignored_devices::load(&directory).map_err(texts::load_settings_error)?;
-    let first_start = saved.is_none();
-    let settings = saved.unwrap_or_default();
-    if first_start {
-        // otherwise, the message below would be displayed again the next time
-        let _ = settings.save(&directory);
-    }
+    let load_error = |err: io::Error| fill(t().load_settings_error, &[&err]);
+    let settings = saved.map_err(load_error)?.unwrap_or_default();
+    let ignored = ignored_devices::load(&directory).map_err(load_error)?;
+    let show_guide = !settings.guide_done;
 
-    let window = create_window().map_err(texts::window_error)?;
+    let window = create_window().map_err(|err| fill(t().window_error, &[&err]))?;
     let (sender, _) = Controller::start(
-        cli.clone(),
+        cli,
         program.clone(),
-        directory.clone(),
+        directory,
         settings,
         ignored,
+        system_language,
         Window(window),
     );
     let app = App {
-        cli,
         program,
-        directory,
+        window,
         sender,
         taskbar_created: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
     };
     // the messages are only handled by the loop below
     assert!(APP.set(app).is_ok());
     add_icon(window);
-    if first_start {
-        Window(window).notify(texts::FIRST_START.to_string());
+    if let Some(app) = APP.get().filter(|_| show_guide) {
+        window::open(app, Some(Page::Guide));
     }
 
     unsafe {
@@ -292,7 +310,7 @@ unsafe extern "system" fn window_procedure(
     match message {
         WM_ICON => match lparam as u32 & 0xffff {
             // the coordinates are signed: the icon may be on a screen at the left of the main one
-            NIN_SELECT | NIN_KEYSELECT => window::open(app),
+            NIN_SELECT | NIN_KEYSELECT => window::open(app, None),
             WM_CONTEXTMENU => {
                 let position = POINT {
                     x: i32::from(wparam as u16 as i16),
@@ -302,14 +320,14 @@ unsafe extern "system" fn window_procedure(
             }
             _ => {}
         },
-        WM_COMMAND => execute_command(app, window, wparam & 0xffff),
+        WM_COMMAND => execute_command(app, wparam & 0xffff),
         WM_SHOW_VIEW => {
             update_icon(window);
             window::refresh();
         }
-        WM_SHOW_TRAFFIC => window::refresh(),
+        WM_SHOW_TRAFFIC | WM_SHOW_PANEL => window::refresh(),
         WM_SHOW_NOTIFICATION => show_notifications(window),
-        WM_ALREADY_RUNNING => Window(window).notify(texts::ALREADY_RUNNING.to_string()),
+        WM_ALREADY_RUNNING => Window(window).notify(t().already_running.to_string()),
         WM_DEVICECHANGE => {
             send(app, Event::DeviceChange);
             return 1;
@@ -359,21 +377,24 @@ fn show_menu(app: &App, window: HWND, position: POINT) {
     };
     unsafe {
         let menu = CreatePopupMenu();
-        item(ID_OPEN, MF_STRING, texts::OPEN)(menu);
+        let t = t();
+        item(ID_OPEN, MF_STRING, t.open)(menu);
         // displayed in bold: this is what a click on the icon does
         SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
         item(0, MF_DISABLED, &view.text())(menu);
         separator(menu);
         if view.connect {
-            item(ID_DISCONNECT, MF_STRING, texts::DISCONNECT)(menu);
+            item(ID_DISCONNECT, MF_STRING, t.disconnect)(menu);
         } else {
-            item(ID_CONNECT, MF_STRING, texts::CONNECT)(menu);
+            item(ID_CONNECT, MF_STRING, t.connect)(menu);
         }
         separator(menu);
-        item(ID_AUTOSTART, autostart, texts::START_WITH_WINDOWS)(menu);
-        item(ID_JOURNAL, MF_STRING, texts::OPEN_JOURNAL)(menu);
+        item(ID_AUTOSTART, autostart, t.start_with_windows)(menu);
+        item(ID_SETTINGS, MF_STRING, t.settings)(menu);
+        item(ID_JOURNAL, MF_STRING, t.journal)(menu);
+        item(ID_GUIDE, MF_STRING, t.guide)(menu);
         separator(menu);
-        item(ID_QUIT, MF_STRING, texts::QUIT)(menu);
+        item(ID_QUIT, MF_STRING, t.quit)(menu);
 
         // otherwise, the menu is not closed when the user clicks elsewhere
         SetForegroundWindow(window);
@@ -391,39 +412,27 @@ fn show_menu(app: &App, window: HWND, position: POINT) {
     }
 }
 
-fn execute_command(app: &'static App, window: HWND, id: usize) {
+fn execute_command(app: &'static App, id: usize) {
     match id {
-        ID_OPEN => window::open(app),
+        ID_OPEN => window::open(app, None),
+        ID_GUIDE => window::open(app, Some(Page::Guide)),
+        ID_SETTINGS => window::open(app, Some(Page::Settings)),
+        ID_JOURNAL => window::open(app, Some(Page::Journal)),
         ID_CONNECT => send(app, Event::Connect),
         ID_DISCONNECT => send(app, Event::Disconnect),
         ID_QUIT => send(app, Event::Quit),
         ID_AUTOSTART => {
-            let enabled = registry::is_autostart_enabled(&app.program);
-            if let Err(err) = registry::set_autostart(&app.program, !enabled) {
-                Window(window).notify(texts::change_setting_error(err));
-            }
-        }
-        ID_JOURNAL => {
-            let window = Window(window);
-            thread::spawn(move || {
-                if let Err(err) = open_journal(app) {
-                    window.notify(texts::journal_error(err));
-                }
-            });
+            set_autostart(app, !registry::is_autostart_enabled(&app.program));
+            window::refresh();
         }
         _ => {}
     }
 }
 
-fn open_journal(app: &App) -> io::Result<()> {
-    let path = app.directory.join(JOURNAL_FILE_NAME);
-    fs::write(&path, app.cli.journal()?)?;
-    // the text files may be associated to anything
-    let notepad = env::var_os("SystemRoot")
-        .map(|root| Path::new(&root).join("System32").join("notepad.exe"))
-        .unwrap_or("notepad.exe".into());
-    Command::new(notepad).arg(path).spawn()?;
-    Ok(())
+fn set_autostart(app: &App, enabled: bool) {
+    if let Err(err) = registry::set_autostart(&app.program, enabled) {
+        Window(app.window).notify(fill(t().change_setting_error, &[&err]));
+    }
 }
 
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {

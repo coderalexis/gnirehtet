@@ -30,7 +30,7 @@ use crate::cli::{wait_timeout, Cli};
 use crate::ignored_devices;
 use crate::log_events::{ActivityDetector, LogLine};
 use crate::platform;
-use crate::texts;
+use crate::settings::Settings;
 use crate::traffic::Stats;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Write};
@@ -61,7 +61,7 @@ pub enum Message {
     Error(String),
     /// `gnirehtet` stopped, although it was not requested. The clients are about to be stopped.
     Failed,
-    /// The VPN of a device may still be active.
+    /// The VPN of these devices may still be active (it is empty if they are not known).
     NotStopped(String),
 }
 
@@ -124,9 +124,20 @@ pub fn run(cli: &Cli, directory: &Path) -> io::Result<()> {
     let _lock = lock(directory)?;
 
     let (reader, writer) = io::pipe()?;
-    let mut command = cli.command(["autorun", "--journal", "--live-stats", "--ignore-devices"]);
+    // the options are the same until the end, even if the user changes the settings
+    let mut cli = cli.clone();
+    cli.options = Settings::load(directory)?.unwrap_or_default().options;
+    let mut command = cli.command(["autorun"]);
+    if cli.options.journal {
+        command.arg("--journal");
+    } else {
+        // it would also enable the journal
+        command.env_remove("GNIREHTET_JOURNAL");
+    }
+    command.args(["--live-stats", "--ignore-devices"]);
     // the current directory of the command is different
     command.arg(std::path::absolute(ignored_devices::path(directory))?);
+    command.args(cli.options.start_args());
     command.stdout(writer.try_clone()?).stderr(writer);
     let mut child = platform::spawn_supervised(&mut command)?;
     drop(command); // it owns the other end of the pipe
@@ -163,8 +174,8 @@ pub fn run(cli: &Cli, directory: &Path) -> io::Result<()> {
         }
     }
 
-    if let Err(message) = stop_clients(cli) {
-        Message::NotStopped(message).send();
+    if let Err(devices) = stop_clients(&cli) {
+        Message::NotStopped(devices).send();
     }
     Ok(())
 }
@@ -215,19 +226,15 @@ fn interrupt(child: &mut Child) -> io::Result<()> {
     Ok(())
 }
 
-/// Stop the clients once the relay server is terminated.
+/// Stop the clients once the relay server is terminated. On failure, return the names of the devices.
 fn stop_clients(cli: &Cli) -> Result<(), String> {
-    let mut error = String::new();
+    let mut remaining = String::new();
     for attempt in 0..STOP_ATTEMPTS {
         if attempt > 0 {
             thread::sleep(STOP_DELAY);
         }
-        let status = match cli.status() {
-            Ok(status) => status,
-            Err(err) => {
-                error = err;
-                continue;
-            }
+        let Ok(status) = cli.status() else {
+            continue;
         };
         if status.relay_listening {
             // Another relay server uses the port. In particular, this is why "gnirehtet autorun" could
@@ -252,13 +259,13 @@ fn stop_clients(cli: &Cli) -> Result<(), String> {
             .filter(|device| serials.contains(&device.serial.as_str()))
             .map(|device| status.label(device))
             .collect();
-        error = texts::not_stopped(&labels.join(", "));
+        remaining = labels.join(", ");
     }
     // the last attempt has not been checked yet
     thread::sleep(STOP_DELAY);
     match cli.status() {
         Ok(status) if status.relay_listening || status.devices_with_vpn().is_empty() => Ok(()),
-        _ => Err(error),
+        _ => Err(remaining),
     }
 }
 

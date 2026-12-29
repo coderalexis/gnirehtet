@@ -66,6 +66,13 @@ impl Value {
         }
     }
 
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Number(value) => Some(*value),
+            _ => None,
+        }
+    }
+
     /// Return the number if it is an integer which fits in 32 bits.
     pub fn as_u32(&self) -> Option<u32> {
         match self {

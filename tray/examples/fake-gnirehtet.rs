@@ -37,12 +37,37 @@ fn main() {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     // the program must be started in its own directory, where gnirehtet.apk is searched
     match args[..] {
+        ["autorun", "--check-options", "-p", "0"] => {
+            eprintln!("2026-12-28 10:00:00.000 ERROR Main: Invalid port: 0");
+            exit(2);
+        }
+        ["autorun", "--check-options", ..] => {}
         ["autorun", "--journal", "--live-stats", "--ignore-devices", path] => autorun(path),
-        ["start", "-s", serial] => start(serial),
-        ["status", "--json"] => status(),
+        // the other options are recorded
+        ["autorun", "--live-stats", "--ignore-devices", path, ref options @ ..] => {
+            record(&options.join(" "));
+            autorun(path)
+        }
+        ["install-adb"] => install_adb(),
+        ["start", "-s", serial, ..] => start(serial),
+        ["status", "--json", ..] => status(),
         ["stop", "-s", serial] => stop(serial),
-        ["journal"] => println!("Summary of the journal"),
+        ["journal", "--json", ..] => {
+            println!("{}", include_str!("../../testdata/journal/report.json"))
+        }
         _ => exit(1),
+    }
+}
+
+fn install_adb() {
+    print!("Address\nhttps://license\nContinue? [y/N] ");
+    std::io::stdout().flush().unwrap();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).unwrap();
+    record(&format!("install-adb {:?}", answer));
+    if answer.trim() != "y" || exists("no-network") {
+        eprintln!("2026-12-28 10:00:00.000 ERROR Main: Execution error: the download failed");
+        exit(3);
     }
 }
 

@@ -17,7 +17,8 @@
 //! The report printed by `gnirehtet status --json` (its format is documented in `DEVELOP.md`).
 
 use crate::json::Value;
-use crate::texts;
+use crate::reason::Reason;
+use crate::texts::{self, t};
 
 const SCHEMA: u32 = 1;
 /// State of a device which is usable via adb.
@@ -29,6 +30,9 @@ pub struct Status {
     pub adb_error: Option<String>,
     pub relay_port: u32,
     pub relay_listening: bool,
+    /// Whether this computer has IPv6 connectivity, or `None` if it is unknown.
+    pub ipv6: Option<bool>,
+    pub ipv6_error: Option<String>,
     pub devices: Vec<Device>,
     /// The problems which are not about a device.
     pub problems: Vec<Problem>,
@@ -67,30 +71,33 @@ pub enum Tunnel {
 /// Why a device is not connected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issue {
-    pub message: String,
+    pub reason: Reason,
     /// It is expected while `gnirehtet` is starting the application.
     pub transient: bool,
 }
 
 impl Status {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let value = Value::parse(text).ok_or("gnirehtet status returned an invalid report")?;
+        let value = Value::parse(text).ok_or(t().invalid_report)?;
         let schema = value.get("schema").and_then(Value::as_u32);
         if schema != Some(SCHEMA) {
-            return Err("this version of gnirehtet is not supported".to_string());
+            return Err(t().unsupported_version.to_string());
         }
-        Self::from_json(&value).ok_or("gnirehtet status returned an incomplete report".to_string())
+        Self::from_json(&value).ok_or(t().invalid_report.to_string())
     }
 
     fn from_json(value: &Value) -> Option<Self> {
         let adb = value.get("adb")?;
         let relay = value.get("relay")?;
         let devices = value.get("devices")?.as_array()?;
+        let ipv6 = |key| value.get("ipv6")?.get(key);
         Some(Self {
             adb_found: adb.get("found")?.as_bool()?,
             adb_error: adb.get("error")?.as_str().map(String::from),
             relay_port: relay.get("port")?.as_u32()?,
             relay_listening: relay.get("listening")?.as_bool()?,
+            ipv6: ipv6("connectivity").and_then(Value::as_bool),
+            ipv6_error: ipv6("error").and_then(Value::as_str).map(String::from),
             devices: devices
                 .iter()
                 .map(Device::from_json)
@@ -202,29 +209,28 @@ impl Device {
         if self.ok {
             return None;
         }
-        let (message, transient) = match self.state.as_str() {
+        let (reason, transient) = match self.state.as_str() {
             DEVICE_READY => (self.link_issue(), true),
-            "unauthorized" => (texts::UNAUTHORIZED.to_string(), false),
-            "offline" => (texts::OFFLINE.to_string(), true),
-            state => (texts::device_state(state), true),
+            "unauthorized" => (Reason::Unauthorized, false),
+            "offline" => (Reason::Offline, true),
+            state => (Reason::DeviceState(state.to_string()), true),
         };
-        Some(Issue { message, transient })
+        Some(Issue { reason, transient })
     }
 
     /// Explain which link does not work on a device which is usable.
-    fn link_issue(&self) -> String {
+    fn link_issue(&self) -> Reason {
         if self.installed == Some(false) {
-            texts::NOT_INSTALLED
+            Reason::NotInstalled
         } else if self.compatible == Some(false) {
-            texts::NOT_COMPATIBLE
+            Reason::NotCompatible
         } else if self.vpn_active == Some(false) {
-            texts::VPN_NOT_STARTED
+            Reason::VpnNotStarted
         } else if self.tunnel.is_some() {
-            texts::TUNNEL_MISSING
+            Reason::TunnelMissing
         } else {
-            texts::NO_ANSWER
+            Reason::NoAnswer
         }
-        .to_string()
     }
 }
 
@@ -252,6 +258,8 @@ pub mod tests {
 
     pub fn status(devices: Vec<Device>) -> Status {
         Status {
+            ipv6: None,
+            ipv6_error: None,
             adb_found: true,
             adb_error: None,
             relay_port: 31416,
@@ -278,11 +286,11 @@ pub mod tests {
             .map(|device| device.issue().unwrap())
             .collect();
         assert_eq!(5, issues.len());
-        assert!(issues[0].message.contains("not installed"));
-        assert!(issues[1].message.contains("does not answer"));
-        assert!(issues[2].message.contains("USB debugging") && !issues[2].transient);
-        assert!(issues[3].message.contains("offline"));
-        assert!(issues[4].message.contains("not_found"));
+        assert!(issues[0].reason.text().contains("not installed"));
+        assert!(issues[1].reason.text().contains("does not answer"));
+        assert!(issues[2].reason.text().contains("USB debugging") && !issues[2].transient);
+        assert!(issues[3].reason.text().contains("offline"));
+        assert!(issues[4].reason.text().contains("not_found"));
         assert_eq!("dns", problems.problems[1].id);
         assert!(problems.problems[1].hint.as_ref().unwrap().contains("-d"));
         assert_eq!(3, problems.devices[0].problems.len());
@@ -323,14 +331,14 @@ pub mod tests {
         let mut phone = device("phone");
         phone.ok = false;
         phone.vpn_active = Some(false);
-        assert!(phone.issue().unwrap().message.contains("VPN"));
+        assert!(phone.issue().unwrap().reason.text().contains("VPN"));
         assert!(phone.issue().unwrap().transient);
         phone.compatible = Some(false);
-        assert!(phone.issue().unwrap().message.contains("version"));
+        assert!(phone.issue().unwrap().reason.text().contains("version"));
         phone = device("phone");
         phone.ok = false;
         phone.tunnel = Some(Tunnel::Missing);
-        assert!(phone.issue().unwrap().message.contains("tunnel"));
+        assert!(phone.issue().unwrap().reason.text().contains("tunnel"));
     }
 
     #[test]

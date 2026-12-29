@@ -30,9 +30,11 @@
 //! This is independent of the global state: nothing is connected if the user disconnects everything,
 //! and only the other devices are connected afterwards.
 
+use crate::guide::{self, Progress};
 use crate::icon::Icon;
+use crate::reason::Reason;
 use crate::status::{Device, Status};
-use crate::texts;
+use crate::texts::{self, fill, t};
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
@@ -40,6 +42,9 @@ use std::time::{Duration, Instant};
 const SETTLE_DELAY: Duration = Duration::from_secs(2);
 const MIN_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_INTERVAL: Duration = Duration::from_secs(300);
+/// While the guide is waiting for the user: something like the authorization of the computer is not
+/// always an event for the system.
+const GUIDE_INTERVAL: Duration = Duration::from_secs(4);
 /// Opening the menu does not check a status which is more recent.
 const FRESH: Duration = Duration::from_secs(10);
 /// Installing the application and starting the VPN may take this time: this is not a problem yet.
@@ -69,9 +74,9 @@ pub enum State {
     Connected {
         count: usize,
         /// Why another device is not connected.
-        issue: Option<String>,
+        issue: Option<Reason>,
     },
-    Problem(String),
+    Problem(Reason),
 }
 
 /// What to display.
@@ -84,6 +89,12 @@ pub struct View {
     /// `None` if they are not known yet.
     pub devices: Option<Vec<DeviceView>>,
     pub problems: Vec<ProblemView>,
+    /// Where the user is in the guide.
+    pub guide: Progress,
+    /// The last error of the current connection, in English.
+    pub last_error: Option<String>,
+    /// Whether this computer has IPv6 connectivity (or why it has not), if it is known.
+    pub ipv6: Option<Result<(), String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +125,8 @@ pub enum Link {
 /// A problem described by `gnirehtet status`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProblemView {
+    /// The check which failed.
+    pub id: String,
     /// The label of the device, if it is about a device.
     pub device: Option<String>,
     pub message: String,
@@ -132,14 +145,25 @@ impl View {
 
     pub fn text(&self) -> String {
         match &self.state {
-            State::Stopped => texts::STOPPED.to_string(),
-            State::Starting => texts::STARTING.to_string(),
-            State::Stopping => texts::STOPPING.to_string(),
-            State::NoDevice => texts::NO_DEVICE.to_string(),
-            State::AllDevicesOff => texts::ALL_DEVICES_OFF.to_string(),
-            State::Connected { count, issue } => texts::connected(*count, issue.as_deref()),
-            State::Problem(message) => texts::problem(message),
+            State::Stopped => t().stopped.to_string(),
+            State::Starting => t().starting.to_string(),
+            State::Stopping => t().stopping.to_string(),
+            State::NoDevice => t().no_device.to_string(),
+            State::AllDevicesOff => t().all_devices_off.to_string(),
+            State::Connected { count, issue } => {
+                let issue = issue.as_ref().map(Reason::text);
+                texts::connected(*count, issue.as_deref())
+            }
+            State::Problem(reason) => fill(t().problem, &[&reason.text()]),
         }
+    }
+
+    /// It is not a problem yet if something does not work.
+    pub fn is_connecting(&self) -> bool {
+        let devices = self.devices.iter().flatten();
+        self.state == State::Starting
+            || self.state == State::Stopping
+            || devices.into_iter().any(|d| d.link == Link::Connecting)
     }
 }
 
@@ -159,7 +183,7 @@ pub enum Action {
     SaveIgnored(BTreeSet<String>),
     StartDevice(String),
     StopDevice(String),
-    Notify(String),
+    Notify(Reason),
     Exit,
 }
 
@@ -179,8 +203,9 @@ pub struct Machine {
     failed: bool,
     // the last error printed by the current execution of gnirehtet
     last_error: Option<String>,
+    start_error: Option<String>,
     // the problem already notified to the user
-    notified: Option<String>,
+    notified: Option<Reason>,
     checking: bool,
     // something changed during the current check
     check_again: bool,
@@ -192,6 +217,7 @@ pub struct Machine {
     retry_at: Option<Instant>,
     retry_delay: Duration,
     window_open: bool,
+    guide_open: bool,
     // the devices that the user switched off
     ignored: BTreeSet<String>,
     // until when the VPN of these devices must be stopped if it is active
@@ -207,6 +233,7 @@ impl Machine {
     pub fn new(ignored: BTreeSet<String>) -> Self {
         Self {
             window_open: false,
+            guide_open: false,
             ignored,
             switching_off: HashMap::new(),
             status: None,
@@ -217,6 +244,7 @@ impl Machine {
             state: State::Stopped,
             failed: false,
             last_error: None,
+            start_error: None,
             notified: None,
             checking: false,
             check_again: false,
@@ -245,7 +273,18 @@ impl Machine {
                     .collect()
             }),
             problems: self.problems(),
+            guide: self.guide(),
+            last_error: self.last_error.clone(),
+            ipv6: self.status.as_ref().and_then(|status| {
+                let error = || status.ipv6_error.clone().unwrap_or_default();
+                status.ipv6.map(|ok| if ok { Ok(()) } else { Err(error()) })
+            }),
         }
+    }
+
+    fn guide(&self) -> Progress {
+        let connected = matches!(self.state, State::Connected { .. });
+        guide::progress(self.status.as_ref(), &self.ignored, connected)
     }
 
     fn is_working(&self) -> bool {
@@ -324,6 +363,7 @@ impl Machine {
         problems
             .into_iter()
             .map(|(device, problem)| ProblemView {
+                id: problem.id.clone(),
                 device,
                 message: problem.message.clone(),
                 hint: problem.hint.clone(),
@@ -362,6 +402,45 @@ impl Machine {
         let mut actions = vec![Action::Save(false)];
         actions.extend(self.update(now));
         actions
+    }
+
+    /// Connect again, with other options.
+    pub fn on_reconnect(&mut self, now: Instant) -> Vec<Action> {
+        if !matches!(self.phase, Phase::Running { .. }) {
+            // the next connection will use them
+            return Vec::new();
+        }
+        // it will be started again by on_supervisor_exit()
+        self.stop(now)
+    }
+
+    /// `gnirehtet` could not even be started. `on_supervisor_exit()` must be called next.
+    pub fn on_start_error(&mut self, error: String) {
+        self.start_error = Some(error);
+    }
+
+    /// Start again the clients which are not connected, typically because the user refused something on
+    /// the device.
+    pub fn on_retry(&mut self, now: Instant) -> Vec<Action> {
+        if !self.is_working() {
+            return Vec::new();
+        }
+        self.last_error = None;
+        let devices = self.status.iter().flat_map(|status| &status.devices);
+        let serials: Vec<_> = devices
+            .filter(|device| {
+                device.is_usable() && !device.ok && !self.ignored.contains(&device.serial)
+            })
+            .map(|device| device.serial.clone())
+            .collect();
+        for serial in &serials {
+            self.not_connected_since.insert(serial.clone(), now);
+        }
+        self.starting_since = Some(now);
+        self.last_check = Some(now);
+        self.state = State::Starting;
+        self.schedule_soon(now);
+        serials.into_iter().map(Action::StartDevice).collect()
     }
 
     /// Stop everything, then exit. The choice of the user is not changed, so it will be connected again
@@ -430,8 +509,17 @@ impl Machine {
         self.on_menu_opened(now);
     }
 
+    /// The guide is displayed, or not anymore.
+    pub fn on_guide(&mut self, now: Instant, open: bool) {
+        self.guide_open = open;
+        if open {
+            self.on_menu_opened(now);
+        }
+    }
+
     pub fn on_window_closed(&mut self) {
         self.window_open = false;
+        self.guide_open = false;
         if !self.can_check() {
             self.next_check = None;
         }
@@ -472,7 +560,7 @@ impl Machine {
                 self.status = Some(status);
                 description
             }
-            Err(message) => (State::Problem(message), true),
+            Err(err) => (State::Problem(Reason::StatusError(err)), true),
         };
         let state = if transient {
             let since = *self.starting_since.get_or_insert(now);
@@ -489,8 +577,8 @@ impl Machine {
         let connecting = |device: &DeviceView| device.link == Link::Connecting;
         let connecting = self.view().devices.iter().flatten().any(connecting);
         let changed = connecting || state == State::Starting || state != self.state;
-        self.schedule_next(now, changed);
         actions.extend(self.set_state(state));
+        self.schedule_next(now, changed);
         actions
     }
 
@@ -503,7 +591,13 @@ impl Machine {
         if std::mem::take(&mut self.check_again) {
             self.schedule_soon(now);
         } else {
-            self.next_check = Some(now + self.interval);
+            let guiding = self.guide_open && self.guide() != Progress::Done;
+            let interval = if guiding {
+                GUIDE_INTERVAL
+            } else {
+                self.interval
+            };
+            self.next_check = Some(now + interval);
         }
     }
 
@@ -541,11 +635,9 @@ impl Machine {
         }
         self.failed = true;
         self.next_check = None;
-        let message = self
-            .last_error
-            .clone()
-            .unwrap_or_else(|| texts::UNEXPECTED_STOP.to_string());
-        self.set_state(State::Problem(message))
+        let error = self.start_error.take().map(Reason::StartError);
+        let error = error.or_else(|| self.last_error.clone().map(Reason::Cli));
+        self.set_state(State::Problem(error.unwrap_or(Reason::UnexpectedStop)))
     }
 
     /// The supervisor terminated, or could not be started.
@@ -619,18 +711,20 @@ impl Machine {
                     Vec::new()
                 }
             }
-            Phase::Running { .. } if !connect => {
-                self.phase = Phase::Stopping {
-                    deadline: now + STOP_TIMEOUT,
-                };
-                self.state = State::Stopping;
-                self.next_check = None;
-                self.check_again = false;
-                self.switching_off.clear();
-                vec![Action::Stop]
-            }
+            Phase::Running { .. } if !connect => self.stop(now),
             _ => Vec::new(),
         }
+    }
+
+    fn stop(&mut self, now: Instant) -> Vec<Action> {
+        self.phase = Phase::Stopping {
+            deadline: now + STOP_TIMEOUT,
+        };
+        self.state = State::Stopping;
+        self.next_check = None;
+        self.check_again = false;
+        self.switching_off.clear();
+        vec![Action::Stop]
     }
 
     fn schedule_soon(&mut self, now: Instant) {
@@ -649,9 +743,9 @@ impl Machine {
     fn set_state(&mut self, state: State) -> Vec<Action> {
         let mut actions = Vec::new();
         match &state {
-            State::Problem(message) if self.notified.as_ref() != Some(message) => {
-                self.notified = Some(message.clone());
-                actions.push(Action::Notify(message.clone()));
+            State::Problem(reason) if self.notified.as_ref() != Some(reason) => {
+                self.notified = Some(reason.clone());
+                actions.push(Action::Notify(reason.clone()));
             }
             State::Connected { .. } => self.notified = None,
             _ => {}
@@ -667,12 +761,18 @@ impl Default for Machine {
     }
 }
 
-/// Make an error of `gnirehtet` fit in a tooltip.
-fn shorten(message: &str) -> String {
+/// Remove the prefixes of an error of `gnirehtet`, which are useless for the user.
+pub fn without_prefix(message: &str) -> &str {
     let mut message = message;
     for prefix in ["Execution error: ", "IO error: "] {
         message = message.strip_prefix(prefix).unwrap_or(message);
     }
+    message
+}
+
+/// Make an error of `gnirehtet` fit in a tooltip.
+fn shorten(message: &str) -> String {
+    let message = without_prefix(message);
     if message.chars().count() <= MAX_ERROR_LENGTH {
         return message.to_string();
     }
@@ -683,15 +783,15 @@ fn shorten(message: &str) -> String {
 /// Return the state corresponding to a report, and whether it may be only temporary because
 /// `gnirehtet` has just been started or because a device has just been plugged.
 fn describe(status: &Status, ignored: &BTreeSet<String>) -> (State, bool) {
-    let problem = |message: &str, transient| (State::Problem(message.to_string()), transient);
+    let problem = |reason, transient| (State::Problem(reason), transient);
     if !status.adb_found {
-        return problem(texts::ADB_NOT_FOUND, false);
+        return problem(Reason::AdbNotFound, false);
     }
     if status.adb_error.is_some() {
-        return problem(texts::ADB_ERROR, true);
+        return problem(Reason::AdbError, true);
     }
     if !status.relay_listening {
-        return problem(texts::RELAY_NOT_LISTENING, true);
+        return problem(Reason::RelayNotListening, true);
     }
     if status.devices.is_empty() {
         return (State::NoDevice, false);
@@ -708,14 +808,15 @@ fn describe(status: &Status, ignored: &BTreeSet<String>) -> (State, bool) {
     let issue = devices.iter().find_map(|device| {
         let mut issue = device.issue()?;
         if devices.len() > 1 {
-            issue.message = texts::about_device(&status.label(device), &issue.message);
+            let label = status.label(device);
+            issue.reason = Reason::OnDevice(label, Box::new(issue.reason));
         }
         Some(issue)
     });
     match issue {
-        Some(issue) if count == 0 => (State::Problem(issue.message), issue.transient),
+        Some(issue) if count == 0 => (State::Problem(issue.reason), issue.transient),
         issue => {
-            let issue = issue.map(|issue| issue.message);
+            let issue = issue.map(|issue| issue.reason);
             (State::Connected { count, issue }, false)
         }
     }
@@ -901,28 +1002,27 @@ mod tests {
         let view = View {
             state: describe(&report, &BTreeSet::new()).0,
             connect: true,
-            devices: None,
-            problems: Vec::new(),
+            ..Machine::default().view()
         };
         assert_eq!(
             "Connected (2 devices). phone: accept the USB debugging request on the device",
             view.text()
         );
         report.relay_listening = false;
-        assert!(
-            matches!(describe(&report, &BTreeSet::new()), (State::Problem(message), true)
-            if message.contains("relay"))
-        );
+        assert!(matches!(
+            describe(&report, &BTreeSet::new()),
+            (State::Problem(Reason::RelayNotListening), true)
+        ));
         report.adb_error = Some("error".to_string());
-        assert!(
-            matches!(describe(&report, &BTreeSet::new()), (State::Problem(message), true)
-            if message.contains("adb"))
-        );
+        assert!(matches!(
+            describe(&report, &BTreeSet::new()),
+            (State::Problem(Reason::AdbError), true)
+        ));
         report.adb_found = false;
-        assert!(
-            matches!(describe(&report, &BTreeSet::new()), (State::Problem(message), false)
-            if message.contains("install-adb"))
-        );
+        assert!(matches!(
+            describe(&report, &BTreeSet::new()),
+            (State::Problem(Reason::AdbNotFound), false)
+        ));
     }
 
     #[test]
@@ -981,6 +1081,20 @@ mod tests {
         // already notified
         assert!(machine.on_supervisor_exit(now).is_empty());
         assert_eq!(Some(now + seconds(5)), machine.deadline());
+    }
+
+    #[test]
+    fn start_error() {
+        let now = Instant::now();
+        let mut machine = started(now);
+        for expected in [1, 0] {
+            // notified once, even if it fails again
+            machine.on_start_error("denied".to_string());
+            assert_eq!(expected, machine.on_supervisor_exit(now).len());
+            let text = "Problem: could not start gnirehtet: denied";
+            assert_eq!(text, machine.view().text());
+            assert_eq!(vec![Action::Start], machine.on_tick(now + seconds(60)));
+        }
     }
 
     #[test]
@@ -1229,6 +1343,77 @@ mod tests {
         assert_eq!(None, machine.deadline());
         machine.on_activity(now);
         assert_eq!(None, machine.deadline());
+    }
+
+    /// The guide must advance soon after the user did something on the phone.
+    #[test]
+    fn guide_checks_often() {
+        let mut now = Instant::now();
+        let mut machine = Machine::default();
+        machine.on_window_opened(now);
+        machine.on_guide(now, true);
+        assert_eq!(Progress::Checking, machine.view().guide);
+        let empty = || Ok(status(Vec::new()));
+        check(&mut machine, &mut now, empty());
+        for _ in 0..5 {
+            assert_eq!(GUIDE_INTERVAL, check(&mut machine, &mut now, empty()));
+        }
+        // as usual once it is closed
+        machine.on_guide(now, false);
+        check(&mut machine, &mut now, empty());
+        assert!(check(&mut machine, &mut now, empty()) > GUIDE_INTERVAL);
+
+        // or once it is finished
+        machine.on_guide(now, true);
+        machine.on_connect(now);
+        let phone = || Ok(status(vec![device("phone")]));
+        check(&mut machine, &mut now, phone());
+        assert_eq!(Progress::Done, machine.view().guide);
+        for expected in [10, 20, 40] {
+            let delay = check(&mut machine, &mut now, phone());
+            assert_eq!(seconds(expected), delay);
+        }
+    }
+
+    /// The user refused the VPN, then wants to be asked again.
+    #[test]
+    fn ask_again() {
+        let mut now = Instant::now();
+        let mut machine = started(now);
+        machine.on_error("refused");
+        let refused = || Ok(status(vec![without_vpn(), device("other"), unauthorized()]));
+        for _ in 0..3 {
+            check(&mut machine, &mut now, refused());
+        }
+        assert!(!machine.view().is_connecting());
+        // only the device which is usable but not connected
+        let expected = vec![Action::StartDevice("phone".to_string())];
+        assert_eq!(expected, machine.on_retry(now));
+        assert!(machine.view().is_connecting());
+        assert_eq!(None, machine.view().last_error);
+        check(&mut machine, &mut now, refused());
+        assert!(machine.view().is_connecting());
+
+        // there is nothing to start again
+        assert!(Machine::default().on_retry(now).is_empty());
+    }
+
+    #[test]
+    fn reconnect() {
+        let now = Instant::now();
+        let mut machine = started(now);
+        assert_eq!(vec![Action::Stop], machine.on_reconnect(now));
+        assert_eq!(State::Stopping, machine.view().state);
+        // already requested
+        assert!(machine.on_reconnect(now).is_empty());
+        assert_eq!(vec![Action::Start], machine.on_supervisor_exit(now));
+        assert_eq!(State::Starting, machine.view().state);
+
+        // the user changes his mind in the meantime
+        machine.on_reconnect(now);
+        assert_eq!(vec![Action::Save(false)], machine.on_disconnect(now));
+        assert!(machine.on_supervisor_exit(now).is_empty());
+        assert!(machine.on_reconnect(now).is_empty());
     }
 
     #[test]

@@ -16,15 +16,18 @@
 
 //! The thread which executes what the [machine](crate::machine) decides.
 
-use crate::cli::Cli;
+use crate::cli::{find_error, Cli};
 use crate::ignored_devices;
-use crate::machine::{Action, Machine, View};
-use crate::settings::Settings;
+use crate::journal::Summary;
+use crate::machine::{Action, Machine, State, View};
+use crate::pages::{AdbInstall, JournalContent, JournalView, Panel, Saving};
+use crate::reason::Reason;
+use crate::settings::{LanguageChoice, Options, Settings};
 use crate::supervisor::{self, Message};
-use crate::texts;
+use crate::texts::{self, Language};
 use crate::traffic::{Meter, Traffic};
 use std::collections::BTreeSet;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, PipeReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,11 +41,14 @@ pub trait UserInterface: Send + 'static {
     fn show(&self, view: &View);
     /// Called every second while it is connected.
     fn show_traffic(&self, traffic: &Traffic);
+    /// The content of the other pages of the window changed.
+    fn show_panel(&self, panel: &Panel);
     fn notify(&self, message: &str);
     /// Everything is stopped.
     fn exit(&self);
 }
 
+#[derive(Debug, PartialEq)]
 pub enum Event {
     Connect,
     Disconnect,
@@ -56,6 +62,27 @@ pub enum Event {
         serial: String,
         on: bool,
     },
+    /// Try again to connect the devices which are not connected.
+    Retry,
+    /// The guide is displayed, or not anymore.
+    GuideOpened(bool),
+    /// Change a setting which is used immediately.
+    Change(Change),
+    /// Save the options of the connection, if `gnirehtet` accepts them.
+    SaveOptions(Options),
+    /// The user confirmed how to use the options.
+    ApplyOptions {
+        reconnect: bool,
+    },
+    CancelOptions,
+    OptionsChecked(Options, Result<(), String>),
+    /// Request what must be displayed before installing adb.
+    OfferAdb,
+    AcceptAdb,
+    CancelAdb,
+    Adb(u32, AdbOutput),
+    LoadJournal(Option<u32>),
+    JournalLoaded(Option<u32>, Result<Summary, String>),
     /// A USB device may have been plugged or unplugged.
     DeviceChange,
     Status(Result<crate::status::Status, String>),
@@ -63,12 +90,37 @@ pub enum Event {
     SupervisorExit,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Reconnect(bool),
+    Language(LanguageChoice),
+}
+
+/// What `gnirehtet install-adb` printed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AdbOutput {
+    /// It is waiting for a confirmation.
+    Offer(String),
+    /// It is terminated.
+    End(String),
+}
+
+/// The end of the text printed by `gnirehtet install-adb` before waiting for a confirmation.
+const ADB_QUESTION: &str = "Continue? [y/N] ";
+
 pub struct Controller<U> {
     cli: Cli,
     /// This program, which is also the supervisor.
     program: PathBuf,
     directory: PathBuf,
-    settings: Settings,
+    panel: Panel,
+    /// The options that the user wants to save.
+    candidate: Option<Options>,
+    /// `gnirehtet install-adb`, until it is terminated or cancelled.
+    adb: Option<Child>,
+    /// Identify the current execution, to ignore the previous ones.
+    adb_id: u32,
+    system_language: Language,
     ui: U,
     machine: Machine,
     meter: Meter,
@@ -78,25 +130,36 @@ pub struct Controller<U> {
 }
 
 impl<U: UserInterface> Controller<U> {
-    /// Start the thread. `ignored` contains the devices that the user switched off. If the user left it connected, then it connects immediately.
+    /// Start the thread. `ignored` contains the devices that the user switched off. If the user left it
+    /// connected, then it connects immediately (unless the settings disable it).
     pub fn start(
-        cli: Cli,
+        mut cli: Cli,
         program: PathBuf,
         directory: PathBuf,
-        settings: Settings,
+        mut settings: Settings,
         ignored: BTreeSet<String>,
+        system_language: Language,
         ui: U,
     ) -> (Sender<Event>, JoinHandle<()>) {
         let (sender, receiver) = mpsc::channel();
+        settings.connect &= settings.reconnect;
         if settings.connect {
             let _ = sender.send(Event::Connect);
         }
+        cli.options = settings.options.clone();
         let mut controller = Self {
-            devices: DeviceCommands::start(cli.clone(), sender.clone()),
+            devices: DeviceCommands::start(sender.clone()),
             cli,
             program,
             directory,
-            settings,
+            panel: Panel {
+                settings,
+                ..Panel::default()
+            },
+            candidate: None,
+            adb: None,
+            adb_id: 0,
+            system_language,
             ui,
             machine: Machine::new(ignored),
             meter: Meter::default(),
@@ -110,6 +173,8 @@ impl<U: UserInterface> Controller<U> {
     fn run(&mut self, receiver: &Receiver<Event>) {
         let mut view = self.machine.view();
         let mut traffic = self.meter.traffic();
+        let mut panel = self.panel.clone();
+        self.ui.show_panel(&panel);
         self.ui.show(&view);
         loop {
             let event = match self.machine.deadline() {
@@ -128,7 +193,18 @@ impl<U: UserInterface> Controller<U> {
             };
             let actions = self.handle(event);
             let new_view = self.machine.view();
-            if new_view != view {
+            if matches!(new_view.state, State::Connected { .. }) && !self.panel.settings.guide_done
+            {
+                // it works: the guide is not necessary anymore
+                self.panel.settings.guide_done = true;
+                self.save_settings();
+            }
+            let language_changed = self.panel.settings.language != panel.settings.language;
+            if self.panel != panel {
+                panel = self.panel.clone();
+                self.ui.show_panel(&panel);
+            }
+            if new_view != view || language_changed {
                 view = new_view;
                 self.ui.show(&view);
             }
@@ -159,6 +235,51 @@ impl<U: UserInterface> Controller<U> {
                 return self.machine.on_connect(now);
             }
             Some(Event::Switch { serial, on }) => return self.machine.on_switch(now, &serial, on),
+            Some(Event::Retry) => return self.machine.on_retry(now),
+            Some(Event::GuideOpened(open)) => self.machine.on_guide(now, open),
+            Some(Event::Change(change)) => {
+                match change {
+                    Change::Reconnect(value) => self.panel.settings.reconnect = value,
+                    Change::Language(language) => {
+                        self.panel.settings.language = language;
+                        texts::set_language(language.resolve(self.system_language));
+                    }
+                }
+                self.save_settings();
+            }
+            Some(Event::SaveOptions(options)) => self.check_options(options),
+            Some(Event::OptionsChecked(options, result)) => {
+                self.on_options_checked(options, result)
+            }
+            Some(Event::ApplyOptions { reconnect }) => {
+                if let Some(options) = self.candidate.take() {
+                    self.save_options(options);
+                    if reconnect {
+                        self.panel.saving = Saving::Saved;
+                        return self.machine.on_reconnect(now);
+                    }
+                    self.panel.saving = Saving::SavedForLater;
+                }
+            }
+            Some(Event::CancelOptions) => {
+                self.candidate = None;
+                self.panel.saving = Saving::Idle;
+            }
+            Some(Event::OfferAdb) => self.offer_adb(),
+            Some(Event::AcceptAdb) => self.accept_adb(),
+            Some(Event::CancelAdb) => self.cancel_adb(),
+            Some(Event::Adb(id, output)) if id == self.adb_id => self.on_adb_output(now, output),
+            Some(Event::Adb(..)) => {}
+            Some(Event::LoadJournal(days)) => self.load_journal(days),
+            Some(Event::JournalLoaded(days, result)) => {
+                // the user may have chosen another period
+                if let Some(journal) = self.panel.journal.as_mut().filter(|j| j.days == days) {
+                    journal.content = match result {
+                        Ok(summary) => JournalContent::Ready(summary),
+                        Err(err) => JournalContent::Failed(err),
+                    };
+                }
+            }
             Some(Event::WindowOpened) => self.machine.on_window_opened(now),
             Some(Event::WindowClosed) => self.machine.on_window_closed(),
             Some(Event::Supervisor(Message::Stats(stats))) => self.meter.on_stats(stats),
@@ -171,8 +292,8 @@ impl<U: UserInterface> Controller<U> {
             }
             Some(Event::Supervisor(Message::Error(message))) => self.machine.on_error(&message),
             Some(Event::Supervisor(Message::Failed)) => return self.machine.on_failure(),
-            Some(Event::Supervisor(Message::NotStopped(message))) => {
-                return vec![Action::Notify(message)]
+            Some(Event::Supervisor(Message::NotStopped(devices))) => {
+                return vec![Action::Notify(Reason::NotStopped(devices))]
             }
             Some(Event::SupervisorExit) => {
                 if let Some(mut supervisor) = self.supervisor.take() {
@@ -188,10 +309,10 @@ impl<U: UserInterface> Controller<U> {
     fn execute(&mut self, action: Action) {
         match action {
             Action::Start => {
+                self.cli.options = self.panel.settings.options.clone();
                 self.devices.enable(true);
                 if let Err(err) = self.start_supervisor() {
-                    let message = texts::start_error(err);
-                    let _ = self.sender.send(Event::Supervisor(Message::Error(message)));
+                    self.machine.on_start_error(err.to_string());
                     let _ = self.sender.send(Event::SupervisorExit);
                 }
             }
@@ -215,21 +336,131 @@ impl<U: UserInterface> Controller<U> {
                 });
             }
             Action::Save(connect) => {
-                self.settings.connect = connect;
-                if let Err(err) = self.settings.save(&self.directory) {
-                    self.ui.notify(&texts::save_settings_error(err));
-                }
+                self.panel.settings.connect = connect;
+                self.save_settings();
             }
             Action::SaveIgnored(serials) => {
                 if let Err(err) = ignored_devices::save(&self.directory, &serials) {
-                    self.ui.notify(&texts::save_settings_error(err));
+                    self.ui.notify(&Reason::SaveError(err.to_string()).text());
                 }
             }
-            Action::StartDevice(serial) => self.devices.send(serial, true),
-            Action::StopDevice(serial) => self.devices.send(serial, false),
-            Action::Notify(message) => self.ui.notify(&message),
+            Action::StartDevice(serial) => self.devices.send(&self.cli, serial, true),
+            Action::StopDevice(serial) => self.devices.send(&self.cli, serial, false),
+            Action::Notify(reason) => self.ui.notify(&reason.text()),
             Action::Exit => unreachable!("handled by the caller"),
         }
+    }
+
+    fn save_settings(&self) {
+        if let Err(err) = self.panel.settings.save(&self.directory) {
+            self.ui.notify(&Reason::SaveError(err.to_string()).text());
+        }
+    }
+
+    fn check_options(&mut self, options: Options) {
+        self.candidate = Some(options.clone());
+        self.panel.saving = Saving::Checking;
+        let cli = self.cli.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = cli.check_options(&options);
+            let _ = sender.send(Event::OptionsChecked(options, result));
+        });
+    }
+
+    fn on_options_checked(&mut self, options: Options, result: Result<(), String>) {
+        if self.candidate.as_ref() != Some(&options) || self.panel.saving != Saving::Checking {
+            // cancelled
+            return;
+        }
+        if let Err(err) = result {
+            self.candidate = None;
+            self.panel.saving = Saving::Refused(err);
+        } else if self.machine.view().connect && options != self.cli.options {
+            self.panel.saving = Saving::Confirm;
+        } else {
+            self.candidate = None;
+            self.save_options(options);
+            self.panel.saving = Saving::Saved;
+        }
+    }
+
+    fn save_options(&mut self, options: Options) {
+        self.panel.settings.options = options;
+        self.save_settings();
+        if self.machine.view().state == State::Stopped {
+            // otherwise, the options of the current connection must still be used to check and stop it
+            self.cli.options = self.panel.settings.options.clone();
+        }
+    }
+
+    fn offer_adb(&mut self) {
+        if self.adb.is_some() {
+            return;
+        }
+        self.adb_id += 1;
+        match self.cli.install_adb() {
+            Ok((child, reader)) => {
+                self.adb = Some(child);
+                self.panel.adb = AdbInstall::Loading;
+                let (id, sender) = (self.adb_id, self.sender.clone());
+                thread::spawn(move || read_adb_output(reader, id, &sender));
+            }
+            Err(err) => self.panel.adb = AdbInstall::Failed(err.to_string()),
+        }
+    }
+
+    /// The user accepted what is displayed.
+    fn accept_adb(&mut self) {
+        if !matches!(self.panel.adb, AdbInstall::Offer(_)) {
+            return;
+        }
+        if let Some(mut stdin) = self.adb.as_mut().and_then(|child| child.stdin.take()) {
+            // on failure, the end of the command is reported
+            let _ = stdin.write_all(b"y\n");
+            self.panel.adb = AdbInstall::Installing;
+        }
+    }
+
+    fn cancel_adb(&mut self) {
+        if !matches!(self.panel.adb, AdbInstall::Offer(_)) {
+            return;
+        }
+        // the end of its input is a refusal
+        if let Some(mut child) = self.adb.take() {
+            drop(child.stdin.take());
+            thread::spawn(move || child.wait());
+        }
+        self.adb_id += 1;
+        self.panel.adb = AdbInstall::Idle;
+    }
+
+    fn on_adb_output(&mut self, now: Instant, output: AdbOutput) {
+        match output {
+            AdbOutput::Offer(offer) => self.panel.adb = AdbInstall::Offer(offer),
+            AdbOutput::End(text) => {
+                let status = self.adb.take().map(|mut child| child.wait());
+                self.panel.adb = match status {
+                    Some(Ok(status)) if status.success() => AdbInstall::Idle,
+                    _ => AdbInstall::Failed(find_error(&text).unwrap_or_default()),
+                };
+                self.machine.on_activity(now);
+            }
+        }
+    }
+
+    fn load_journal(&mut self, days: Option<u32>) {
+        if self.panel.journal.as_ref().is_none_or(|j| j.days != days) {
+            self.panel.journal = Some(JournalView {
+                days,
+                content: JournalContent::Loading,
+            });
+        } // otherwise, keep displaying the previous values
+        let cli = self.cli.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let _ = sender.send(Event::JournalLoaded(days, cli.journal(days)));
+        });
     }
 
     fn start_supervisor(&mut self) -> io::Result<()> {
@@ -250,30 +481,33 @@ impl<U: UserInterface> Controller<U> {
 /// Start and stop the clients on some devices, one after the other: two commands about the same device
 /// must not be executed in another order.
 struct DeviceCommands {
-    sender: Sender<(String, bool)>,
+    sender: Sender<(Cli, String, bool)>,
     enabled: Arc<AtomicBool>,
 }
 
 impl DeviceCommands {
-    fn start(cli: Cli, events: Sender<Event>) -> Self {
-        let (sender, receiver) = mpsc::channel::<(String, bool)>();
+    fn start(events: Sender<Event>) -> Self {
+        let (sender, receiver) = mpsc::channel::<(Cli, String, bool)>();
         let enabled = Arc::new(AtomicBool::new(false));
         let commands = Self {
             sender,
             enabled: enabled.clone(),
         };
         thread::spawn(move || {
-            for (serial, start) in receiver {
+            for (cli, serial, start) in receiver {
                 if !enabled.load(Ordering::Relaxed) {
                     // the supervisor is stopping all the devices
                     continue;
                 }
-                // if it fails, then the status explains why
-                let _ = if start {
+                let result = if start {
                     cli.start(&serial)
                 } else {
                     cli.stop(&serial)
                 };
+                // the status only describes the consequences
+                if let Err(err) = result {
+                    let _ = events.send(Event::Supervisor(Message::Error(err.to_string())));
+                }
                 let _ = events.send(Event::DeviceChange);
             }
         });
@@ -284,9 +518,9 @@ impl DeviceCommands {
         self.enabled.store(enabled, Ordering::Relaxed);
     }
 
-    fn send(&self, serial: String, start: bool) {
+    fn send(&self, cli: &Cli, serial: String, start: bool) {
         // it fails if the thread panicked: the status will not be the expected one
-        let _ = self.sender.send((serial, start));
+        let _ = self.sender.send((cli.clone(), serial, start));
     }
 }
 
@@ -298,4 +532,23 @@ fn read_messages(stdout: ChildStdout, sender: &Sender<Event>) {
         }
     }
     let _ = sender.send(Event::SupervisorExit);
+}
+
+/// Report what `gnirehtet install-adb` displays, when it waits for a confirmation and at its end.
+fn read_adb_output(mut reader: PipeReader, id: u32, sender: &Sender<Event>) {
+    let mut output = Vec::new();
+    let mut buffer = [0; 1024];
+    let mut offered = false;
+    while let Ok(count @ 1..) = reader.read(&mut buffer) {
+        output.extend(&buffer[..count]);
+        if !offered && output.ends_with(ADB_QUESTION.as_bytes()) {
+            offered = true;
+            let text = String::from_utf8_lossy(&output).replace('\r', "");
+            let offer = text.trim_end_matches(ADB_QUESTION).to_string();
+            let _ = sender.send(Event::Adb(id, AdbOutput::Offer(offer)));
+        }
+    }
+    // the next message is on the same line as the question, because the answer is not displayed
+    let text = String::from_utf8_lossy(&output).replace(ADB_QUESTION, "\n");
+    let _ = sender.send(Event::Adb(id, AdbOutput::End(text)));
 }

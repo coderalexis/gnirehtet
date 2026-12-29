@@ -20,7 +20,7 @@
 //! The system sends messages while its functions are being executed, so nothing must be borrowed during
 //! these calls.
 
-use super::{create_icon, registry, send, shared, wide, App};
+use super::{create_icon, registry, send, shared, system, wide, App};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem;
@@ -30,8 +30,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use traylib::canvas::{Canvas, Rect, Rgb};
 use traylib::controller::Event;
 use traylib::icon::Icon;
-use traylib::texts;
-use traylib::window_model::{self, ColumnStyle, Command, Item, Kind};
+use traylib::pages::{Command, Effect, Field, Page, Pages, Saving};
+use traylib::texts::{self, fill, t};
+use traylib::window_model::{self, ColumnStyle, Content, Item, Kind, CELL_WIDTHS};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -59,6 +60,9 @@ const SWITCH_HEIGHT: i32 = 28;
 /// Around the buttons and the switches, for the mark of the focus.
 const FOCUS_MARGIN: i32 = 4;
 const SCROLL_STEP: i32 = 40;
+const CHOICE_HEIGHT: i32 = 30;
+const CHOICE_MARK_SIZE: i32 = 18;
+const INPUT_HEIGHT: i32 = 22;
 
 /// Greater than the standard ones, like IDOK.
 const FIRST_CONTROL_ID: usize = 100;
@@ -76,6 +80,9 @@ struct Window {
     next_id: Cell<usize>,
     style: Cell<Style>,
     icon: Cell<Option<Icon>>,
+    pages: RefCell<Pages>,
+    /// The last displayed one.
+    saving: RefCell<Saving>,
     scroll: Cell<i32>,
     max_scroll: Cell<i32>,
     /// The control which had the focus when the window was active.
@@ -222,7 +229,7 @@ impl Style {
     fn font_of(&self, kind: &Kind) -> HFONT {
         match kind {
             Kind::Title => self.title_font,
-            Kind::Heading => self.heading_font,
+            Kind::Heading | Kind::Cell { header: true, .. } => self.heading_font,
             Kind::Column {
                 style: ColumnStyle::Value,
                 ..
@@ -251,9 +258,13 @@ pub fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
 }
 
-/// Open the window, or activate it if it is already open.
-pub fn open(app: &'static App) {
+/// Open the window, or activate it if it is already open. If no page is requested, then an open window
+/// keeps displaying the same one.
+pub fn open(app: &'static App, page: Option<Page>) {
     if let Some(window) = current() {
+        if let Some(page) = page {
+            window.execute(Command::Show(page));
+        }
         unsafe {
             if IsIconic(window.handle) != 0 {
                 ShowWindow(window.handle, SW_RESTORE);
@@ -262,8 +273,8 @@ pub fn open(app: &'static App) {
         }
         return;
     }
-    if let Err(err) = create(app) {
-        super::show_error(&texts::window_error(err));
+    if let Err(err) = create(app, page.unwrap_or_default()) {
+        super::show_error(&fill(t().window_error, &[&err]));
     }
 }
 
@@ -279,7 +290,7 @@ pub fn handle_key(message: &MSG) -> bool {
     current().is_some_and(|window| unsafe { IsDialogMessageW(window.handle, message) != 0 })
 }
 
-fn create(app: &'static App) -> io::Result<()> {
+fn create(app: &'static App, page: Page) -> io::Result<()> {
     let class_name = wide(WINDOW_CLASS);
     let area = unsafe {
         let mut cursor = POINT { x: 0, y: 0 };
@@ -321,6 +332,8 @@ fn create(app: &'static App) -> io::Result<()> {
         next_id: Cell::new(FIRST_CONTROL_ID),
         style: Cell::new(Style::new(unsafe { GetDpiForWindow(handle) })),
         icon: Cell::new(None),
+        pages: RefCell::default(),
+        saving: RefCell::default(),
         scroll: Cell::new(0),
         max_scroll: Cell::new(0),
         focus: Cell::new(ptr::null_mut()),
@@ -328,7 +341,9 @@ fn create(app: &'static App) -> io::Result<()> {
     WINDOW.set(Some(window.clone()));
     OPEN.store(true, Ordering::Relaxed);
     window.update_title_bar();
-    window.update();
+    // the events of the page must be sent after this one
+    send(app, Event::WindowOpened);
+    window.execute(Command::Show(page));
     unsafe {
         // near the notification area
         let mut rect: RECT = mem::zeroed();
@@ -349,7 +364,6 @@ fn create(app: &'static App) -> io::Result<()> {
         ShowWindow(handle, SW_SHOWNORMAL);
         SetForegroundWindow(handle);
     }
-    send(app, Event::WindowOpened);
     Ok(())
 }
 
@@ -365,9 +379,26 @@ impl Window {
     fn update(&self) {
         let view = super::lock(&shared().view).clone();
         let traffic = *super::lock(&shared().traffic);
-        let items = window_model::items(&view, &traffic);
+        let panel = super::lock(&shared().panel).clone();
+        let items = window_model::items(&Content {
+            view: &view,
+            traffic: &traffic,
+            panel: &panel,
+            pages: &self.pages.borrow(),
+            autostart: registry::is_autostart_enabled(&self.app.program),
+            to_local: &system::to_local_time,
+        });
 
+        let show_end = {
+            let saving = self.saving.replace(panel.saving.clone());
+            window_model::show_end(self.pages.borrow().page, &saving, &panel.saving)
+        };
+
+        let focused = unsafe { GetFocus() };
         let mut previous = self.controls.take();
+        let focused_index = previous
+            .iter()
+            .position(|control| control.handle == focused);
         let mut controls = Vec::with_capacity(items.len());
         let mut changed = Vec::new();
         for item in items {
@@ -390,12 +421,12 @@ impl Window {
         // from now on, the messages are handled with the new content
         *self.controls.borrow_mut() = controls.clone();
 
-        let focused = unsafe { GetFocus() };
         for control in &previous {
             unsafe { DestroyWindow(control.handle) };
         }
         if previous.iter().any(|control| control.handle == focused) {
-            self.focus_first();
+            // the button which replaces it, typically
+            self.focus_first(focused_index.unwrap_or(0));
         }
         for (handle, text_changed) in changed {
             let item = controls.iter().find(|control| control.handle == handle);
@@ -410,6 +441,9 @@ impl Window {
             self.update_icons(view.icon());
         }
         self.layout();
+        if show_end {
+            self.scroll_to(self.max_scroll.get());
+        }
     }
 
     fn create_control(&self, item: Item) -> Control {
@@ -417,9 +451,10 @@ impl Window {
         const TEXT: u32 = 0x2000 | 0x80; // SS_EDITCONTROL | SS_NOPREFIX
         const SS_OWNERDRAW: u32 = 0xd;
         let (class, style) = match item.kind {
-            Kind::Button(_) | Kind::Switch { .. } => {
+            Kind::Button { .. } | Kind::Switch { .. } | Kind::Choice { .. } => {
                 ("BUTTON", WS_TABSTOP | (BS_OWNERDRAW | BS_NOTIFY) as u32)
             }
+            Kind::Input(_) => ("EDIT", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32),
             Kind::Icon(_) => ("STATIC", SS_OWNERDRAW),
             _ => ("STATIC", TEXT),
         };
@@ -491,12 +526,14 @@ impl Window {
         let icon_size = scale(ICON_SIZE);
         let focus = scale(FOCUS_MARGIN);
         let mut y = scale(MARGIN);
+        // the end of the previous button, and the bottom of the current row of the table
+        let mut button_end = left - focus;
+        let mut row_bottom = y;
         // used by the icon and by the switch, on both sides of the next item
         let (mut used_left, mut used_right) = (0, 0);
         for i in 0..controls.len() {
-            let next_is_note = controls
-                .get(i + 1)
-                .is_some_and(|control| control.item.kind == Kind::Note);
+            let next_kind = controls.get(i + 1).map(|control| &control.item.kind);
+            let next_is_note = next_kind == Some(&Kind::Note);
             let item = &controls[i].item;
             let rect = match item.kind {
                 Kind::Icon(_) => {
@@ -510,11 +547,48 @@ impl Window {
                     y += height.max(icon_size) + scale(12);
                     (x, top, right - x, height)
                 }
-                Kind::Button(_) => {
-                    let width = self.measure(item, right - left).cx + scale(48);
+                Kind::Button { inline, .. } => {
+                    let padding = if inline { 28 } else { 36 };
+                    let width = self.measure(item, right - left).cx + scale(padding);
+                    let row = scale(BUTTON_HEIGHT + 12);
+                    let same_row = inline && button_end + width <= right + focus;
+                    let x = if same_row { button_end } else { left - focus };
+                    if same_row {
+                        y -= row;
+                    }
                     let top = y;
-                    y += scale(BUTTON_HEIGHT + 12);
-                    (left - focus, top, width, scale(BUTTON_HEIGHT))
+                    y += row;
+                    button_end = x + width;
+                    (x, top, width, scale(BUTTON_HEIGHT))
+                }
+                Kind::Choice { .. } => {
+                    let height = scale(CHOICE_HEIGHT);
+                    let top = y;
+                    y += height;
+                    if !matches!(next_kind, Some(Kind::Choice { .. })) {
+                        y += scale(8);
+                    }
+                    (left - focus, top, right - left + 2 * focus, height)
+                }
+                Kind::Input(_) => {
+                    let top = y;
+                    y += scale(INPUT_HEIGHT + 12);
+                    (left, top, right - left, scale(INPUT_HEIGHT))
+                }
+                Kind::Cell { column, .. } => {
+                    let start: i32 = CELL_WIDTHS[..column].iter().sum();
+                    let x = left + (right - left) * start / 100;
+                    let width = (right - left) * CELL_WIDTHS[column] / 100 - scale(4);
+                    let height = self.measure(item, width).cy;
+                    if column == 0 {
+                        row_bottom = y;
+                    }
+                    let top = y;
+                    row_bottom = row_bottom.max(top + height);
+                    if column == CELL_WIDTHS.len() - 1 {
+                        y = row_bottom + scale(6);
+                    }
+                    (x, top, width, height)
                 }
                 Kind::Column {
                     right: is_right,
@@ -545,7 +619,11 @@ impl Window {
                     (right + focus - width, y, width, scale(SWITCH_HEIGHT))
                 }
                 Kind::Text | Kind::Note => {
-                    let width = right - left - mem::take(&mut used_right);
+                    let width = right - left - used_right;
+                    if !next_is_note {
+                        // the switch may be higher than the first text on its left
+                        used_right = 0;
+                    }
                     let height = self.measure(item, width).cy;
                     let top = y;
                     y += height + if next_is_note { scale(1) } else { scale(10) };
@@ -692,12 +770,14 @@ impl Window {
             .cloned()
     }
 
-    fn focus_first(&self) {
+    /// Focus the first button from this position, or the first one of the page.
+    fn focus_first(&self, from: usize) {
         let button = {
             let controls = self.controls.borrow();
-            let mut controls = controls.iter();
-            controls
-                .find(|control| matches!(control.item.kind, Kind::Button(_)))
+            let is_button = |control: &&Control| matches!(control.item.kind, Kind::Button { .. });
+            let mut next = controls.iter().skip(from);
+            next.find(is_button)
+                .or_else(|| controls.iter().find(is_button))
                 .map(|control| control.handle)
         };
         if let Some(button) = button {
@@ -709,17 +789,66 @@ impl Window {
         let Some(control) = self.find(handle) else {
             return;
         };
-        let command = match control.item.kind {
-            Kind::Button(command) => command,
-            Kind::Switch { command, .. } => command,
-            _ => return,
+        match control.item.kind {
+            Kind::Button { command, .. }
+            | Kind::Switch { command, .. }
+            | Kind::Choice { command, .. } => self.execute(command),
+            // the key Enter in a text
+            Kind::Input(_) => self.execute(Command::Save),
+            _ => {}
+        }
+    }
+
+    fn execute(&self, command: Command) {
+        let panel = super::lock(&shared().panel).clone();
+        let previous = self.pages.borrow().page;
+        let effects = self.pages.borrow_mut().execute(command, &panel);
+        self.apply(effects);
+        let changed = self.pages.borrow().page != previous;
+        if changed {
+            self.scroll.set(0);
+        }
+        self.update();
+        if changed {
+            self.focus_first(0);
+        }
+    }
+
+    /// The user changed a text.
+    fn on_input(&self, handle: HWND) {
+        let mut buffer = [0u16; 1024];
+        let length = unsafe { GetWindowTextW(handle, buffer.as_mut_ptr(), buffer.len() as i32) };
+        let text = String::from_utf16_lossy(&buffer[..length as usize]);
+        let Some(field) = self.set_input(handle, &text) else {
+            return;
         };
-        let event = match command {
-            Command::Connect => Event::Connect,
-            Command::Disconnect => Event::Disconnect,
-            Command::Switch { serial, on } => Event::Switch { serial, on },
+        let panel = super::lock(&shared().panel).clone();
+        let effects = self.pages.borrow_mut().write(field, text, &panel);
+        self.apply(effects);
+    }
+
+    /// Remember what is already displayed. Return `None` if it is not new.
+    fn set_input(&self, handle: HWND, text: &str) -> Option<Field> {
+        let mut controls = self.controls.borrow_mut();
+        let control = controls.iter_mut().find(|c| c.handle == handle)?;
+        let Kind::Input(field) = control.item.kind else {
+            return None;
         };
-        send(self.app, event);
+        if control.item.text == text {
+            return None;
+        }
+        control.item.text = text.to_string();
+        Some(field)
+    }
+
+    fn apply(&self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Send(event) => send(self.app, event),
+                Effect::SetAutostart(enabled) => super::set_autostart(self.app, enabled),
+                Effect::OpenUrl(url) => system::open_url(&url),
+            }
+        }
     }
 
     /// The screen or the theme changed.
@@ -789,10 +918,9 @@ impl Window {
         let inside = whole.shrink(focus);
         match &control.item.kind {
             Kind::Icon(icon) if width == height => canvas.draw(&icon.draw(width as usize)),
-            Kind::Button(command) => {
-                // only "Connect" is highlighted
+            Kind::Button { primary, .. } => {
                 let radius = style.scale(4) as f32;
-                if *command == Command::Connect {
+                if *primary {
                     canvas.fill(inside, radius, colors.accent);
                 } else {
                     canvas.fill(inside, radius, colors.note);
@@ -823,26 +951,54 @@ impl Window {
                 let color = if *on { colors.on_accent } else { colors.note };
                 canvas.fill(knob, size, color);
             }
+            Kind::Choice { selected, .. } => {
+                let size = style.scale(CHOICE_MARK_SIZE) as f32;
+                let mark = Rect {
+                    x: 2.0 * focus,
+                    y: (whole.height - size) / 2.0,
+                    width: size,
+                    height: size,
+                };
+                let color = if *selected {
+                    colors.accent
+                } else {
+                    colors.note
+                };
+                canvas.fill(mark, size, color);
+                let border = if *selected { size * 0.28 } else { line };
+                let center = if *selected {
+                    colors.on_accent
+                } else {
+                    colors.background
+                };
+                canvas.fill(mark.shrink(border), size, center);
+            }
             _ => {}
         }
         show_canvas(data.hDC, &rect, &canvas);
 
-        if let Kind::Button(command) = &control.item.kind {
-            let color = if *command == Command::Connect {
-                colors.on_accent
-            } else {
-                colors.text
-            };
+        let caption = match &control.item.kind {
+            Kind::Button { primary: true, .. } => Some((&control.item.text, colors.on_accent, 0)),
+            Kind::Button { .. } => Some((&control.item.text, colors.text, 0)),
+            Kind::Choice { label, .. } => {
+                let offset = 2 * style.scale(FOCUS_MARGIN) + style.scale(CHOICE_MARK_SIZE + 8);
+                Some((label, colors.text, offset))
+            }
+            _ => None,
+        };
+        if let Some((text, color, offset)) = caption {
             let font = SelectObject(data.hDC, style.font);
             SetBkMode(data.hDC, TRANSPARENT as i32);
             SetTextColor(data.hDC, colorref(color));
             let mut rect = rect;
+            rect.left += offset;
+            let alignment = if offset == 0 { DT_CENTER } else { DT_LEFT };
             DrawTextW(
                 data.hDC,
-                wide(&control.item.text).as_ptr(),
+                wide(text).as_ptr(),
                 -1,
                 &mut rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                alignment | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
             SelectObject(data.hDC, font);
         }
@@ -892,7 +1048,10 @@ unsafe extern "system" fn window_procedure(
             let control = lparam as HWND;
             if control.is_null() {
                 match (wparam & 0xffff) as i32 {
-                    // Escape and Enter
+                    // Escape (go back, then close) and Enter
+                    IDCANCEL if window.pages.borrow().page != Page::Main => {
+                        window.execute(Command::Show(Page::Main))
+                    }
                     IDCANCEL => {
                         DestroyWindow(handle);
                     }
@@ -903,12 +1062,13 @@ unsafe extern "system" fn window_procedure(
                 match notification {
                     // the second click of a double click is a click like the others
                     BN_CLICKED | BN_DOUBLECLICKED => window.activate(control),
-                    BN_SETFOCUS => window.show_control(control),
+                    BN_SETFOCUS | EN_SETFOCUS => window.show_control(control),
+                    EN_CHANGE => window.on_input(control),
                     _ => {}
                 }
             }
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
             let style = window.style.get();
             let context = wparam as HDC;
             if let Some(control) = window.find(lparam as HWND) {
@@ -947,7 +1107,7 @@ unsafe extern "system" fn window_procedure(
             if window.find(previous).is_some() {
                 SetFocus(previous);
             } else {
-                window.focus_first();
+                window.focus_first(0);
             }
         }
         WM_DPICHANGED => {
