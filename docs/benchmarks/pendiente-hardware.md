@@ -1,9 +1,14 @@
 # Pruebas pendientes con hardware
 
 Lo que no se puede comprobar sin manipular el cable, suspender el PC o usar otro equipo
-u otra red. **Nada de esto se ha probado todavía.** Lo que ya se midió está en
-[`baseline-2026-12-26.md`](baseline-2026-12-26.md) y en
-[`ipv6-2026-12-27.md`](ipv6-2026-12-27.md).
+u otra red. Lo que ya se midió está en [`baseline-2026-12-26.md`](baseline-2026-12-26.md) y
+en [`ipv6-2026-12-27.md`](ipv6-2026-12-27.md).
+
+**Estado.** De la sesión en este PC, los puntos 1, 3 y 4 se hicieron el 27-dic-2026: ver
+[`hardware-2026-12-27.md`](hardware-2026-12-27.md). Siguen pendientes el punto 2 (suspender
+con `run`, y la suspensión de 15 minutos), el punto 5 (`install-adb` con la descarga real) y
+todo el apartado de otros equipos y redes. Ninguno se ha repetido con los cambios posteriores
+al 27 de diciembre.
 
 Las simulaciones (`adb reconnect`, `adb kill-server`, reiniciar el emulador) ya se han
 hecho, y no sustituyen a estas pruebas: el teléfono no deja de recibir corriente ni
