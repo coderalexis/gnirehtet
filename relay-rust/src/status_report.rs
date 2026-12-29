@@ -19,8 +19,8 @@
 //! The format is documented in `DEVELOP.md`. If a field is removed, or if its meaning changes, then
 //! `SCHEMA` must be incremented (but not if a field is added).
 
+use crate::json::Json;
 use crate::status::{self, AdbVersion};
-use std::fmt::Write;
 
 const SCHEMA: u32 = 1;
 
@@ -119,7 +119,7 @@ impl Report {
     pub fn to_json(&self) -> String {
         let version = self.adb.version.as_ref();
         let json = Json::Object(vec![
-            ("schema", Json::Number(SCHEMA)),
+            ("schema", Json::number(SCHEMA)),
             ("relay_type", Json::string("rust")),
             ("ok", Json::Bool(self.is_ok())),
             (
@@ -154,13 +154,13 @@ impl Report {
             (
                 "relay",
                 Json::Object(vec![
-                    ("port", Json::Number(self.relay_port.into())),
+                    ("port", Json::number(self.relay_port)),
                     ("listening", Json::Bool(self.relay_listening)),
                 ]),
             ),
             (
                 "required_apk_version_code",
-                Json::Number(self.required_version_code),
+                Json::number(self.required_version_code),
             ),
             (
                 "dns",
@@ -195,9 +195,7 @@ impl Report {
                 Json::array(&self.devices, |device| self.device_to_json(device)),
             ),
         ]);
-        let mut output = String::new();
-        json.write(&mut output, 0);
-        output
+        json.to_text()
     }
 
     fn device_to_json(&self, device: &DeviceReport) -> Json {
@@ -215,7 +213,7 @@ impl Report {
                             ("installed", Json::Bool(version_code.is_some())),
                             (
                                 "version_code",
-                                Json::optional(version_code, |code| Json::Number(*code)),
+                                Json::optional(version_code, |code| Json::number(*code)),
                             ),
                             (
                                 "compatible",
@@ -230,10 +228,7 @@ impl Report {
                 Json::optional(&details.and_then(|details| details.tunnel_port), |port| {
                     Json::Object(vec![
                         ("present", Json::Bool(port.is_some())),
-                        (
-                            "port",
-                            Json::optional(port, |port| Json::Number((*port).into())),
-                        ),
+                        ("port", Json::optional(port, |port| Json::number(*port))),
                     ])
                 }),
             ),
@@ -272,99 +267,6 @@ impl Report {
             ),
         ])
     }
-}
-
-/// The subset of JSON which is necessary here (a dependency would be oversized).
-enum Json {
-    Null,
-    Bool(bool),
-    Number(u32),
-    String(String),
-    Array(Vec<Json>),
-    Object(Vec<(&'static str, Json)>),
-}
-
-impl Json {
-    fn string(value: &str) -> Self {
-        Json::String(value.to_string())
-    }
-
-    fn optional<T, F: FnOnce(&T) -> Json>(value: &Option<T>, convert: F) -> Self {
-        value.as_ref().map_or(Json::Null, convert)
-    }
-
-    fn array<T, F: Fn(&T) -> Json>(values: &[T], convert: F) -> Self {
-        Json::Array(values.iter().map(convert).collect())
-    }
-
-    fn write(&self, output: &mut String, depth: usize) {
-        match self {
-            Json::Null => output.push_str("null"),
-            Json::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
-            Json::Number(value) => {
-                let _ = write!(output, "{}", value);
-            }
-            Json::String(value) => write_string(output, value),
-            Json::Array(values) => {
-                write_items(output, depth, ('[', ']'), values, |output, value| {
-                    value.write(output, depth + 1);
-                })
-            }
-            Json::Object(fields) => write_items(
-                output,
-                depth,
-                ('{', '}'),
-                fields,
-                |output, (name, value)| {
-                    write_string(output, name);
-                    output.push_str(": ");
-                    value.write(output, depth + 1);
-                },
-            ),
-        }
-    }
-}
-
-fn write_items<T, F: Fn(&mut String, &T)>(
-    output: &mut String,
-    depth: usize,
-    (open, close): (char, char),
-    items: &[T],
-    write_item: F,
-) {
-    const INDENT: &str = "  ";
-    output.push(open);
-    for (i, item) in items.iter().enumerate() {
-        output.push_str(if i == 0 { "\n" } else { ",\n" });
-        output.push_str(&INDENT.repeat(depth + 1));
-        write_item(output, item);
-    }
-    if !items.is_empty() {
-        output.push('\n');
-        output.push_str(&INDENT.repeat(depth));
-    }
-    output.push(close);
-}
-
-/// The output only contains ASCII characters, so that it does not depend on the encoding of the
-/// terminal.
-fn write_string(output: &mut String, value: &str) {
-    output.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => output.push_str("\\\""),
-            '\\' => output.push_str("\\\\"),
-            '\n' => output.push_str("\\n"),
-            ' '..='~' => output.push(c),
-            _ => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    let _ = write!(output, "\\u{:04x}", unit);
-                }
-            }
-        }
-    }
-    output.push('"');
 }
 
 #[cfg(test)]

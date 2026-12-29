@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "directory": "testdata",
+  "last_days": null,
+  "invalid_lines": 2,
+  "from": "2026-11-30T22:00:00Z",
+  "to": "2026-12-03T12:03:00Z",
+  "sessions": 3,
+  "connected_s": 10907,
+  "reconnections": 4,
+  "median_gap_s": 26,
+  "max_gap_s": 90,
+  "down_bytes": 1803005510,
+  "up_bytes": 126066220,
+  "peak_down_bytes_per_s": 20000000,
+  "peak_up_bytes_per_s": 2000000,
+  "tcp_opened": 52,
+  "tcp_failed": 3,
+  "data_packets": 100304,
+  "resent_packets": 20,
+  "resent_percent": 0.020,
+  "resent_fast": 13,
+  "resent_timeout": 7,
+  "bad_checksum": 1,
+  "buffer_drops": 2,
+  "errors": [
+    {
+      "category": "start_client",
+      "count": 1
+    },
+    {
+      "category": "tunnel",
+      "count": 2
+    }
+  ],
+  "days": [
+    {
+      "date": "2026-11-30",
+      "from": "2026-11-30T22:00:00Z",
+      "to": "2026-12-01T00:00:00Z",
+      "sessions": 1,
+      "connected_s": 7188,
+      "reconnections": 1,
+      "median_gap_s": 7,
+      "max_gap_s": 7,
+      "down_bytes": 600001500,
+      "up_bytes": 6001200,
+      "peak_down_bytes_per_s": 10000000,
+      "peak_up_bytes_per_s": 100000,
+      "tcp_opened": 40,
+      "tcp_failed": 3,
+      "data_packets": 39000,
+      "resent_packets": 3,
+      "resent_percent": 0.008,
+      "resent_fast": 3,
+      "resent_timeout": 0,
+      "bad_checksum": 0,
+      "buffer_drops": 2,
+      "errors": [
+        {
+          "category": "tunnel",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "date": "2026-12-01",
+      "from": "2026-12-01T00:00:00Z",
+      "to": "2026-12-01T00:45:00Z",
+      "sessions": 1,
+      "connected_s": 2400,
+      "reconnections": 0,
+      "median_gap_s": null,
+      "max_gap_s": null,
+      "down_bytes": 1200000000,
+      "up_bytes": 60000,
+      "peak_down_bytes_per_s": 20000000,
+      "peak_up_bytes_per_s": 1000,
+      "tcp_opened": 5,
+      "tcp_failed": 0,
+      "data_packets": 61000,
+      "resent_packets": 17,
+      "resent_percent": 0.028,
+      "resent_fast": 10,
+      "resent_timeout": 7,
+      "bad_checksum": 1,
+      "buffer_drops": 0,
+      "errors": []
+    },
+    {
+      "date": "2026-12-03",
+      "from": "2026-12-03T10:00:00Z",
+      "to": "2026-12-03T12:03:00Z",
+      "sessions": 2,
+      "connected_s": 1319,
+      "reconnections": 3,
+      "median_gap_s": 32,
+      "max_gap_s": 90,
+      "down_bytes": 3004010,
+      "up_bytes": 120005020,
+      "peak_down_bytes_per_s": 50000,
+      "peak_up_bytes_per_s": 2000000,
+      "tcp_opened": 7,
+      "tcp_failed": 0,
+      "data_packets": 304,
+      "resent_packets": 0,
+      "resent_percent": 0.000,
+      "resent_fast": 0,
+      "resent_timeout": 0,
+      "bad_checksum": 0,
+      "buffer_drops": 0,
+      "errors": [
+        {
+          "category": "start_client",
+          "count": 1
+        },
+        {
+          "category": "tunnel",
+          "count": 1
+        }
+      ]
+    }
+  ]
+}

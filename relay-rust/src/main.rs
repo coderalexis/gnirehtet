@@ -26,6 +26,8 @@ mod cli_args;
 mod execution_error;
 mod install_adb;
 mod ipv6;
+mod journal_report;
+mod json;
 mod logger;
 mod routes;
 mod starting_devices;
@@ -39,9 +41,12 @@ mod zip;
 use crate::adb_monitor::AdbMonitor;
 use crate::cli_args::CommandLineArguments;
 use crate::execution_error::{Cmd, CommandExecutionError, ProcessIoError, ProcessStatusError};
+use crate::journal_report::Summary;
 use crate::starting_devices::StartingDevices;
 use crate::status::Device;
 use crate::status_report::{AdbReport, DeviceDetails, DeviceReport, DnsServer, Report};
+use chrono::Utc;
+use relaylib::journal::{self, ErrorCategory, Event, StopReason};
 use std::env;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
@@ -82,12 +87,13 @@ const COMMANDS: &[&dyn Command] = &[
     &TunnelCommand,
     &RelayCommand,
     &StatusCommand,
+    &JournalCommand,
     &InstallAdbCommand,
 ];
 
 trait Command {
     fn command(&self) -> &'static str;
-    fn accepted_parameters(&self) -> u8;
+    fn accepted_parameters(&self) -> u16;
     fn description(&self) -> &'static str;
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError>;
 }
@@ -104,6 +110,7 @@ struct RestartCommand;
 struct TunnelCommand;
 struct RelayCommand;
 struct StatusCommand;
+struct JournalCommand;
 struct InstallAdbCommand;
 
 impl Command for InstallCommand {
@@ -111,7 +118,7 @@ impl Command for InstallCommand {
         "install"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_SERIAL
     }
 
@@ -131,7 +138,7 @@ impl Command for UninstallCommand {
         "uninstall"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_SERIAL
     }
 
@@ -151,7 +158,7 @@ impl Command for ReinstallCommand {
         "reinstall"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_SERIAL
     }
 
@@ -169,12 +176,13 @@ impl Command for RunCommand {
         "run"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_SERIAL
             | cli_args::PARAM_DNS_SERVERS
             | cli_args::PARAM_ROUTES
             | cli_args::PARAM_PORT
             | cli_args::PARAM_IPV6
+            | cli_args::PARAM_JOURNAL
     }
 
     fn description(&self) -> &'static str {
@@ -183,7 +191,9 @@ impl Command for RunCommand {
          - start the client;\n  \
          - start the relay server;\n  \
          - set up the tunnel again whenever the device is plugged back;\n  \
-         - on Ctrl+C, stop both the relay server and the client."
+         - on Ctrl+C, stop both the relay server and the client.\n\
+         If --journal is given, then record usage statistics in a file on\n\
+         this computer (see the command journal)."
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
@@ -196,17 +206,20 @@ impl Command for AutorunCommand {
         "autorun"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_DNS_SERVERS
             | cli_args::PARAM_ROUTES
             | cli_args::PARAM_PORT
             | cli_args::PARAM_IPV6
+            | cli_args::PARAM_JOURNAL
     }
 
     fn description(&self) -> &'static str {
         "Enable reverse tethering for all devices:\n  \
          - monitor devices and start clients (autostart);\n  \
-         - start the relay server."
+         - start the relay server.\n\
+         If --journal is given, then record usage statistics in a file on\n\
+         this computer (see the command journal)."
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
@@ -219,7 +232,7 @@ impl Command for StartCommand {
         "start"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_SERIAL
             | cli_args::PARAM_DNS_SERVERS
             | cli_args::PARAM_ROUTES
@@ -259,7 +272,7 @@ impl Command for AutostartCommand {
         "autostart"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_DNS_SERVERS
             | cli_args::PARAM_ROUTES
             | cli_args::PARAM_PORT
@@ -283,7 +296,7 @@ impl Command for StopCommand {
         "stop"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_SERIAL
     }
 
@@ -303,7 +316,7 @@ impl Command for RestartCommand {
         "restart"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_SERIAL
             | cli_args::PARAM_DNS_SERVERS
             | cli_args::PARAM_ROUTES
@@ -327,7 +340,7 @@ impl Command for TunnelCommand {
         "tunnel"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_SERIAL | cli_args::PARAM_PORT
     }
 
@@ -348,17 +361,23 @@ impl Command for RelayCommand {
         "relay"
     }
 
-    fn accepted_parameters(&self) -> u8 {
-        cli_args::PARAM_NONE | cli_args::PARAM_PORT
+    fn accepted_parameters(&self) -> u16 {
+        cli_args::PARAM_PORT | cli_args::PARAM_JOURNAL
     }
 
     fn description(&self) -> &'static str {
-        "Start the relay server in the current terminal."
+        "Start the relay server in the current terminal.\n\
+         If --journal is given, then record usage statistics in a file on\n\
+         this computer (see the command journal)."
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
-        cmd_relay(args.port())?;
-        Ok(())
+        // if the port is not available, then the relay server will report it
+        if is_journal_requested(args.journal()) && check_port_available(args.port()).is_ok() {
+            start_journal(journal::Command::Relay, None);
+            stop_journal_on_ctrlc();
+        }
+        cmd_relay(args.port())
     }
 }
 
@@ -367,7 +386,7 @@ impl Command for StatusCommand {
         "status"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_SERIAL
             | cli_args::PARAM_DNS_SERVERS
             | cli_args::PARAM_PORT
@@ -391,12 +410,36 @@ impl Command for StatusCommand {
     }
 }
 
+impl Command for JournalCommand {
+    fn command(&self) -> &'static str {
+        "journal"
+    }
+
+    fn accepted_parameters(&self) -> u16 {
+        cli_args::PARAM_JSON | cli_args::PARAM_DAYS
+    }
+
+    fn description(&self) -> &'static str {
+        "Print a summary of the usage statistics recorded by run, autorun or\n\
+         relay with --journal, then exit.\n\
+         They are never recorded by default, and never sent anywhere. They do\n\
+         not contain any address, name or serial.\n\
+         If --days is given, then only consider the last N days (UTC),\n\
+         including today.\n\
+         If --json is given, then print a report intended to be parsed."
+    }
+
+    fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
+        cmd_journal(args.days(), args.json())
+    }
+}
+
 impl Command for InstallAdbCommand {
     fn command(&self) -> &'static str {
         "install-adb"
     }
 
-    fn accepted_parameters(&self) -> u8 {
+    fn accepted_parameters(&self) -> u16 {
         cli_args::PARAM_YES
     }
 
@@ -419,6 +462,7 @@ struct StartOptions {
     routes: Option<String>,
     ipv6: bool,
     port: u16,
+    journal: bool,
 }
 
 impl From<&CommandLineArguments> for StartOptions {
@@ -428,6 +472,7 @@ impl From<&CommandLineArguments> for StartOptions {
             routes: args.routes().map(String::from),
             ipv6: args.ipv6(),
             port: args.port(),
+            journal: args.journal(),
         }
     }
 }
@@ -458,6 +503,10 @@ fn cmd_run(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandEx
     };
     let serial = serial.as_deref();
 
+    if is_journal_requested(options.journal) {
+        start_journal(journal::Command::Run, Some(is_ipv6_requested(options)));
+    }
+
     // start in parallel so that the relay server is ready when the client connects
     async_start(serial, options);
     async_keep_tunnel(serial, options.port);
@@ -465,6 +514,8 @@ fn cmd_run(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandEx
     let ctrlc_serial = serial.map(String::from);
     ctrlc::set_handler(move || {
         info!(target: TAG, "Interrupted");
+        // stopping the client may take some time, or fail
+        journal::stop(StopReason::Interrupted);
 
         let serial = ctrlc_serial.as_ref().map(String::as_ref);
         if let Err(err) = cmd_stop(serial) {
@@ -480,6 +531,11 @@ fn cmd_run(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandEx
 
 fn cmd_autorun(options: &StartOptions) -> Result<(), CommandExecutionError> {
     check_port_available(options.port)?;
+
+    if is_journal_requested(options.journal) {
+        start_journal(journal::Command::Autorun, Some(is_ipv6_requested(options)));
+        stop_journal_on_ctrlc();
+    }
 
     {
         let options = options.clone();
@@ -575,7 +631,8 @@ fn cmd_autostart(options: &StartOptions) -> Result<(), CommandExecutionError> {
                 wait_until_booted(&serial)
                     .and_then(|_| cmd_start(Some(&serial), &options))
                     .inspect_err(|err| {
-                        error!(target: TAG, "Cannot start client on device {}: {}", serial, err)
+                        error!(target: TAG, "Cannot start client on device {}: {}", serial, err);
+                        record_error(err, ErrorCategory::StartClient);
                     })
                     .is_ok()
             };
@@ -751,6 +808,7 @@ fn async_keep_tunnel(serial: Option<&str>, port: u16) {
             debug!(target: TAG, "Device {} detected, setting up the tunnel", serial);
             if let Err(err) = cmd_tunnel(expected_serial.as_deref(), port) {
                 warn!(target: TAG, "Cannot set up the tunnel: {}", err);
+                record_error(&err, ErrorCategory::Tunnel);
             }
         }));
         adb_monitor.monitor();
@@ -1019,8 +1077,98 @@ fn report_device(device: Device) -> DeviceReport {
 }
 
 fn cmd_relay(port: u16) -> Result<(), CommandExecutionError> {
+    /// Write the end of the journal, even in case of panic: the relay server only stops on error.
+    struct JournalGuard;
+
+    impl Drop for JournalGuard {
+        fn drop(&mut self) {
+            journal::record(Event::Error(ErrorCategory::Relay));
+            journal::stop(StopReason::Error);
+        }
+    }
+
+    let _guard = JournalGuard;
     info!(target: TAG, "Starting relay server on port {}...", port);
     relaylib::relay(port)?;
+    Ok(())
+}
+
+/// Indicate whether the usage journal must be written, according to the option `--journal` and to the
+/// environment.
+fn is_journal_requested(option: bool) -> bool {
+    option || journal_report::environment_directory().is_some()
+}
+
+fn start_journal(command: journal::Command, ipv6: Option<bool>) {
+    match journal_report::directory() {
+        Some(directory) => {
+            info!(
+                target: TAG,
+                "Recording the usage journal in {}", directory.display()
+            );
+            journal::start(directory, command, ipv6);
+        }
+        None => warn!(
+            target: TAG,
+            "Cannot record the usage journal: its directory is unknown, set GNIREHTET_JOURNAL"
+        ),
+    }
+}
+
+/// Write the end of the journal on Ctrl+C, for the commands which do not handle it otherwise.
+fn stop_journal_on_ctrlc() {
+    ctrlc::set_handler(|| {
+        journal::stop(StopReason::Interrupted);
+        exit(0);
+    })
+    .expect("Error setting Ctrl-C handler");
+}
+
+/// Indicate whether the user requested to redirect IPv6 (this computer may not support it).
+fn is_ipv6_requested(options: &StartOptions) -> bool {
+    // the routes are already checked by the parser of the command line
+    options.ipv6
+        || options
+            .routes
+            .as_ref()
+            .is_some_and(|routes| routes.contains(':'))
+}
+
+/// Write an error to the journal, without its details.
+fn record_error(err: &CommandExecutionError, category: ErrorCategory) {
+    journal::record(Event::Error(match err {
+        CommandExecutionError::AdbNotFound(_) => ErrorCategory::AdbNotFound,
+        _ => category,
+    }));
+}
+
+fn cmd_journal(last_days: Option<u32>, json: bool) -> Result<(), CommandExecutionError> {
+    let directory = journal_report::directory().ok_or_else(|| {
+        CommandExecutionError::Other(
+            "the directory of the journal is unknown, set GNIREHTET_JOURNAL".to_string(),
+        )
+    })?;
+    let summary = Summary::read(&directory, last_days, Utc::now().date_naive()).map_err(|err| {
+        let message = format!("cannot read {}: {}", directory.display(), err);
+        io::Error::new(err.kind(), message)
+    })?;
+    if json {
+        println!("{}", summary.to_json());
+    } else if !summary.is_empty() {
+        print!("{}", summary.to_text());
+    } else {
+        println!(
+            "Nothing is recorded{} in {}",
+            last_days
+                .map(|days| format!(" for the last {} day(s)", days))
+                .unwrap_or_default(),
+            directory.display()
+        );
+        println!(
+            "The usage journal is disabled by default: add --journal to 'gnirehtet run', 'autorun' or \
+             'relay' to enable it"
+        );
+    }
     Ok(())
 }
 
@@ -1029,7 +1177,10 @@ fn async_start(serial: Option<&str>, options: &StartOptions) {
     let options = options.clone();
     thread::spawn(move || match cmd_start(start_serial.as_deref(), &options) {
         Ok(()) => check_vpn(start_serial.as_deref()),
-        Err(err) => error!(target: TAG, "Cannot start client: {}", err),
+        Err(err) => {
+            error!(target: TAG, "Cannot start client: {}", err);
+            record_error(&err, ErrorCategory::StartClient);
+        }
     });
 }
 
@@ -1049,6 +1200,7 @@ fn check_vpn(serial: Option<&str>) {
                  GnirehtetService'",
                 serial.map(|serial| format!(" {}", serial)).unwrap_or_default()
             );
+            journal::record(Event::Error(ErrorCategory::VpnInactive));
         }
     }
 }
@@ -1161,6 +1313,12 @@ fn append_command_usage(msg: &mut String, command: &dyn Command) {
     if (accepted_parameters & cli_args::PARAM_IPV6) != 0 {
         msg.push_str(" [-6|--ipv6]");
     }
+    if (accepted_parameters & cli_args::PARAM_JOURNAL) != 0 {
+        msg.push_str(" [--journal]");
+    }
+    if (accepted_parameters & cli_args::PARAM_DAYS) != 0 {
+        msg.push_str(" [--days N]");
+    }
     if (accepted_parameters & cli_args::PARAM_JSON) != 0 {
         msg.push_str(" [--json]");
     }
@@ -1265,6 +1423,32 @@ mod tests {
         assert!(err.ends_with("one of them: R58M00000AB, emulator-5554"));
         assert!(check_single_device(&devices[..1]).is_ok());
         assert!(check_single_device(&[]).is_ok());
+    }
+
+    #[test]
+    fn journal_option_of_the_commands_which_start_the_relay() {
+        let commands: Vec<_> = COMMANDS
+            .iter()
+            .filter(|command| {
+                CommandLineArguments::parse(command.accepted_parameters(), vec!["--journal"])
+                    .is_ok_and(|args| args.journal())
+            })
+            .map(|command| command.command())
+            .collect();
+        assert_eq!(["run", "autorun", "relay"], commands[..]);
+    }
+
+    #[test]
+    fn ipv6_requested() {
+        let is_requested = |args: Vec<&str>| {
+            let parameters = cli_args::PARAM_ROUTES | cli_args::PARAM_IPV6;
+            let args = CommandLineArguments::parse(parameters, args).unwrap();
+            is_ipv6_requested(&(&args).into())
+        };
+        assert!(!is_requested(vec![]));
+        assert!(!is_requested(vec!["-r", "0.0.0.0/0"]));
+        assert!(is_requested(vec!["-6"]));
+        assert!(is_requested(vec!["-r", "0.0.0.0/0,fd00::/64"]));
     }
 
     #[test]

@@ -17,20 +17,22 @@
 use crate::routes;
 use crate::system_dns;
 
-pub const PARAM_NONE: u8 = 0;
-pub const PARAM_SERIAL: u8 = 1;
-pub const PARAM_DNS_SERVERS: u8 = 1 << 1;
-pub const PARAM_ROUTES: u8 = 1 << 2;
-pub const PARAM_PORT: u8 = 1 << 3;
-pub const PARAM_IPV6: u8 = 1 << 4;
-pub const PARAM_JSON: u8 = 1 << 5;
-pub const PARAM_YES: u8 = 1 << 6;
+pub const PARAM_SERIAL: u16 = 1;
+pub const PARAM_DNS_SERVERS: u16 = 1 << 1;
+pub const PARAM_ROUTES: u16 = 1 << 2;
+pub const PARAM_PORT: u16 = 1 << 3;
+pub const PARAM_IPV6: u16 = 1 << 4;
+pub const PARAM_JSON: u16 = 1 << 5;
+pub const PARAM_YES: u16 = 1 << 6;
+pub const PARAM_JOURNAL: u16 = 1 << 7;
+pub const PARAM_DAYS: u16 = 1 << 8;
 
 pub const DEFAULT_PORT: u16 = 31416;
 const ERROR_DUPLICATE_DNS: &str = "Duplicate option: -d";
 const ERROR_DUPLICATE_ROUTES: &str = "Duplicate option: -r";
 const ERROR_DUPLICATE_PORT: &str = "Duplicate option: -p";
 const ERROR_DUPLICATE_IPV6: &str = "Duplicate option: -6";
+const ERROR_DUPLICATE_DAYS: &str = "Duplicate option: --days";
 const ERROR_DUPLICATE_SERIAL: &str = "Duplicate option: -s";
 
 pub struct CommandLineArguments {
@@ -41,11 +43,13 @@ pub struct CommandLineArguments {
     ipv6: bool,
     json: bool,
     yes: bool,
+    journal: bool,
+    days: Option<u32>,
 }
 
 impl CommandLineArguments {
     // simple String as errors is sufficient, we never need to inspect them
-    pub fn parse<S: Into<String>>(accepted_parameters: u8, args: Vec<S>) -> Result<Self, String> {
+    pub fn parse<S: Into<String>>(accepted_parameters: u16, args: Vec<S>) -> Result<Self, String> {
         let mut serial = None;
         let mut dns_servers = None;
         let mut routes = None;
@@ -53,6 +57,8 @@ impl CommandLineArguments {
         let mut ipv6 = false;
         let mut json = false;
         let mut yes = false;
+        let mut journal = false;
+        let mut days = None;
 
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
@@ -112,6 +118,25 @@ impl CommandLineArguments {
                 json = true;
             } else if (accepted_parameters & PARAM_YES) != 0 && ("-y" == arg || "--yes" == arg) {
                 yes = true;
+            } else if (accepted_parameters & PARAM_JOURNAL) != 0 && "--journal" == arg {
+                journal = true;
+            } else if (accepted_parameters & PARAM_DAYS) != 0 && "--days" == arg {
+                if days.is_some() {
+                    return Err(String::from(ERROR_DUPLICATE_DAYS));
+                }
+                match iter.next() {
+                    Some(value) => {
+                        let value = value.into();
+                        let count = value.parse().ok().filter(|&count: &u32| count > 0);
+                        if count.is_none() {
+                            return Err(format!("Invalid number of days: {}", value));
+                        }
+                        days = count;
+                    }
+                    _ => {
+                        return Err(String::from("Missing parameter for --days"));
+                    }
+                }
             } else if (accepted_parameters & PARAM_SERIAL) != 0 && "-s" == arg {
                 // same as passing the serial without "-s", but with the same syntax as adb
                 if serial.is_some() {
@@ -145,6 +170,8 @@ impl CommandLineArguments {
             ipv6,
             json,
             yes,
+            journal,
+            days,
         })
     }
 
@@ -175,13 +202,22 @@ impl CommandLineArguments {
     pub fn yes(&self) -> bool {
         self.yes
     }
+
+    pub fn journal(&self) -> bool {
+        self.journal
+    }
+
+    pub fn days(&self) -> Option<u32> {
+        self.days
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ACCEPT_ALL: u8 =
+    // the parameters of the command "start"
+    const ACCEPT_ALL: u16 =
         PARAM_SERIAL | PARAM_DNS_SERVERS | PARAM_ROUTES | PARAM_PORT | PARAM_IPV6;
 
     #[test]
@@ -368,6 +404,36 @@ mod tests {
         for option in ["--jsn", "-6", "--json", "--yes"] {
             assert!(CommandLineArguments::parse(PARAM_SERIAL, vec![option]).is_err());
         }
+    }
+
+    #[test]
+    fn journal_option() {
+        let parse = |args: Vec<&str>| CommandLineArguments::parse(PARAM_JOURNAL | PARAM_PORT, args);
+        assert!(!parse(vec![]).unwrap().journal());
+        let args = parse(vec!["--journal", "-p", "1234"]).unwrap();
+        assert!(args.journal());
+        assert_eq!(1234, args.port());
+        assert!(CommandLineArguments::parse(ACCEPT_ALL, vec!["--journal"]).is_err());
+    }
+
+    #[test]
+    fn days_option() {
+        let parse = |args: Vec<&str>| CommandLineArguments::parse(PARAM_DAYS | PARAM_JSON, args);
+        assert_eq!(None, parse(vec![]).unwrap().days());
+        let args = parse(vec!["--days", "7", "--json"]).unwrap();
+        assert_eq!(Some(7), args.days());
+        assert!(args.json());
+        for invalid in [
+            vec!["--days"],
+            vec!["--days", "0"],
+            vec!["--days", "-1"],
+            vec!["--days", "a"],
+            vec!["--days", "--json"],
+            vec!["--days", "1", "--days", "2"],
+        ] {
+            assert!(parse(invalid).is_err());
+        }
+        assert!(CommandLineArguments::parse(PARAM_JSON, vec!["--days", "1"]).is_err());
     }
 
     #[test]

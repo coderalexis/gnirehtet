@@ -18,9 +18,11 @@ use crate::adb;
 use crate::status;
 use log::*;
 use relaylib::byte_buffer::ByteBuffer;
+use relaylib::journal::{self, ErrorCategory, Event};
 use std::convert::Infallible;
 use std::env;
 use std::io::{self, Read, Write};
+use std::mem;
 use std::net::{SocketAddr, TcpStream};
 use std::process;
 use std::str;
@@ -47,6 +49,8 @@ pub struct AdbMonitor {
     server_address: SocketAddr,
     buf: ByteBuffer,
     connected_devices: Vec<String>,
+    // all the devices detected since the beginning: the journal only contains their index
+    known_devices: Vec<String>,
     // number of consecutive failures
     failures: u32,
     // when the devices have been received for the first time on the current connection
@@ -74,6 +78,7 @@ impl AdbMonitor {
             server_address: SocketAddr::from(([127, 0, 0, 1], Self::adb_server_port())),
             buf: ByteBuffer::new(Self::BUFFER_SIZE),
             connected_devices: Vec::new(),
+            known_devices: Vec::new(),
             failures: 0,
             working_since: None,
             min_working_duration: Self::MIN_WORKING_DURATION,
@@ -92,6 +97,9 @@ impl AdbMonitor {
         loop {
             let err = self.track_devices();
             error!(target: TAG, "Failed to monitor adb devices: {}", err);
+            if self.failures == 1 {
+                journal::record(Event::Error(ErrorCategory::AdbServer));
+            }
             // always wait before a new attempt, whatever the error is
             Self::repair_adb_daemon(self.failures);
         }
@@ -102,9 +110,8 @@ impl AdbMonitor {
     fn track_devices(&mut self) -> io::Error {
         // Forget everything about the previous connection. In particular, if the adb daemon has been
         // restarted, then all the tunnels are lost, so all the devices must be considered as new ones,
-        // even if they have never been unplugged.
+        // even if they have never been unplugged (connected_devices is cleared below).
         self.buf = ByteBuffer::new(Self::BUFFER_SIZE);
-        self.connected_devices.clear();
         self.working_since = None;
 
         let result = TcpStream::connect(self.server_address)
@@ -117,6 +124,9 @@ impl AdbMonitor {
             self.failures = 0;
         }
         self.failures += 1;
+        for serial in mem::take(&mut self.connected_devices) {
+            self.record_disconnected(&serial);
+        }
         match result {
             Ok(never) => match never {},
             Err(err) => err,
@@ -220,10 +230,31 @@ impl AdbMonitor {
         let current_connected_devices = Self::parse_connected_devices(packet);
         for serial in &current_connected_devices {
             if !self.connected_devices.contains(serial) {
+                let device = self.device_index(serial);
+                journal::record(Event::DeviceConnected { device });
                 self.callback.on_new_device_connected(serial.as_str());
             }
         }
-        self.connected_devices = current_connected_devices;
+        let previous = mem::replace(&mut self.connected_devices, current_connected_devices);
+        for serial in &previous {
+            if !self.connected_devices.contains(serial) {
+                self.record_disconnected(serial);
+            }
+        }
+    }
+
+    fn record_disconnected(&mut self, serial: &str) {
+        let device = self.device_index(serial);
+        journal::record(Event::DeviceDisconnected { device });
+    }
+
+    /// Return a number identifying the device until the end of the program.
+    fn device_index(&mut self, serial: &str) -> usize {
+        let index = self.known_devices.iter().position(|known| known == serial);
+        index.unwrap_or_else(|| {
+            self.known_devices.push(serial.to_string());
+            self.known_devices.len() - 1
+        })
     }
 
     fn parse_connected_devices(packet: &str) -> Vec<String> {
@@ -439,6 +470,18 @@ mod tests {
         assert_eq!("0123456789ABCDEF", vec[0]);
         assert_eq!("FEDCBA9876543210", vec[1]);
         assert_eq!("FEDCBA9876543210", vec[2]);
+    }
+
+    #[test]
+    fn test_device_index() {
+        let mut monitor = AdbMonitor::new(Box::new(|_: &str| ()));
+        monitor.handle_packet("A\tdevice\n");
+        monitor.handle_packet("A\toffline\nB\tdevice\n");
+        assert_eq!(["B"], monitor.connected_devices[..]);
+        monitor.handle_packet("B\tdevice\nA\tdevice\n");
+        // it does not change when the device is connected again
+        assert_eq!(0, monitor.device_index("A"));
+        assert_eq!(1, monitor.device_index("B"));
     }
 
     #[test]

@@ -10,5 +10,6 @@ scripts/build-macos text eol=lf
 # Outputs of adb used by the tests: the line endings matter
 testdata/adb/** -text
 testdata/status/** text eol=lf
+testdata/journal/** text eol=lf
 testdata/*.zip binary
 scripts/e2e-multi-device text eol=lf
