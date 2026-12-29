@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use super::selector::Selector;
 use super::tunnel_server::TunnelServer;
 use super::udp_connection::IDLE_TIMEOUT_SECONDS;
+use crate::journal;
 
 const TAG: &str = "Relay";
 const CLEANING_INTERVAL_SECONDS: i64 = 60;
@@ -75,6 +76,7 @@ impl Relay {
             let now = Instant::now();
             if now >= next_tick {
                 tunnel_server.borrow_mut().tick(selector, now);
+                journal::tick(now);
                 next_tick = now + TICK_INTERVAL;
             }
 

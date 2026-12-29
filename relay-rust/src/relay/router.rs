@@ -30,6 +30,7 @@ use super::ipv4_header::Protocol;
 use super::ping::{EchoRequest, Pinger};
 use super::reassembler::{Fragment, Reassembler};
 use super::selector::Selector;
+use super::stats::COUNTERS;
 use super::tcp_connection::TcpConnection;
 use super::transport_header::TransportHeaderData;
 use super::udp_connection::UdpConnection;
@@ -79,6 +80,7 @@ impl Router {
         if !ip_packet.has_valid_checksums() {
             // the client will send it again if necessary, as if it were lost
             warn!(target: TAG, "Dropping a packet having an invalid checksum");
+            COUNTERS.bad_checksum.increment();
             return;
         }
         let id = match ConnectionId::from_packet(ip_packet) {
@@ -90,6 +92,7 @@ impl Router {
         };
         if !Self::is_routable(ip_packet) {
             debug!(target: TAG, "Dropping packet to a link-local destination: {}", id);
+            COUNTERS.ignored.increment();
             return;
         }
         let index = match self.find_index(&id) {
@@ -108,6 +111,7 @@ impl Router {
                     Err(err) => {
                         error!(target: TAG, "Cannot create route, dropping packet: {}", err);
                         if id.protocol() == Protocol::Tcp {
+                            COUNTERS.tcp_failed.increment();
                             // Typically, there is no route to the destination. The applications must
                             // know it immediately, instead of waiting for a timeout. In particular,
                             // they may then use the other IP version.
@@ -152,10 +156,14 @@ impl Router {
     ) {
         if let Some(fragment) = Fragment::parse(ip_packet.raw()) {
             if let Some(mut raw) = self.reassembler.add(fragment, Instant::now()) {
+                COUNTERS.reassembled.increment();
                 match IpPacket::parse(&mut raw) {
                     // it is not a fragment anymore, so this is not recursive
                     Some(ip_packet) => self.send_to_network(selector, client_channel, &ip_packet),
-                    None => warn!(target: TAG, "Dropping malformed fragmented packet"),
+                    None => {
+                        warn!(target: TAG, "Dropping malformed fragmented packet");
+                        COUNTERS.ignored.increment();
+                    }
                 }
             }
             return;
@@ -164,7 +172,10 @@ impl Router {
             Some(request) if Self::is_routable(ip_packet) => {
                 self.pinger.send(request, selector.waker());
             }
-            _ => Self::log_unsupported_packet(ip_packet),
+            _ => {
+                COUNTERS.ignored.increment();
+                Self::log_unsupported_packet(ip_packet);
+            }
         }
     }
 

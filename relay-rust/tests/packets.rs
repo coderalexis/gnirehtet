@@ -22,8 +22,13 @@
 //!
 //! The packets are intentionally built and checked without any code of the relay server.
 
+use relaylib::journal;
+use std::collections::HashMap;
+use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -259,6 +264,11 @@ fn create_data(length: usize) -> Vec<u8> {
 
 // --- client
 
+/// The directory of the usage journal written by the relay server.
+fn journal_directory() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("packets-journal-{}", process::id()))
+}
+
 /// Start a relay server, shared by all the tests, and return its port.
 fn relay_port() -> u16 {
     use std::sync::OnceLock;
@@ -269,6 +279,7 @@ fn relay_port() -> u16 {
             .and_then(|listener| listener.local_addr())
             .unwrap()
             .port();
+        journal::start(journal_directory(), journal::Command::Run, Some(true));
         thread::spawn(move || {
             relaylib::relay(port).expect("Cannot start the relay server");
         });
@@ -1357,6 +1368,102 @@ fn both_versions() {
             assert_eq!(network.host, packet.source);
             assert_eq!(payload, packet.payload());
         }
+    }
+}
+
+/// The usage journal counts what happens, but it must not reveal anything else.
+///
+/// The other tests are executed at the same time with the same relay server, so they may increase the
+/// counters, and the journal also contains their events.
+#[test]
+fn journal_content() {
+    for network in [IPV4, IPV6] {
+        tcp_refused(network);
+        tcp_retransmission_after_duplicate_acks(network);
+        tcp_retransmission_after_timeout(network);
+        udp_echo(network);
+        altered_packets(network);
+        malformed_packets(network);
+        fragmented_packets(network);
+        ping(network);
+        invalid_stream(network);
+    }
+    journal::stop(journal::StopReason::Interrupted);
+
+    let directory = journal_directory();
+    let content: String = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    fs::remove_dir_all(directory).unwrap();
+
+    // the only strings which are not a constant name are listed here
+    let version = format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"));
+    let system = format!(
+        "\"os\":\"{}\",\"arch\":\"{}\"",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let mut counters = HashMap::new();
+    let mut events = Vec::new();
+    for line in content.lines() {
+        let line = line.replace(&version, "\"version\":0");
+        let line = line.replace(&system, "\"os\":0");
+        let (time, fields) = line
+            .strip_prefix("{\"t\":\"")
+            .and_then(|line| line.strip_suffix('}')?.split_once("\",\"e\":\""))
+            .unwrap_or_else(|| panic!("Invalid line: {}", line));
+        let format: String = time
+            .chars()
+            .map(|c| if c.is_ascii_digit() { '0' } else { c })
+            .collect();
+        assert_eq!("0000-00-00T00:00:00Z", format);
+        let (event, fields) = fields.split_once('"').unwrap();
+        events.push(event.to_string());
+        for field in fields.split(',').skip(1) {
+            // neither the keys nor the values may contain a digit or a separator, unless the value is
+            // a number: in particular, there is no address, port, name nor serial
+            let (key, value) = field.split_once(':').unwrap();
+            let is_name = |text: &str| {
+                text.strip_prefix('"')
+                    .and_then(|text| text.strip_suffix('"'))
+                    .is_some_and(|text| text.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            };
+            assert!(is_name(key) || key == "\"ipv6\"", "{}", line);
+            match value.parse::<u64>() {
+                Ok(value) if event == "minute" => {
+                    *counters
+                        .entry(key.trim_matches('"').to_string())
+                        .or_insert(0) += value;
+                }
+                Ok(_) => (),
+                Err(_) => assert!(is_name(value) || value == "true", "{}", line),
+            }
+        }
+    }
+
+    assert_eq!("start", events[0]);
+    assert_eq!("stop", events.last().unwrap());
+    for event in ["client_connected", "client_disconnected", "minute", "error"] {
+        assert!(events.iter().any(|name| name == event), "{}", event);
+    }
+    // at least what is done above
+    for (name, minimum) in [
+        ("down_bytes", 1_000_000),
+        ("down_packets", 100),
+        ("up_bytes", 100_000),
+        ("up_packets", 100),
+        ("tcp_opened", 6),
+        ("tcp_failed", 2),
+        ("data_packets", 60),
+        ("resent_fast", 2),
+        ("resent_timeout", 2),
+        ("bad_checksum", 6),
+        ("ignored", 2),
+        ("reassembled", 2),
+        ("pings", 2),
+    ] {
+        assert!(counters[name] >= minimum, "{}: {}", name, counters[name]);
     }
 }
 

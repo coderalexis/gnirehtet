@@ -18,6 +18,7 @@
 use super::binary;
 use super::byte_buffer::ByteBuffer;
 use super::ip_packet::{peek_length, IpPacket, MAX_PACKET_LENGTH};
+use super::stats::COUNTERS;
 
 use log::*;
 use std::io;
@@ -72,6 +73,7 @@ impl IpPacketBuffer {
                 "Dropping malformed packet: {}",
                 binary::build_packet_string(&self.buf.peek()[..length])
             );
+            COUNTERS.ignored.increment();
             self.buf.consume(length);
         }
         Ok(None)

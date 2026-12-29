@@ -14,7 +14,10 @@
  * limitations under the License.
  */
 
+pub mod journal;
 mod relay;
+#[cfg(test)]
+mod test_utils;
 pub use crate::relay::byte_buffer;
 
 use crate::relay::Relay;

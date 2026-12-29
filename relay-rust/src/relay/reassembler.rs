@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use super::checksum;
 use super::ip_packet::MAX_IPV4_PACKET_LENGTH;
 use super::ipv6_header::IPV6_HEADER_LENGTH;
+use super::stats::COUNTERS;
 
 const TAG: &str = "Reassembler";
 
@@ -244,6 +245,7 @@ impl Reassembler {
         self.clean_expired(now);
         if !fragment.is_valid() {
             debug!(target: TAG, "Dropping an invalid fragment of {:?}", fragment.key);
+            COUNTERS.ignored.increment();
             return None;
         }
         let key = fragment.key;
@@ -260,6 +262,7 @@ impl Reassembler {
         };
         if !self.packets[index].add(fragment) {
             debug!(target: TAG, "Inconsistent fragments, dropping {:?}", key);
+            COUNTERS.ignored.increment();
             self.packets.remove(index);
             return None;
         }

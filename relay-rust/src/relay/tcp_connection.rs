@@ -39,6 +39,7 @@ use super::packetizer::Packetizer;
 use super::retransmission::{Range, Retransmission};
 use super::selector::Selector;
 use super::send_buffer::SendBuffer;
+use super::stats::COUNTERS;
 use super::stream_buffer::StreamBuffer;
 use super::tcp_header::{self, TcpHeader, TcpHeaderMut};
 use super::transport_header::{TransportHeader, TransportHeaderMut};
@@ -460,6 +461,9 @@ impl TcpConnection {
                 }
             } else {
                 cx_debug!(target: TAG, self.id, "received event = {:?}", event);
+                if self.tcb.state == TcpState::SynSent {
+                    COUNTERS.tcp_failed.increment();
+                }
                 // error or hup
                 self.close(selector);
             }
@@ -569,6 +573,7 @@ impl TcpConnection {
                 err.kind(),
                 err
             );
+            COUNTERS.tcp_failed.increment();
             // the RST must acknowledge the SYN, otherwise the client ignores it (RFC 793) and
             // waits until its connection attempt times out
             self.send_empty_packet_to_client(selector, tcp_header::FLAG_RST | tcp_header::FLAG_ACK);
@@ -576,6 +581,7 @@ impl TcpConnection {
             return Ok(());
         }
         self.tcb.state = TcpState::SynReceived;
+        COUNTERS.tcp_opened.increment();
         cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
         let client_rc = self.client.upgrade().expect("Expected client not found");
         self.send_syn_ack_to_client(selector, &mut client_rc.borrow_mut().channel());
@@ -790,13 +796,25 @@ impl TcpConnection {
             self.tcb.numbers()
         );
         self.data_packets += 1;
+        COUNTERS.data_packets.increment();
         if retransmitted {
             self.retransmitted_packets += 1;
+            self.count_retransmission(range.start);
             self.retransmission.on_resent(range);
         } else {
             self.advance_sequence_number(len as u32);
         }
         true
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn count_retransmission(&self, sequence_number: u32) {
+        if self.retransmission.is_after_timeout(sequence_number) {
+            COUNTERS.resent_timeout.increment();
+        } else {
+            COUNTERS.resent_fast.increment();
+        }
     }
 
     /// Maximum number of bytes of data per packet received from the client (it depends on the IP
@@ -1347,6 +1365,9 @@ impl Connection for TcpConnection {
 
     fn close(&mut self, selector: &mut Selector) {
         cx_info!(target: TAG, self.id, "Close");
+        if !self.closed && !matches!(self.tcb.state, TcpState::Init | TcpState::SynSent) {
+            COUNTERS.tcp_closed.increment();
+        }
         cx_debug!(
             target: TAG,
             self.id,

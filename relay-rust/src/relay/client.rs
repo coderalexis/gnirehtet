@@ -32,7 +32,9 @@ use super::ip_packet_buffer::IpPacketBuffer;
 use super::packet_source::PacketSource;
 use super::router::Router;
 use super::selector::Selector;
+use super::stats::COUNTERS;
 use super::stream_buffer::StreamBuffer;
+use crate::journal::{self, ErrorCategory, Event as JournalEvent};
 
 const TAG: &str = "Client";
 
@@ -59,6 +61,7 @@ const STREAM_DATA_CAPACITY: usize = MAX_PACKET_LENGTH;
 
 pub struct Client {
     id: u32,
+    connected_since: Instant,
     stream: TcpStream,
     interests: Interest,
     token: Token,
@@ -111,6 +114,7 @@ impl<'a> ClientChannel<'a> {
         ip_packet: &IpPacket,
     ) -> io::Result<()> {
         self.send(selector, ip_packet, 0)
+            .inspect_err(|_| COUNTERS.buffer_drops.increment())
     }
 
     // Functionally equivalent to Client::send_stream_data_to_client(), except that it does not
@@ -135,6 +139,7 @@ impl<'a> ClientChannel<'a> {
         ip_packet: &IpPacket,
     ) -> io::Result<()> {
         self.send(selector, ip_packet, CONTROL_PACKETS_RESERVE)
+            .inspect_err(|_| COUNTERS.buffer_drops.increment())
     }
 
     // Send a packet only if it would leave at least "reserve" bytes available in the buffer
@@ -146,6 +151,8 @@ impl<'a> ClientChannel<'a> {
     ) -> io::Result<()> {
         if ip_packet.length() + reserve <= self.network_to_client.remaining() {
             self.network_to_client.read_from(ip_packet.raw());
+            COUNTERS.down_packets.increment();
+            COUNTERS.down_bytes.add(ip_packet.length() as u64);
             self.update_interests(selector);
             Ok(())
         } else {
@@ -198,6 +205,7 @@ impl Client {
         let interests = Interest::WRITABLE;
         let rc = Rc::new(RefCell::new(Self {
             id,
+            connected_since: Instant::now(),
             stream,
             interests,
             token: Token(0), // default value, will be set afterwards
@@ -229,6 +237,10 @@ impl Client {
 
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    pub fn connected_since(&self) -> Instant {
+        self.connected_since
     }
 
     pub fn router(&mut self) -> &mut Router {
@@ -299,6 +311,7 @@ impl Client {
                         return Err(err);
                     }
                     error!(target: TAG, "Cannot write client id #{}", self.id);
+                    journal::record(JournalEvent::Error(ErrorCategory::ClientConnection));
                     self.close(selector);
                 }
             }
@@ -307,6 +320,7 @@ impl Client {
                 Ok(_) => self.process_pending(selector),
                 Err(err) => {
                     error!(target: TAG, "Cannot write: [{:?}] {}", err.kind(), err);
+                    journal::record(JournalEvent::Error(ErrorCategory::ClientConnection));
                     self.close(selector);
                 }
             }
@@ -328,6 +342,7 @@ impl Client {
                     return Err(err);
                 }
                 error!(target: TAG, "Cannot read: [{:?}] {}", err.kind(), err);
+                journal::record(JournalEvent::Error(ErrorCategory::ClientConnection));
                 self.close(selector);
             }
         }
@@ -375,6 +390,7 @@ impl Client {
                         target: TAG,
                         "Invalid data received from client #{}, disconnecting it: {}", self.id, err
                     );
+                    journal::record(JournalEvent::Error(ErrorCategory::ClientData));
                     self.close(selector);
                     break;
                 }
@@ -385,6 +401,8 @@ impl Client {
     fn push_one_packet_to_network(&mut self, selector: &mut Selector) -> io::Result<bool> {
         match self.client_to_network.as_ip_packet()? {
             Some(ref packet) => {
+                COUNTERS.up_packets.increment();
+                COUNTERS.up_bytes.add(packet.length() as u64);
                 let mut client_channel = ClientChannel::new(
                     &mut self.network_to_client,
                     &mut self.stream,

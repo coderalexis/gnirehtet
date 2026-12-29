@@ -45,6 +45,7 @@ mod retransmission;
 mod router;
 mod selector;
 mod send_buffer;
+pub(crate) mod stats;
 mod stream_buffer;
 mod tcp_connection;
 mod tcp_header;

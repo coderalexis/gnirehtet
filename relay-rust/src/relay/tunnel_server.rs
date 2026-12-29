@@ -27,6 +27,8 @@ use std::time::Instant;
 
 use super::client::Client;
 use super::selector::Selector;
+use super::stats::COUNTERS;
+use crate::journal::{self, Event as JournalEvent};
 
 const TAG: &str = "TunnelServer";
 
@@ -117,11 +119,18 @@ impl TunnelServer {
         let client = Client::create(client_id, selector, stream, on_client_closed)?;
         self.clients.push(client);
         info!(target: TAG, "Client #{} connected", client_id);
+        COUNTERS.clients_connected.increment();
+        journal::record(JournalEvent::ClientConnected { client: client_id });
         Ok(())
     }
 
     fn remove_client(&mut self, client: &Client) {
         info!(target: TAG, "Client #{} disconnected", client.id());
+        COUNTERS.clients_disconnected.increment();
+        journal::record(JournalEvent::ClientDisconnected {
+            client: client.id(),
+            duration: client.connected_since().elapsed(),
+        });
         let index = self
             .clients
             .iter()

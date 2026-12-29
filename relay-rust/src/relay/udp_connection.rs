@@ -32,6 +32,7 @@ use super::ip_header::IpHeader;
 use super::ip_packet::{IpPacket, MAX_PACKET_LENGTH};
 use super::packetizer::Packetizer;
 use super::selector::Selector;
+use super::stats::COUNTERS;
 use super::transport_header::TransportHeader;
 
 const TAG: &str = "UdpConnection";
@@ -87,6 +88,7 @@ impl UdpConnection {
             let token = selector.register(&mut self_ref.socket, handler, Some(interests))?;
             self_ref.token = token;
         }
+        COUNTERS.udp_opened.increment();
         Ok(rc)
     }
 
@@ -286,6 +288,9 @@ impl Connection for UdpConnection {
 
     fn close(&mut self, selector: &mut Selector) {
         cx_info!(target: TAG, self.id, "Close");
+        if !self.closed {
+            COUNTERS.udp_closed.increment();
+        }
         self.closed = true;
         if let Err(err) = selector.deregister(&mut self.socket, self.token) {
             // do not panic, this can happen in mio

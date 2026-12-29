@@ -187,6 +187,18 @@ impl Retransmission {
         }
     }
 
+    /// Indicate whether the lost data at this sequence number are sent again because of a timeout
+    /// (and not because of what the client reported).
+    ///
+    /// It must be called before `on_resent()`.
+    pub fn is_after_timeout(&self, sequence_number: u32) -> bool {
+        // everything sent before the timeout is sent again until `recover`
+        self.after_timeout
+            && self
+                .recover
+                .is_some_and(|recover| self.offset(sequence_number) < self.offset(recover))
+    }
+
     /// Return the next data to send again, at most `max_length` bytes.
     pub fn next_lost(&self, max_length: u32) -> Option<Range> {
         let highest_sacked = self.sacked.last().map_or(0, |range| self.offset(range.end));
@@ -451,6 +463,29 @@ mod tests {
         // the client may have discarded the data received out of order
         retransmission.on_timeout(LENGTH);
         assert_eq!(4, resend(&mut retransmission).len());
+    }
+
+    #[test]
+    fn cause_of_retransmission() {
+        for sack in [true, false] {
+            let mut retransmission = sent_to(10, sack);
+            for _ in 0..3 {
+                let sacked = [packets(1, 2)];
+                ack(&mut retransmission, 0, if sack { &sacked } else { &[] });
+            }
+            assert!(!retransmission.is_after_timeout(packets(0, 1).start));
+            assert_eq!([packets(0, 1)], resend(&mut retransmission)[..]);
+
+            retransmission.on_timeout(LENGTH);
+            let range = retransmission.next_lost(LENGTH).unwrap();
+            assert!(retransmission.is_after_timeout(range.start));
+            resend(&mut retransmission);
+
+            // the packets sent after the recovery are not concerned by this timeout
+            ack(&mut retransmission, 10, &[]);
+            retransmission.on_sent(packets(0, 20).end);
+            assert!(!retransmission.is_after_timeout(packets(10, 11).start));
+        }
     }
 
     #[test]

@@ -32,6 +32,7 @@ use super::checksum;
 use super::connection;
 use super::ip_packet::IpPacket;
 use super::ipv6_header::IPV6_HEADER_LENGTH;
+use super::stats::COUNTERS;
 
 const TAG: &str = "Ping";
 
@@ -188,7 +189,10 @@ impl Pinger {
             .name("ping".into())
             .stack_size(THREAD_STACK_SIZE);
         match builder.spawn(ping) {
-            Ok(_) => self.pending_requests += 1,
+            Ok(_) => {
+                self.pending_requests += 1;
+                COUNTERS.pings.increment();
+            }
             Err(err) => warn!(target: TAG, "Cannot start a thread: {}", err),
         }
     }
