@@ -18,6 +18,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 APP_GRADLE = "app/build.gradle"
 CARGO_TOML = "relay-rust/Cargo.toml"
+TRAY_CARGO_TOML = "tray/Cargo.toml"
 RUST_MAIN = "relay-rust/src/main.rs"
 
 
@@ -54,6 +55,10 @@ def check_sources():
     if cargo != name:
         raise ReleaseError("The version of the relay server (%s) is not the one of the application (%s)"
                            % (cargo, name))
+    tray = find(TRAY_CARGO_TOML, r'^version = "([^"]+)"')
+    if tray != name:
+        raise ReleaseError("The version of the notification area icon (%s) is not the one of the application (%s)"
+                           % (tray, name))
     code = app_version_code()
     required = required_version_code()
     if required != code:

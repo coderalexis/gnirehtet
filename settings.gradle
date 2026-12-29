@@ -1,1 +1,1 @@
-include ':app', ':relay-rust'
+include ':app', ':relay-rust', ':tray'

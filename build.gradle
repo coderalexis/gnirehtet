@@ -28,13 +28,13 @@ tasks.register('clean', Delete) {
     delete rootProject.layout.buildDirectory
 }
 
-tasks.register('debugRust') { dependsOn ':app:assembleDebug', ':relay-rust:debug' }
-tasks.register('releaseRust') { dependsOn ':app:assembleRelease', ':relay-rust:release' }
+tasks.register('debugRust') { dependsOn ':app:assembleDebug', ':relay-rust:debug', ':tray:debug' }
+tasks.register('releaseRust') { dependsOn ':app:assembleRelease', ':relay-rust:release', ':tray:release' }
 
-tasks.register('releaseRustWindows') { dependsOn ':app:assembleRelease', ':relay-rust:releaseCrossToWindows' }
+tasks.register('releaseRustWindows') { dependsOn ':app:assembleRelease', ':relay-rust:releaseCrossToWindows', ':tray:releaseCrossToWindows' }
 
 tasks.register('debugAll') { dependsOn 'debugRust' }
 tasks.register('releaseAll') { dependsOn 'releaseRust' }
 
-tasks.register('checkRust') { dependsOn ':app:check', ':relay-rust:check' }
+tasks.register('checkRust') { dependsOn ':app:check', ':relay-rust:check', ':tray:check' }
 tasks.register('checkAll') { dependsOn 'checkRust' }
