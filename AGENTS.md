@@ -18,7 +18,7 @@ Estado (diciembre de 2026):
 - `app/` → cliente Android (APK). `minSdk` 21, `targetSdk`/`compileSdk` 35.
 - `relay-rust/` → relay + CLI en Rust (binario nativo).
 - `scripts/` → pruebas de extremo a extremo y herramientas de publicación (sección 6).
-- `testdata/` → datos de las pruebas del relay (salidas reales de `adb`, informes de `status`, un zip falso de platform-tools).
+- `testdata/` → datos de las pruebas del relay (salidas reales de `adb`, informes de `status`, un registro de uso, un zip falso de platform-tools).
 - `docs/benchmarks/` → medidas y resultados (en español). `docs/releases/` → notas de versión (en inglés) y lista de comprobación para publicar. `docs/analysis/` → comparación con proyectos similares.
 - `.github/workflows/` → `ci.yml`, `e2e.yml`, `release.yml`.
 - `config/` → Checkstyle. `release` → script local de empaquetado.
@@ -81,26 +81,28 @@ Estado (diciembre de 2026):
 
 ```
 gnirehtet install|uninstall|reinstall [[-s] SERIAL]
-gnirehtet run       [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
-gnirehtet autorun                 [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
+gnirehtet run       [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--journal]
+gnirehtet autorun                 [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--journal]
 gnirehtet start     [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
 gnirehtet autostart               [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
 gnirehtet restart   [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
 gnirehtet stop      [[-s] SERIAL]
 gnirehtet tunnel    [[-s] SERIAL] [-p PORT]
-gnirehtet relay     [-p PORT]
+gnirehtet relay     [-p PORT] [--journal]
 gnirehtet status    [[-s] SERIAL] [-d DNS,...] [-p PORT] [--json]
+gnirehtet journal   [--days N] [--json]
 gnirehtet install-adb [-y]
 ```
 
 - `-v` / `-vv` en cualquier comando: más detalle en el registro.
 - `status` comprueba cada eslabón (adb, aplicación, túnel, relay, VPN, DNS) y dice cómo arreglarlo. Su salida por defecto no debe cambiar para un solo dispositivo utilizable (hay quien la procesa); la salida estructurada es `status --json` (`schema: 1`, documentado en `DEVELOP.md`).
+- `--journal` activa el registro de uso (apagado por defecto): eventos y contadores por minuto en un archivo local, que `journal` resume. **Nunca** debe contener direcciones, puertos, nombres ni números de serie: por eso `journal.rs` no acepta textos, solo números y constantes. Formato en `DEVELOP.md`.
 - `run` restablece el túnel cuando el dispositivo vuelve (cable, reinicio de adb); `autorun` además arranca la VPN en cada dispositivo que aparece y espera a que termine de arrancar y se desbloquee.
 - Con varios dispositivos, `run` sin serie falla y lista los disponibles; ningún comando debe afectar a otro dispositivo.
 - `adb` se busca en: variable `ADB`, carpeta del programa (y su `platform-tools`), `PATH`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, ubicación habitual del SDK. `install-adb` descarga las platform-tools de Google tras pedir confirmación.
 - Rutas y DNS se validan en el host (error con código 2), no en el teléfono.
 - Códigos de salida: 0 éxito, 1 comando inexistente, 2 argumentos inválidos, 3 fallo de ejecución. `status` devuelve 0 siempre que imprime su informe.
-- Variables de entorno: `ADB`, `GNIREHTET_APK` (APK que instalar), `ANDROID_ADB_SERVER_PORT`. Solo para pruebas: `GNIREHTET_TEST_DROP_EVERY=N` (pierde un paquete de cada N hacia el teléfono), `GNIREHTET_MAX_CLIENT_WINDOW`, `GNIREHTET_TEST_ADB_URL`.
+- Variables de entorno: `ADB`, `GNIREHTET_APK` (APK que instalar), `ANDROID_ADB_SERVER_PORT`, `GNIREHTET_JOURNAL` (activa el registro de uso y elige su carpeta). Solo para pruebas: `GNIREHTET_TEST_DROP_EVERY=N` (pierde un paquete de cada N hacia el teléfono), `GNIREHTET_MAX_CLIENT_WINDOW`, `GNIREHTET_TEST_ADB_URL`.
 
 El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSION_CODE`: si la aplicación cambia de una forma de la que depende el relay, hay que subir el `versionCode` en `app/build.gradle` y esa constante (en `relay-rust/src/main.rs`) a la vez.
 
@@ -120,11 +122,12 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 ### Relay Rust (`relay-rust/src/`)
 - `main.rs`: CLI y comandos. `cli_args.rs`: argumentos. `execution_error.rs`: códigos de salida.
 - `adb.rs` (búsqueda de adb), `adb_monitor.rs` (seguimiento de dispositivos), `starting_devices.rs`, `install_adb.rs`, `zip.rs`.
+- `journal.rs` (escritura del registro de uso), `journal_report.rs` (comando `journal`), `json.rs`, `relay/stats.rs` (contadores globales).
 - `status.rs`, `status_report.rs`, `system_dns.rs`, `ipv6.rs` (activación y comprobación de salida IPv6), `routes.rs` (validación).
 - `relay/relay.rs` (bucle de eventos con `mio` y `tick`), `relay/selector.rs`, `relay/tunnel_server.rs`, `relay/client.rs` (búferes hacia el cliente), `relay/router.rs`.
 - `relay/tcp_connection.rs` (**una sola lógica TCP para IPv4 e IPv6**), `relay/send_buffer.rs`, `relay/retransmission.rs` (qué hay que reenviar), `relay/udp_connection.rs`, `relay/forced_loss.rs`, `relay/reassembler.rs`, `relay/ping.rs`, `relay/checksum.rs`.
 - `relay/ip_packet.rs`, `ip_packet_buffer.rs`, `ipv4_*.rs`, `ipv6_*.rs`, `tcp_header.rs`, `udp_header.rs`, `transport_header.rs`, `packetizer.rs`.
-- `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias. `tests/install_adb.rs`.
+- `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias. `tests/install_adb.rs`, `tests/journal.rs`.
 
 ---
 

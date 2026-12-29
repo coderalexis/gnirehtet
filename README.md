@@ -371,7 +371,7 @@ for example `./gnirehtet run -s 0123456789abcdef` and
 
 | Exit code | Meaning |
 |---|---|
-| 0 | success (also after _Ctrl+C_ during `run`) |
+| 0 | success (also after _Ctrl+C_ during `run`, or during `autorun` and `relay` if the [usage journal](#usage-journal) is enabled) |
 | 1 | the command does not exist |
 | 2 | the arguments are invalid |
 | 3 | the execution failed (`adb` is not found or fails, the port is not available, `install-adb` is cancelled...), or an unexpected error occurred |
@@ -420,6 +420,49 @@ with `-v`):
 The computer cannot initiate a connection to the device.
 
 
+### Usage journal
+
+To know how reverse tethering behaves after several days of use (how often the
+connection drops, how long it takes to come back, whether some packets are lost...),
+add `--journal` to `run`, `autorun` or `relay`:
+
+    ./gnirehtet run --journal
+
+Then, at any time, print a summary:
+
+    ./gnirehtet journal
+    ./gnirehtet journal --days 7    # only the last 7 days (UTC)
+    ./gnirehtet journal --json      # to use the result in a program
+
+**It is disabled by default, and it is only a file on your computer: nothing is ever
+sent anywhere.** It contains:
+ - when the relay server starts and stops, its version, the system and the
+   architecture of the computer, and whether IPv6 is requested;
+ - when a device or its application connects and disconnects (they are only identified
+   by a number: 0, 1...);
+ - the type of the errors (for example, `tunnel`), without their message;
+ - every minute, unless there is no traffic: the number of packets, bytes and
+   connections, and what went wrong (lost packets, failed connections...).
+
+It never contains any IP address, port, host name, DNS name, serial or user name.
+
+The files are text files, one per month, in a directory which is printed by `./gnirehtet
+journal`:
+
+| System | Directory |
+|---|---|
+| Windows | `%LOCALAPPDATA%\gnirehtet\journal` |
+| Linux | `$XDG_STATE_HOME/gnirehtet/journal`, or `~/.local/state/gnirehtet/journal` |
+| macOS | `~/Library/Logs/gnirehtet` |
+
+To always enable the journal, or to write it to another directory, set the
+[environment variable](#environment-variables) `GNIREHTET_JOURNAL`.
+
+It takes at most 25 KB per hour. The old files are never deleted automatically: to
+delete the journal, just delete its directory, even if gnirehtet is running. The format is
+described in [DEVELOP.md](DEVELOP.md#usage-journal).
+
+
 ## Run manually
 
 The `gnirehtet` program exposes a simple command-line interface that executes
@@ -458,6 +501,13 @@ ADB=/path/to/my/adb ./gnirehtet run
 
 ```bash
 GNIREHTET_APK=/usr/share/gnirehtet/gnirehtet.apk ./gnirehtet run
+```
+
+`GNIREHTET_JOURNAL` enables the [usage journal](#usage-journal) (as if `--journal` was
+passed to `run`, `autorun` and `relay`), and defines its directory:
+
+```bash
+GNIREHTET_JOURNAL=/path/to/a/directory ./gnirehtet run
 ```
 
 

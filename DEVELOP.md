@@ -604,6 +604,129 @@ The parsers are tested with outputs of real devices, and the reports are compare
 of [`testdata/status`](testdata).
 
 
+#### Usage journal
+
+If it is requested (by `--journal` or by the variable `GNIREHTET_JOURNAL`), the relay server
+writes events and counters to a local file. The user documentation, including the
+directories, is in the [README](README.md#usage-journal).
+
+**The journal must never contain any address, port, host name, serial or user name.** To
+guarantee it, the functions of [`journal.rs`][rust/journal] do not accept any text: an
+event only contains numbers and constants. A test (`journal_content` in
+[`tests/packets.rs`](relay-rust/tests/packets.rs)) checks the result.
+
+There is one file per month (UTC), `journal-YYYY-MM.jsonl`. Every line is a flat JSON
+object, ended by a line feed, for example:
+
+```json
+{"t":"2026-12-28T10:00:00Z","e":"start","schema":1,"version":"2.8.0","command":"run","ipv6":false,"os":"windows","arch":"x86_64"}
+{"t":"2026-12-28T10:00:03Z","e":"client_connected","client":0}
+{"t":"2026-12-28T10:30:00Z","e":"client_disconnected","client":0,"duration_s":1797}
+{"t":"2026-12-28T10:30:01Z","e":"error","category":"tunnel"}
+```
+
+All the lines contain `t`, the time (UTC, RFC 3339), and `e`, the event:
+
+| Event | Key | Description |
+|---|---|---|
+| `start` | | the relay server is about to start (first line of a session) |
+| | `schema` | version of this format, see below |
+| | `version` | version of gnirehtet |
+| | `command` | `run`, `autorun` or `relay` |
+| | `ipv6` | the user requested to redirect IPv6 by `-6` or `-r`, even if this computer does not support it (absent for `relay`, which does not know it) |
+| | `os`, `arch` | system and architecture of the program |
+| `stop` | | last line of a session, see below |
+| | `reason` | `interrupted` (_Ctrl+C_) or `error` |
+| | `duration_s` | duration of the session, in seconds |
+| `client_connected` | `client` | number of the client: a new one is assigned to each connection of the application |
+| `client_disconnected` | `client` | number of the client |
+| | `duration_s` | how long it was connected, in seconds |
+| `device_connected`, `device_disconnected` | `device` | number of the device, in the order of their first detection. Only written by `run` and `autorun`, for all the devices usable via adb (`run` only handles one of them). If the connection to the adb server is lost, all the devices are considered as disconnected |
+| `error` | `category` | see below |
+| `minute` | | counters, see below |
+
+| Category of error | Description |
+|---|---|
+| `adb_not_found` | adb is not found |
+| `adb_server` | the devices are not monitored anymore (only written for the first one of several consecutive failures) |
+| `tunnel` | `run` could not set up the tunnel again |
+| `start_client` | the client could not be installed or started (including its tunnel) |
+| `vpn_inactive` | the VPN is not active 10 seconds after having started the client |
+| `client_connection` | an error, and not a normal end, closed the connection to a client |
+| `client_data` | a client sent something which is not an IP packet |
+| `relay` | the relay server failed |
+
+The event `minute` is written every minute, unless none of the counters changed. The counters
+are relative to the previous line:
+
+| Key | Description |
+|---|---|
+| `down_bytes`, `down_packets` | IP packets sent to the clients (including the headers, and the retransmitted packets) |
+| `up_bytes`, `up_packets` | IP packets received from the clients (including the headers) |
+| `tcp_opened` | TCP connections established with their destination |
+| `tcp_closed` | the same ones, once they are closed |
+| `tcp_failed` | TCP connections which could not be established (they are not in `tcp_opened`) |
+| `data_packets` | TCP packets containing data sent to the clients, including the retransmitted ones |
+| `resent_fast` | data packets retransmitted because the client reported that they are missing |
+| `resent_timeout` | data packets retransmitted because the client did not acknowledge anything for too long |
+| `bad_checksum` | packets of the clients rejected because of their checksum |
+| `ignored` | other packets of the clients which are malformed, not supported (for example, ICMPv6) or sent to a link-local address |
+| `reassembled` | packets of the clients reassembled from their fragments |
+| `pings` | echo requests relayed |
+| `buffer_drops` | packets lost because the buffer of a client was full (the TCP data are never lost, they are deferred) |
+| `clients` | clients connected at this time |
+| `tcp_active`, `udp_active` | TCP and UDP connections at this time |
+
+`schema` is incremented if a key is removed or if its meaning changes, but not if a key, an
+event or a category is added: ignore the unknown ones.
+
+The counters are global atomic variables ([`stats.rs`][rust/stats]), always incremented,
+even if the journal is disabled. The relay server writes the journal in its event loop. On
+any error, a warning is printed, and the journal is disabled until the end of the program.
+
+`stop` and the counters of the last minute are written on _Ctrl+C_, when the program is
+asked to terminate (`SIGTERM`, `SIGHUP`) and when the relay server fails. They are not if
+the program is killed or if the computer is turned off; closing the window of the terminal on
+Windows may be too fast for them too. Consequently, the end of a session may be missing, and
+the last line may be truncated: the next session starts on a new line. If the port is not
+available, then nothing is written, because another relay server may be using the same file. The
+journal does not support several relay servers at the same time (on different ports):
+use different directories.
+
+The command `journal` ([`journal_report.rs`][rust/journal-report]) reads all the files.
+It has no dependency to parse JSON: [`json.rs`][rust/json] only reads flat objects. The
+invalid lines are ignored, but counted. If the end of a session is missing, then it ends at its
+last event. A reconnection is a `client_connected` which follows a `client_disconnected`
+in the same session, whatever its reason is: a client stopped then started by the user is
+one of them.
+
+`journal --json` prints the same values as one object:
+
+| Field | Type | Description |
+|---|---|---|
+| `schema` | number | version of this format |
+| `directory` | string | directory of the journal |
+| `last_days` | number or null | value of `--days` |
+| `invalid_lines` | number | lines ignored in all the files |
+| `from`, `to` | string or null | period covered |
+| `sessions` | number | executions of the relay server |
+| `connected_s` | number | time with at least one client connected, in seconds |
+| `reconnections` | number | |
+| `median_gap_s`, `max_gap_s` | number or null | time between a disconnection and the next connection, in seconds |
+| `down_bytes`, `up_bytes` | number | |
+| `peak_down_bytes_per_s`, `peak_up_bytes_per_s` | number | maximum over one minute |
+| `tcp_opened`, `tcp_failed`, `data_packets`, `resent_fast`, `resent_timeout`, `bad_checksum`, `buffer_drops` | number | same as in the event `minute` |
+| `resent_packets` | number | `resent_fast` + `resent_timeout` |
+| `resent_percent` | number | percentage of `data_packets` |
+| `errors[]` | array | `category` and `count` |
+| `days[]` | array | `date` (UTC), and the same fields as above from `from` to `errors[]`, for each day containing something |
+
+[rust/journal]: relay-rust/src/journal.rs
+[rust/stats]: relay-rust/src/relay/stats.rs
+[rust/journal-report]: relay-rust/src/journal_report.rs
+[rust/json]: relay-rust/src/json.rs
+
+
 #### Installation of adb
 
 `install-adb` ([`install_adb.rs`][rust/install-adb]) downloads the archive of the platform
