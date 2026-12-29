@@ -2,6 +2,13 @@
   "schema": 1,
   "relay_type": "rust",
   "ok": false,
+  "problems": [
+    {
+      "id": "adb",
+      "message": "adb not found: conexi\u00f3n \"\u0009\ud83d\ude00",
+      "hint": null
+    }
+  ],
   "adb": {
     "found": false,
     "path": null,

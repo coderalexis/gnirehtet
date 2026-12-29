@@ -26,6 +26,8 @@ pub const PARAM_JSON: u16 = 1 << 5;
 pub const PARAM_YES: u16 = 1 << 6;
 pub const PARAM_JOURNAL: u16 = 1 << 7;
 pub const PARAM_DAYS: u16 = 1 << 8;
+pub const PARAM_LIVE_STATS: u16 = 1 << 9;
+pub const PARAM_IGNORE_DEVICES: u16 = 1 << 10;
 
 pub const DEFAULT_PORT: u16 = 31416;
 const ERROR_DUPLICATE_DNS: &str = "Duplicate option: -d";
@@ -33,6 +35,7 @@ const ERROR_DUPLICATE_ROUTES: &str = "Duplicate option: -r";
 const ERROR_DUPLICATE_PORT: &str = "Duplicate option: -p";
 const ERROR_DUPLICATE_IPV6: &str = "Duplicate option: -6";
 const ERROR_DUPLICATE_DAYS: &str = "Duplicate option: --days";
+const ERROR_DUPLICATE_IGNORE_DEVICES: &str = "Duplicate option: --ignore-devices";
 const ERROR_DUPLICATE_SERIAL: &str = "Duplicate option: -s";
 
 pub struct CommandLineArguments {
@@ -45,6 +48,8 @@ pub struct CommandLineArguments {
     yes: bool,
     journal: bool,
     days: Option<u32>,
+    live_stats: bool,
+    ignore_devices: Option<String>,
 }
 
 impl CommandLineArguments {
@@ -59,6 +64,8 @@ impl CommandLineArguments {
         let mut yes = false;
         let mut journal = false;
         let mut days = None;
+        let mut live_stats = false;
+        let mut ignore_devices = None;
 
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
@@ -120,6 +127,21 @@ impl CommandLineArguments {
                 yes = true;
             } else if (accepted_parameters & PARAM_JOURNAL) != 0 && "--journal" == arg {
                 journal = true;
+            } else if (accepted_parameters & PARAM_LIVE_STATS) != 0 && "--live-stats" == arg {
+                live_stats = true;
+            } else if (accepted_parameters & PARAM_IGNORE_DEVICES) != 0 && "--ignore-devices" == arg
+            {
+                if ignore_devices.is_some() {
+                    return Err(String::from(ERROR_DUPLICATE_IGNORE_DEVICES));
+                }
+                match iter.next() {
+                    Some(value) => {
+                        ignore_devices = Some(value.into());
+                    }
+                    _ => {
+                        return Err(String::from("Missing parameter for --ignore-devices"));
+                    }
+                }
             } else if (accepted_parameters & PARAM_DAYS) != 0 && "--days" == arg {
                 if days.is_some() {
                     return Err(String::from(ERROR_DUPLICATE_DAYS));
@@ -172,6 +194,8 @@ impl CommandLineArguments {
             yes,
             journal,
             days,
+            live_stats,
+            ignore_devices,
         })
     }
 
@@ -209,6 +233,14 @@ impl CommandLineArguments {
 
     pub fn days(&self) -> Option<u32> {
         self.days
+    }
+
+    pub fn live_stats(&self) -> bool {
+        self.live_stats
+    }
+
+    pub fn ignore_devices(&self) -> Option<&str> {
+        self.ignore_devices.as_deref()
     }
 }
 

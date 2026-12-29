@@ -123,6 +123,23 @@ pub fn parse_devices(devices: &str) -> Vec<Device> {
         .collect()
 }
 
+/// Build a name from the manufacturer and the model of the device, one per line.
+pub fn parse_device_name(properties: &str) -> Option<String> {
+    let mut lines = properties.lines().map(str::trim);
+    let manufacturer = lines.next().unwrap_or_default();
+    let model = lines.next().filter(|model| !model.is_empty())?;
+    let has_manufacturer = model
+        .to_lowercase()
+        .starts_with(&manufacturer.to_lowercase());
+    if has_manufacturer {
+        return Some(model.to_string());
+    }
+    // many manufacturers are written in lower case
+    let mut chars = manufacturer.chars();
+    let first = chars.next()?.to_uppercase();
+    Some(format!("{}{} {}", first, chars.as_str(), model))
+}
+
 /// Indicate whether the device has not been unlocked since its boot, from the output of
 /// `am get-started-user-state`.
 pub fn is_user_locked(state: &str) -> bool {
@@ -392,5 +409,18 @@ mod tests {
         let old = "{InterfaceName: tun0 DnsAddresses: [8.8.8.8,8.8.4.4,] Domains: null}";
         let expected = ["8.8.8.8", "8.8.4.4"].map(String::from).to_vec();
         assert_eq!(Some(expected), parse_dns_servers(old, "tun0"));
+    }
+
+    #[test]
+    fn device_name() {
+        let parse = |properties| parse_device_name(properties);
+        assert_eq!(
+            Some("Samsung SM-G780G".into()),
+            parse("samsung\r\nSM-G780G\r\n")
+        );
+        assert_eq!(Some("Xperia 1".into()), parse("\nXperia 1\n"));
+        assert_eq!(Some("OnePlus 9".into()), parse("ONEPLUS\nOnePlus 9\n"));
+        assert_eq!(None, parse("samsung\n\n"));
+        assert_eq!(None, parse(""));
     }
 }

@@ -22,8 +22,10 @@ extern crate relaylib;
 
 mod adb;
 mod adb_monitor;
+mod checks;
 mod cli_args;
 mod execution_error;
+mod ignored_devices;
 mod install_adb;
 mod ipv6;
 mod journal_report;
@@ -39,6 +41,7 @@ mod test_utils;
 mod zip;
 
 use crate::adb_monitor::AdbMonitor;
+use crate::checks::Check;
 use crate::cli_args::CommandLineArguments;
 use crate::execution_error::{Cmd, CommandExecutionError, ProcessIoError, ProcessStatusError};
 use crate::journal_report::Summary;
@@ -47,9 +50,11 @@ use crate::status::Device;
 use crate::status_report::{AdbReport, DeviceDetails, DeviceReport, DnsServer, Report};
 use chrono::Utc;
 use relaylib::journal::{self, ErrorCategory, Event, StopReason};
+use relaylib::live_stats;
 use std::env;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
+use std::path::Path;
 use std::process::{self, exit};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -183,6 +188,7 @@ impl Command for RunCommand {
             | cli_args::PARAM_PORT
             | cli_args::PARAM_IPV6
             | cli_args::PARAM_JOURNAL
+            | cli_args::PARAM_LIVE_STATS
     }
 
     fn description(&self) -> &'static str {
@@ -193,7 +199,9 @@ impl Command for RunCommand {
          - set up the tunnel again whenever the device is plugged back;\n  \
          - on Ctrl+C, stop both the relay server and the client.\n\
          If --journal is given, then record usage statistics in a file on\n\
-         this computer (see the command journal)."
+         this computer (see the command journal).\n\
+         If --live-stats is given, then also print the traffic counters every\n\
+         second, as JSON, for another program."
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
@@ -212,6 +220,8 @@ impl Command for AutorunCommand {
             | cli_args::PARAM_PORT
             | cli_args::PARAM_IPV6
             | cli_args::PARAM_JOURNAL
+            | cli_args::PARAM_LIVE_STATS
+            | cli_args::PARAM_IGNORE_DEVICES
     }
 
     fn description(&self) -> &'static str {
@@ -219,7 +229,12 @@ impl Command for AutorunCommand {
          - monitor devices and start clients (autostart);\n  \
          - start the relay server.\n\
          If --journal is given, then record usage statistics in a file on\n\
-         this computer (see the command journal)."
+         this computer (see the command journal).\n\
+         If --live-stats is given, then also print the traffic counters every\n\
+         second, as JSON, for another program.\n\
+         If --ignore-devices is given, then do not start the devices whose\n\
+         serial is in this file (one per line). It is read again whenever a\n\
+         device is detected."
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
@@ -277,13 +292,17 @@ impl Command for AutostartCommand {
             | cli_args::PARAM_ROUTES
             | cli_args::PARAM_PORT
             | cli_args::PARAM_IPV6
+            | cli_args::PARAM_IGNORE_DEVICES
     }
 
     fn description(&self) -> &'static str {
         "Listen for device connexions and start a client on every detected\n\
          device.\n\
          Accept the same parameters as the start command (excluding the\n\
-         serial, which will be taken from the detected device)."
+         serial, which will be taken from the detected device).\n\
+         If --ignore-devices is given, then do not start the devices whose\n\
+         serial is in this file (one per line). It is read again whenever a\n\
+         device is detected."
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
@@ -362,13 +381,15 @@ impl Command for RelayCommand {
     }
 
     fn accepted_parameters(&self) -> u16 {
-        cli_args::PARAM_PORT | cli_args::PARAM_JOURNAL
+        cli_args::PARAM_PORT | cli_args::PARAM_JOURNAL | cli_args::PARAM_LIVE_STATS
     }
 
     fn description(&self) -> &'static str {
         "Start the relay server in the current terminal.\n\
          If --journal is given, then record usage statistics in a file on\n\
-         this computer (see the command journal)."
+         this computer (see the command journal).\n\
+         If --live-stats is given, then also print the traffic counters every\n\
+         second, as JSON, for another program."
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
@@ -377,6 +398,7 @@ impl Command for RelayCommand {
             start_journal(journal::Command::Relay, None);
             stop_journal_on_ctrlc();
         }
+        start_live_stats(args.live_stats())?;
         cmd_relay(args.port())
     }
 }
@@ -463,6 +485,8 @@ struct StartOptions {
     ipv6: bool,
     port: u16,
     journal: bool,
+    live_stats: bool,
+    ignore_devices: Option<String>,
 }
 
 impl From<&CommandLineArguments> for StartOptions {
@@ -473,6 +497,8 @@ impl From<&CommandLineArguments> for StartOptions {
             ipv6: args.ipv6(),
             port: args.port(),
             journal: args.journal(),
+            live_stats: args.live_stats(),
+            ignore_devices: args.ignore_devices().map(String::from),
         }
     }
 }
@@ -507,6 +533,8 @@ fn cmd_run(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandEx
         start_journal(journal::Command::Run, Some(is_ipv6_requested(options)));
     }
 
+    start_live_stats(options.live_stats)?;
+
     // start in parallel so that the relay server is ready when the client connects
     async_start(serial, options);
     async_keep_tunnel(serial, options.port);
@@ -536,6 +564,7 @@ fn cmd_autorun(options: &StartOptions) -> Result<(), CommandExecutionError> {
         start_journal(journal::Command::Autorun, Some(is_ipv6_requested(options)));
         stop_journal_on_ctrlc();
     }
+    start_live_stats(options.live_stats)?;
 
     {
         let options = options.clone();
@@ -623,26 +652,47 @@ fn cmd_autostart(options: &StartOptions) -> Result<(), CommandExecutionError> {
     let options = options.clone();
     let starting_devices = StartingDevices::default();
     let mut adb_monitor = AdbMonitor::new(Box::new(move |serial: &str| {
+        if is_ignored(&options, serial) {
+            info!(target: TAG, "Ignoring device {}", serial);
+            return;
+        }
         let serial = serial.to_string();
         let options = options.clone();
         let starting_devices = starting_devices.clone();
         thread::spawn(move || {
             let start = || {
                 wait_until_booted(&serial)
-                    .and_then(|_| cmd_start(Some(&serial), &options))
+                    .and_then(|_| {
+                        // this may have been changed while the device was starting
+                        if is_ignored(&options, &serial) {
+                            return Ok(());
+                        }
+                        cmd_start(Some(&serial), &options)
+                    })
                     .inspect_err(|err| {
                         error!(target: TAG, "Cannot start client on device {}: {}", serial, err);
                         record_error(err, ErrorCategory::StartClient);
                     })
                     .is_ok()
             };
-            if starting_devices.run(&serial, start) {
+            if starting_devices.run(&serial, start) && !is_ignored(&options, &serial) {
                 check_vpn(Some(&serial));
             }
         });
     }));
     adb_monitor.monitor();
     Ok(())
+}
+
+/// Indicate whether the user does not want to start the client on this device automatically.
+fn is_ignored(options: &StartOptions, serial: &str) -> bool {
+    let Some(ref path) = options.ignore_devices else {
+        return false;
+    };
+    ignored_devices::contains(Path::new(path), serial).unwrap_or_else(|err| {
+        error!(target: TAG, "Cannot read the ignored devices from {}: {}", path, err);
+        false
+    })
 }
 
 /// Wait until the application can be started: a device is available via adb several seconds before
@@ -815,128 +865,53 @@ fn async_keep_tunnel(serial: Option<&str>, port: u16) {
     });
 }
 
-fn print_status(ok: bool, message: &str, hint: &str) {
-    if ok {
-        println!("[ OK ] {}", message);
+fn print_check(check: &Check) {
+    if check.ok {
+        println!("[ OK ] {}", check.message);
     } else {
-        println!("[FAIL] {}", message);
-        if !hint.is_empty() {
-            println!("       -> {}", hint);
+        println!("[FAIL] {}", check.message);
+        if !check.hint.is_empty() {
+            println!("       -> {}", check.hint);
         }
     }
 }
 
 fn cmd_status(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
-    // device
     let device_connected = matches!(
         adb_output(serial, vec!["get-state"]),
         Ok(ref state) if state.trim() == "device"
     );
-    print_status(
-        device_connected,
-        if device_connected {
-            "The device is connected via adb"
-        } else {
-            "No device is available via adb"
-        },
-        "check the USB cable and that adb debugging is enabled (see 'adb devices'); if several \
-         devices are connected, pass the serial",
-    );
+    print_check(&checks::device(device_connected));
 
     if device_connected {
-        // client
         let dumpsys = adb_output(
             serial,
             vec!["shell", "dumpsys", "package", "com.genymobile.gnirehtet"],
         )
         .unwrap_or_default();
-        match status::parse_version_code(&dumpsys) {
-            Some(REQUIRED_APK_VERSION_CODE) => {
-                print_status(true, "The client is installed on the device", "")
-            }
-            Some(version_code) => print_status(
-                false,
-                &format!(
-                    "The client installed on the device has version code {} (expected {})",
-                    version_code, REQUIRED_APK_VERSION_CODE
-                ),
-                "run 'gnirehtet install'",
-            ),
-            None => print_status(
-                false,
-                "The client is not installed on the device",
-                "run 'gnirehtet install'",
-            ),
-        }
+        let version_code = status::parse_version_code(&dumpsys);
+        print_check(&checks::client(version_code, REQUIRED_APK_VERSION_CODE));
 
-        // tunnel
         let reverse_list = adb_output(serial, vec!["reverse", "--list"]).unwrap_or_default();
-        match status::parse_reverse_port(&reverse_list) {
-            Some(reverse_port) if reverse_port == port => {
-                print_status(true, &format!("The tunnel to port {} is set up", port), "")
-            }
-            Some(reverse_port) => print_status(
-                false,
-                &format!(
-                    "The tunnel targets port {} instead of port {}",
-                    reverse_port, port
-                ),
-                "run 'gnirehtet tunnel' (with the same -p option as the relay server)",
-            ),
-            None => print_status(
-                false,
-                "The tunnel is not set up (it is lost when the device is unplugged)",
-                "run 'gnirehtet tunnel'",
-            ),
-        }
+        let tunnel_port = status::parse_reverse_port(&reverse_list);
+        print_check(&checks::tunnel(tunnel_port, port));
     }
 
-    // relay server
-    let listening = status::is_listening(port);
-    print_status(
-        listening,
-        &if listening {
-            format!("The relay server listens on port {}", port)
-        } else {
-            format!("The relay server does not listen on port {}", port)
-        },
-        "run 'gnirehtet relay' (or 'gnirehtet run') and keep it open",
-    );
+    print_check(&checks::relay(status::is_listening(port), port));
 
     if device_connected {
-        // VPN
         let tun =
             adb_output(serial, vec!["shell", "ip", "addr", "show", "tun0"]).unwrap_or_default();
-        let vpn_active = tun.contains("10.0.0.2");
-        print_status(
-            vpn_active,
-            if !vpn_active {
-                "The VPN is not active on the device"
-            } else if tun.contains("fd00::2") {
-                "The VPN is active on the device (IPv4 and IPv6)"
-            } else {
-                "The VPN is active on the device"
-            },
-            "run 'gnirehtet start' and accept the connection request on the device",
-        );
+        print_check(&checks::vpn(
+            tun.contains("10.0.0.2"),
+            tun.contains("fd00::2"),
+        ));
     }
 
-    // DNS servers
     let (servers, _) = get_dns_servers(dns_servers);
     for server in servers {
         let answers = status::dns_server_answers(server).unwrap_or(false);
-        print_status(
-            answers,
-            &if answers {
-                format!("The DNS server {} answers from this computer", server)
-            } else {
-                format!(
-                    "The DNS server {} does not answer from this computer",
-                    server
-                )
-            },
-            "it may be blocked on this network: pass reachable DNS servers with -d",
-        );
+        print_check(&checks::dns(server, answers));
     }
 
     // IPv6 is optional, so its absence is not a failure
@@ -966,16 +941,18 @@ fn describe_devices(devices: &[Device], serial: Option<&str>) -> String {
         if serial.is_some_and(|serial| serial != device.serial) {
             continue;
         }
-        let hint = match device.state.as_str() {
-            status::DEVICE_READY => continue,
-            "unauthorized" => " (accept the USB debugging request on the device)",
-            "offline" => " (unplug it and plug it back)",
-            _ => "",
-        };
+        if device.state == status::DEVICE_READY {
+            continue;
+        }
         text.push_str(&format!(
-            "[INFO] The state of the device {} is '{}'{}\n",
-            device.serial, device.state, hint
+            "[INFO] The state of the device {} is '{}'",
+            device.serial, device.state
         ));
+        let hint = checks::device_state_hint(&device.state);
+        if !hint.is_empty() {
+            text.push_str(&format!(" ({})", hint));
+        }
+        text.push('\n');
     }
     if serial.is_none() && devices.len() > 1 {
         text.push_str(&format!(
@@ -1018,7 +995,7 @@ fn cmd_status_json(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
         dns_servers: dns_servers
             .into_iter()
             .map(|server| DnsServer {
-                address: server.to_string(),
+                address: server,
                 answers: status::dns_server_answers(server).unwrap_or(false),
             })
             .collect(),
@@ -1067,6 +1044,11 @@ fn report_device(device: Device) -> DeviceReport {
             output(&["reverse", "--list"]).as_deref(),
             output(&["shell", "ip", "addr"]).as_deref(),
             output(&["shell", "dumpsys", "connectivity"]).as_deref(),
+            output(&[
+                "shell",
+                "getprop ro.product.manufacturer; getprop ro.product.model",
+            ])
+            .as_deref(),
         )
     });
     DeviceReport {
@@ -1113,6 +1095,14 @@ fn start_journal(command: journal::Command, ipv6: Option<bool>) {
             "Cannot record the usage journal: its directory is unknown, set GNIREHTET_JOURNAL"
         ),
     }
+}
+
+/// Print the counters for another program, if it is requested.
+fn start_live_stats(requested: bool) -> io::Result<()> {
+    if requested {
+        live_stats::start()?;
+    }
+    Ok(())
 }
 
 /// Write the end of the journal on Ctrl+C, for the commands which do not handle it otherwise.
@@ -1316,6 +1306,12 @@ fn append_command_usage(msg: &mut String, command: &dyn Command) {
     if (accepted_parameters & cli_args::PARAM_JOURNAL) != 0 {
         msg.push_str(" [--journal]");
     }
+    if (accepted_parameters & cli_args::PARAM_LIVE_STATS) != 0 {
+        msg.push_str(" [--live-stats]");
+    }
+    if (accepted_parameters & cli_args::PARAM_IGNORE_DEVICES) != 0 {
+        msg.push_str(" [--ignore-devices FILE]");
+    }
     if (accepted_parameters & cli_args::PARAM_DAYS) != 0 {
         msg.push_str(" [--days N]");
     }
@@ -1436,6 +1432,29 @@ mod tests {
             .map(|command| command.command())
             .collect();
         assert_eq!(["run", "autorun", "relay"], commands[..]);
+    }
+
+    #[test]
+    fn options_for_another_program() {
+        let accepting = |args: &[&str]| -> Vec<_> {
+            COMMANDS
+                .iter()
+                .filter(|command| {
+                    CommandLineArguments::parse(command.accepted_parameters(), args.to_vec())
+                        .is_ok()
+                })
+                .map(|command| command.command())
+                .collect()
+        };
+        assert_eq!(
+            ["run", "autorun", "relay"],
+            accepting(&["--live-stats"])[..]
+        );
+        assert_eq!(
+            ["autorun", "autostart"],
+            accepting(&["--ignore-devices", "file"])[..]
+        );
+        assert!(accepting(&["--ignore-devices"]).is_empty());
     }
 
     #[test]

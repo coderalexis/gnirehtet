@@ -2,6 +2,7 @@
   "schema": 1,
   "relay_type": "rust",
   "ok": true,
+  "problems": [],
   "adb": {
     "found": true,
     "path": "C:\\Android Sdk\\adb.exe",
@@ -32,8 +33,10 @@
   "devices": [
     {
       "serial": "R58M00000AB",
+      "name": "Samsung SM-G780G",
       "state": "device",
       "ok": true,
+      "problems": [],
       "apk": {
         "installed": true,
         "version_code": 15,
@@ -55,8 +58,10 @@
     },
     {
       "serial": "emulator-5554",
+      "name": "Google sdk_gphone64_x86_64",
       "state": "device",
       "ok": true,
+      "problems": [],
       "apk": {
         "installed": true,
         "version_code": 15,

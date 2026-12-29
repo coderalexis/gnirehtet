@@ -19,8 +19,10 @@
 //! The format is documented in `DEVELOP.md`. If a field is removed, or if its meaning changes, then
 //! `SCHEMA` must be incremented (but not if a field is added).
 
+use crate::checks::{self, Check};
 use crate::json::Json;
 use crate::status::{self, AdbVersion};
+use std::net::IpAddr;
 
 const SCHEMA: u32 = 1;
 
@@ -46,7 +48,7 @@ pub struct AdbReport {
 }
 
 pub struct DnsServer {
-    pub address: String,
+    pub address: IpAddr,
     pub answers: bool,
 }
 
@@ -59,6 +61,9 @@ pub struct DeviceReport {
 
 /// What the device reports. The outer `Option` is `None` if the information could not be retrieved.
 pub struct DeviceDetails {
+    /// The manufacturer and the model. The name chosen by the user is not reported on purpose: it often
+    /// contains their own name, and this report may be published.
+    pub name: Option<String>,
     /// The version code of the application, if it is installed.
     pub version_code: Option<Option<u32>>,
     /// The port of the tunnel, if it is set up.
@@ -80,8 +85,10 @@ impl DeviceDetails {
         reverse_list: Option<&str>,
         ip_addr: Option<&str>,
         dumpsys_connectivity: Option<&str>,
+        properties: Option<&str>,
     ) -> Self {
         Self {
+            name: properties.and_then(status::parse_device_name),
             version_code: dumpsys_package
                 .map(|output| status::parse_version_code(output)?.parse().ok()),
             tunnel_port: reverse_list.map(status::parse_reverse_port),
@@ -116,12 +123,53 @@ impl Report {
             && self.devices.iter().all(|device| self.is_device_ok(device))
     }
 
+    /// The checks which failed, except the ones about a device.
+    fn problems(&self) -> Vec<Check> {
+        let mut checks = vec![checks::adb(self.adb.error.as_deref())];
+        if self.adb.error.is_none() {
+            checks.push(checks::any_device(!self.devices.is_empty()));
+        }
+        checks.push(checks::relay(self.relay_listening, self.relay_port));
+        checks.extend(
+            self.dns_servers
+                .iter()
+                .map(|server| checks::dns(server.address, server.answers)),
+        );
+        failed(checks)
+    }
+
+    fn device_problems(&self, device: &DeviceReport) -> Vec<Check> {
+        let Some(ref details) = device.details else {
+            return failed(vec![checks::device_state(&device.state, false)]);
+        };
+        let mut checks = Vec::new();
+        if let Some(version_code) = details.version_code {
+            let version_code = version_code.map(|code| code.to_string());
+            checks.push(checks::client(
+                version_code.as_deref(),
+                &self.required_version_code.to_string(),
+            ));
+        }
+        if let Some(tunnel_port) = details.tunnel_port {
+            checks.push(checks::tunnel(tunnel_port, self.relay_port));
+        }
+        if let Some(ref vpn) = details.vpn {
+            let ipv6 = vpn.as_ref().is_some_and(|vpn| vpn.ipv6);
+            checks.push(checks::vpn(vpn.is_some(), ipv6));
+        }
+        if checks.len() < 3 {
+            checks.push(checks::device_answer(false));
+        }
+        failed(checks)
+    }
+
     pub fn to_json(&self) -> String {
         let version = self.adb.version.as_ref();
         let json = Json::Object(vec![
             ("schema", Json::number(SCHEMA)),
             ("relay_type", Json::string("rust")),
             ("ok", Json::Bool(self.is_ok())),
+            ("problems", problems_to_json(&self.problems())),
             (
                 "adb",
                 Json::Object(vec![
@@ -170,7 +218,7 @@ impl Report {
                         "servers",
                         Json::array(&self.dns_servers, |server| {
                             Json::Object(vec![
-                                ("address", Json::string(&server.address)),
+                                ("address", Json::string(&server.address.to_string())),
                                 ("answers", Json::Bool(server.answers)),
                             ])
                         }),
@@ -202,8 +250,15 @@ impl Report {
         let details = device.details.as_ref();
         Json::Object(vec![
             ("serial", Json::string(&device.serial)),
+            (
+                "name",
+                Json::optional(&details.and_then(|details| details.name.as_ref()), |name| {
+                    Json::string(name)
+                }),
+            ),
             ("state", Json::string(&device.state)),
             ("ok", Json::Bool(self.is_device_ok(device))),
+            ("problems", problems_to_json(&self.device_problems(device))),
             (
                 "apk",
                 Json::optional(
@@ -269,6 +324,21 @@ impl Report {
     }
 }
 
+fn failed(checks: Vec<Check>) -> Vec<Check> {
+    checks.into_iter().filter(|check| !check.ok).collect()
+}
+
+fn problems_to_json(checks: &[Check]) -> Json {
+    Json::array(checks, |check| {
+        let hint = Some(check.hint).filter(|hint| !hint.is_empty());
+        Json::Object(vec![
+            ("id", Json::string(check.id)),
+            ("message", Json::string(&check.message)),
+            ("hint", Json::optional(&hint, |hint| Json::string(hint))),
+        ])
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +358,7 @@ mod tests {
             Some(testdata!("adb/reverse-phone.txt")),
             Some(testdata!("adb/ip-addr-phone.txt")),
             Some(testdata!("adb/connectivity-phone.txt")),
+            Some("samsung\r\nSM-G780G\r\n"),
         );
         device("R58M00000AB", "device", Some(details))
     }
@@ -298,6 +369,7 @@ mod tests {
             Some(testdata!("adb/reverse-emulator.txt")),
             Some(testdata!("adb/ip-addr-emulator-ipv6.txt")),
             Some(testdata!("adb/connectivity-emulator-ipv6.txt")),
+            Some("Google\nsdk_gphone64_x86_64\n"),
         );
         device("emulator-5554", "device", Some(details))
     }
@@ -314,7 +386,7 @@ mod tests {
             relay_listening: true,
             dns_source: "detected",
             dns_servers: vec![DnsServer {
-                address: String::from("192.168.0.1"),
+                address: IpAddr::from([192, 168, 0, 1]),
                 answers: true,
             }],
             ipv6_connectivity: Err(String::from("no \"IPv6\": conexión\t\u{1f600}")),
@@ -335,13 +407,14 @@ mod tests {
             Some("\r\n"),
             Some(testdata!("adb/ip-addr-emulator-no-vpn.txt")),
             None,
+            None,
         );
         let mut report = report(vec![
             device("not-installed", "device", Some(not_installed)),
             device(
                 "disconnected",
                 "device",
-                Some(DeviceDetails::parse(None, None, None, None)),
+                Some(DeviceDetails::parse(None, None, None, None, None)),
             ),
             device("R58M00000AB", "unauthorized", None),
             device("emulator-5554", "offline", None),
@@ -349,7 +422,10 @@ mod tests {
         ]);
         report.relay_listening = false;
         report.dns_source = "default";
-        report.dns_servers = Vec::new();
+        report.dns_servers = vec![DnsServer {
+            address: IpAddr::from([8, 8, 8, 8]),
+            answers: false,
+        }];
         assert_eq!(
             testdata!("status/problems-rust.json"),
             report.to_json() + "\n"
@@ -374,6 +450,7 @@ mod tests {
     fn global_result() {
         assert!(report(vec![phone(), emulator()]).is_ok());
         assert!(!report(Vec::new()).is_ok());
+        assert_eq!("device", report(Vec::new()).problems()[0].id);
         assert!(!report(vec![phone(), device("other", "unauthorized", None)]).is_ok());
 
         let mut other = report(vec![phone()]);

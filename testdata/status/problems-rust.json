@@ -2,6 +2,18 @@
   "schema": 1,
   "relay_type": "rust",
   "ok": false,
+  "problems": [
+    {
+      "id": "relay",
+      "message": "The relay server does not listen on port 31416",
+      "hint": "run 'gnirehtet relay' (or 'gnirehtet run') and keep it open"
+    },
+    {
+      "id": "dns",
+      "message": "The DNS server 8.8.8.8 does not answer from this computer",
+      "hint": "it may be blocked on this network: pass reachable DNS servers with -d"
+    }
+  ],
   "adb": {
     "found": true,
     "path": "C:\\Android Sdk\\adb.exe",
@@ -17,7 +29,12 @@
   "required_apk_version_code": 15,
   "dns": {
     "source": "default",
-    "servers": []
+    "servers": [
+      {
+        "address": "8.8.8.8",
+        "answers": false
+      }
+    ]
   },
   "ipv6": {
     "supported": true,
@@ -27,8 +44,26 @@
   "devices": [
     {
       "serial": "not-installed",
+      "name": null,
       "state": "device",
       "ok": false,
+      "problems": [
+        {
+          "id": "client",
+          "message": "The client is not installed on the device",
+          "hint": "run 'gnirehtet install'"
+        },
+        {
+          "id": "tunnel",
+          "message": "The tunnel is not set up (it is lost when the device is unplugged)",
+          "hint": "run 'gnirehtet tunnel'"
+        },
+        {
+          "id": "vpn",
+          "message": "The VPN is not active on the device",
+          "hint": "run 'gnirehtet start' and accept the connection request on the device"
+        }
+      ],
       "apk": {
         "installed": false,
         "version_code": null,
@@ -46,32 +81,64 @@
     },
     {
       "serial": "disconnected",
+      "name": null,
       "state": "device",
       "ok": false,
+      "problems": [
+        {
+          "id": "device_answer",
+          "message": "The device does not answer to adb",
+          "hint": "unplug it and plug it back"
+        }
+      ],
       "apk": null,
       "tunnel": null,
       "vpn": null
     },
     {
       "serial": "R58M00000AB",
+      "name": null,
       "state": "unauthorized",
       "ok": false,
+      "problems": [
+        {
+          "id": "device_state",
+          "message": "The state of the device is 'unauthorized'",
+          "hint": "accept the USB debugging request on the device"
+        }
+      ],
       "apk": null,
       "tunnel": null,
       "vpn": null
     },
     {
       "serial": "emulator-5554",
+      "name": null,
       "state": "offline",
       "ok": false,
+      "problems": [
+        {
+          "id": "device_state",
+          "message": "The state of the device is 'offline'",
+          "hint": "unplug it and plug it back"
+        }
+      ],
       "apk": null,
       "tunnel": null,
       "vpn": null
     },
     {
       "serial": "missing",
+      "name": null,
       "state": "not_found",
       "ok": false,
+      "problems": [
+        {
+          "id": "device_state",
+          "message": "The state of the device is 'not_found'",
+          "hint": null
+        }
+      ],
       "apk": null,
       "tunnel": null,
       "vpn": null

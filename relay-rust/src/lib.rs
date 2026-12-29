@@ -15,6 +15,7 @@
  */
 
 pub mod journal;
+pub mod live_stats;
 mod relay;
 #[cfg(test)]
 mod test_utils;
