@@ -26,8 +26,8 @@ allows devices to use the internet connection of the computer they are plugged
 on. It does not require any _root_ access (neither on the device nor on the
 computer). It works on _GNU/Linux_, _Windows_ and _Mac OS_.
 
-It relays [TCP] and [UDP] traffic over [IPv4] and, on demand, over [IPv6] (see
-[IPv6](#ipv6)).
+It relays [TCP] and [UDP] traffic, and `ping`, over [IPv4] and, on demand, over
+[IPv6] (see [IPv6](#ipv6)).
 
 [TCP]: https://en.wikipedia.org/wiki/Transmission_Control_Protocol
 [UDP]: https://fr.wikipedia.org/wiki/User_Datagram_Protocol
@@ -39,10 +39,66 @@ _**The original project is not actively maintained anymore, only major blockers
 keep it working; it comes without any guarantee.**_
 
 
+## What is new in this fork
+
+Everything below is available in the source code. The latest release (v2.6.2) only
+contains a part of it: to get all of it, [build the project from
+sources](#build-this-fork).
+
+**Network**
+
+ - **IPv6**, on demand: `./gnirehtet run -6` (see [IPv6](#ipv6)).
+ - **`ping`** from the device, over IPv4 and IPv6. Nothing to enable.
+ - **Automatic DNS servers**: the device uses the ones of the computer. To choose other
+   ones: `./gnirehtet run -d 1.1.1.1,8.8.8.8`.
+ - **Faster and more robust TCP connections**: up to 1 MiB of data in transit to the
+   device, only the lost packets are sent again, the packets sent in several fragments by the
+   device are reassembled, and the checksums of the packets of the device are verified.
+   Nothing to enable.
+ - **Low latency during the downloads**: the other connections (DNS requests, calls,
+   games) are not delayed by a download in progress. Nothing to enable.
+
+**Commands**
+
+ - **`./gnirehtet status`** checks every link of the chain and reports how to fix what
+   is wrong; **`./gnirehtet status --json`** gives the same for a program (see
+   [Run](#run)).
+ - **`./gnirehtet install-adb`** downloads `adb` from the website of Google, after a
+   confirmation, and `adb` is found automatically in the usual locations (see
+   [adb](#adb)).
+ - **`./gnirehtet run`** sets up the connection again when the device is unplugged and
+   plugged back, or when `adb` is restarted. **`./gnirehtet autorun`** also waits for a
+   restarted device to be unlocked (see [Run (simple)](#run-simple)).
+ - **`-s SERIAL`** selects a device, as for `adb`, and the commands never change
+   anything on the other devices (see [Several devices](#several-devices)).
+ - **`-v`** and **`-vv`** print more details, for any command: `./gnirehtet run -v`.
+ - **`./gnirehtet run --journal`** records usage statistics in a local file, and
+   **`./gnirehtet journal`** summarizes them (see [Usage journal](#usage-journal)).
+ - **[Exit codes](#exit-codes)** to use the commands in scripts, and the invalid routes
+   and DNS servers are reported on the computer.
+
+**Android application**
+
+ - It works **from Android 5.0 to Android 15**, and asks for the permission to show its
+   notification on Android 13 and later.
+ - **The applications detect the connection** even without Wi-Fi or mobile data, and
+   the VPN is not considered as a metered network if the Wi-Fi is not.
+ - If the packets cannot be forwarded anymore because of an unexpected error, the VPN
+   is stopped and a notification reports it, so the device does not stay without
+   network.
+
+**Archives**
+
+ - Native binaries for **Windows and Linux on ARM64**, and for **MacOS on Intel**, in
+   addition to the existing ones (see [Which archive?](#which-archive)).
+ - Each archive contains the relay server, the application and the license, and the
+   release provides the SHA-256 of all of them.
+
+
 ## Requirements
 
 The Android application requires at least API 21 (Android 5.0). It targets
-Android 14 (API 34), and this fork has been tested on Android 15.
+Android 15 (API 35), and this fork has been tested on Android 13 and 15.
 
 The program executed on your computer is a native binary, which only requires
 [`adb`](#adb).
@@ -107,9 +163,9 @@ Make sure you [enabled adb debugging][enable-adb] on your device(s).
 
 Download the [latest release][latest] of this fork for your computer.
 
-_The source code contains changes which are not released yet (retransmission of
-lost packets, `status` command, automatic DNS servers, IPv6, `install-adb`...). To
-use them, [build the project from sources](#build-this-fork)._
+_The source code contains changes which are not released yet (see [What is new in
+this fork](#what-is-new-in-this-fork)). To use them, [build the project from
+sources](#build-this-fork)._
 
 [latest]: https://github.com/coderalexis/gnirehtet/releases/latest
 
