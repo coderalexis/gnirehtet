@@ -625,8 +625,7 @@ ideas of other forks:
  - `TCP_NODELAY`, and stopping the VPN when the packets cannot be forwarded anymore,
    are also done by [Gnirehtet-Continued].
 
-The comparison with these projects is in
-[`docs/analysis/competidores.md`](docs/analysis/competidores.md) (in Spanish).
+Thanks to all of them.
 
 [Genymobile/gnirehtet#609]: https://github.com/Genymobile/gnirehtet/pull/609
 [Genymobile/gnirehtet#610]: https://github.com/Genymobile/gnirehtet/pull/610

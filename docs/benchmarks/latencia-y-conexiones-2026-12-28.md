@@ -1,8 +1,7 @@
-# Ideas de otros proyectos: qué se ha medido (28-dic-2026)
+# Latencia, envío inmediato y conexiones abandonadas (28-dic-2026)
 
-Medidas de los cuatro cambios que salieron de
-[`docs/analysis/competidores.md`](../analysis/competidores.md). «Antes» es `master`
-(`dfc22ee`) salvo que se indique.
+Medidas de cuatro cambios cuya idea viene de otros proyectos (los créditos están en el
+[README](../../README.md#credits)). «Antes» es `master` (`dfc22ee`) salvo que se indique.
 
 - **Teléfono**: Samsung S20 FE (Android 13), cable USB. **Emulador**: Android 15, x86_64.
 - **PC**: Windows 11, relays en versión *release*.

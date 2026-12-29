@@ -8,7 +8,7 @@ Este repositorio es **`coderalexis/gnirehtet`, un fork de `Genymobile/gnirehtet`
 
 Estado (diciembre de 2026):
 - Versión en el código: **2.8.0**, `versionCode` **15**. Última release publicada: **v2.6.2**. La 2.8.0 no está publicada: falta la clave de firma del mantenedor (ver `docs/releases/README.md`).
-- El relay es solo el de Rust. El relay Java original se quitó por decisión del mantenedor (duplicaba el trabajo y no tenía IPv6); la v2.6.2 es la última versión que lo incluye. Los documentos de `docs/benchmarks/` y `docs/analysis/` que lo mencionan son históricos: no reescribirlos.
+- El relay es solo el de Rust. El relay Java original se quitó por decisión del mantenedor (duplicaba el trabajo y no tenía IPv6); la v2.6.2 es la última versión que lo incluye. Los documentos de `docs/benchmarks/` que lo mencionan son históricos: no reescribirlos.
 - Desarrollo activo, pero con un solo mantenedor: preferir cambios pequeños, medidos y compatibles.
 
 ---
@@ -19,11 +19,11 @@ Estado (diciembre de 2026):
 - `relay-rust/` → relay + CLI en Rust (binario nativo).
 - `scripts/` → pruebas de extremo a extremo y herramientas de publicación (sección 6).
 - `testdata/` → datos de las pruebas del relay (salidas reales de `adb`, informes de `status`, un registro de uso, un zip falso de platform-tools).
-- `docs/benchmarks/` → medidas y resultados (en español). `docs/releases/` → notas de versión (en inglés) y lista de comprobación para publicar. `docs/analysis/` → comparación con proyectos similares.
+- `docs/benchmarks/` → medidas y resultados (en español). `docs/releases/` → notas de versión (en inglés) y lista de comprobación para publicar.
 - `.github/workflows/` → `ci.yml`, `e2e.yml`, `release.yml`.
 - `config/` → Checkstyle. `release` → script local de empaquetado.
 - `README.md` → uso. `DEVELOP.md` → arquitectura, decisiones y origen del código reutilizado.
-- `dist/` y los archivos `PLAN-*.md` / `PROMPTS-*.md` de la raíz son locales (excluidos de git): no se suben.
+- `dist/`, `docs/analysis/` y los archivos `PLAN-*.md` / `PROMPTS-*.md` de la raíz son locales (excluidos de git): no se suben. `docs/analysis/` contiene notas internas sobre otros proyectos; en público solo van los créditos del README.
 
 `settings.gradle` incluye 2 módulos: `:app`, `:relay-rust`.
 
