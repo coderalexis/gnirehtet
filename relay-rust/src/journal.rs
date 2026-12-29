@@ -363,11 +363,13 @@ pub(crate) fn tick(now: Instant) {
 
 /// Write what is not written yet, then the end of the execution. Nothing more is written afterwards.
 pub fn stop(reason: StopReason) {
-    with_journal(|journal| {
+    // locked until the end, otherwise another thread could write something after the last line
+    let mut journal = lock();
+    write_or_disable(&mut journal, |journal| {
         journal.write_stop(Instant::now(), Utc::now(), Snapshot::take(), reason)
     });
+    *journal = None;
     ENABLED.store(false, Ordering::Relaxed);
-    *lock() = None;
 }
 
 #[cfg(test)]
