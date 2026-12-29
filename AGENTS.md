@@ -82,14 +82,14 @@ Estado (diciembre de 2026):
 
 ```
 gnirehtet install|uninstall|reinstall [[-s] SERIAL]
-gnirehtet run       [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--journal]
-gnirehtet autorun                 [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--journal]
+gnirehtet run       [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--journal] [--live-stats]
+gnirehtet autorun                 [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--journal] [--live-stats] [--ignore-devices FILE]
 gnirehtet start     [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
-gnirehtet autostart               [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
+gnirehtet autostart               [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6] [--ignore-devices FILE]
 gnirehtet restart   [[-s] SERIAL] [-d DNS,...] [-p PORT] [-r ROUTE,...] [-6]
 gnirehtet stop      [[-s] SERIAL]
 gnirehtet tunnel    [[-s] SERIAL] [-p PORT]
-gnirehtet relay     [-p PORT] [--journal]
+gnirehtet relay     [-p PORT] [--journal] [--live-stats]
 gnirehtet status    [[-s] SERIAL] [-d DNS,...] [-p PORT] [--json]
 gnirehtet journal   [--days N] [--json]
 gnirehtet install-adb [-y]
@@ -98,6 +98,8 @@ gnirehtet install-adb [-y]
 - `-v` / `-vv` en cualquier comando: más detalle en el registro.
 - `status` comprueba cada eslabón (adb, aplicación, túnel, relay, VPN, DNS) y dice cómo arreglarlo. Su salida por defecto no debe cambiar para un solo dispositivo utilizable (hay quien la procesa); la salida estructurada es `status --json` (`schema: 1`, documentado en `DEVELOP.md`).
 - `--journal` activa el registro de uso (apagado por defecto): eventos y contadores por minuto en un archivo local, que `journal` resume. **Nunca** debe contener direcciones, puertos, nombres ni números de serie: por eso `journal.rs` no acepta textos, solo números y constantes. Formato en `DEVELOP.md`.
+- `--live-stats` (contadores cada segundo, en JSON) y `--ignore-devices` (archivo de números de serie que `autorun` y `autostart` no arrancan, releído en cada detección) existen para el icono de Windows. Formatos en `DEVELOP.md`.
+- Los mensajes de `status` y sus soluciones están solo en `checks.rs`, para el informe de texto y el JSON.
 - `run` restablece el túnel cuando el dispositivo vuelve (cable, reinicio de adb); `autorun` además arranca la VPN en cada dispositivo que aparece y espera a que termine de arrancar y se desbloquee.
 - Con varios dispositivos, `run` sin serie falla y lista los disponibles; ningún comando debe afectar a otro dispositivo.
 - `adb` se busca en: variable `ADB`, carpeta del programa (y su `platform-tools`), `PATH`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, ubicación habitual del SDK. `install-adb` descarga las platform-tools de Google tras pedir confirmación.
@@ -121,7 +123,9 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 - `VpnConfiguration.java`, `CIDR.java`: DNS y rutas. `Notifier.java`: notificaciones.
 
 ### Icono de Windows (`tray/src/`)
-- `machine.rs` (estados y decisiones, sin efectos), `controller.rs` (los ejecuta), `supervisor.rs` (ejecuta `autorun` y lo para todo), `cli.rs`, `status.rs`, `log_events.rs`. `windows_ui.rs`: solo la interfaz.
+- `machine.rs` (estados y decisiones, sin efectos), `controller.rs` (los ejecuta), `supervisor.rs` (ejecuta `autorun` y lo para todo), `cli.rs`, `status.rs`, `log_events.rs`, `traffic.rs` (velocidades), `ignored_devices.rs` (dispositivos apagados), `window_model.rs` (contenido de la ventana), `texts.rs` (**todos** los textos). `windows_ui.rs` y `windows_ui/window.rs`: solo la interfaz.
+- La ventana usa controles estándar de Win32 (teclado y lectores de pantalla) y no debe tener lógica: lo que muestra se decide y se prueba en `window_model.rs` y `machine.rs`. Durante las llamadas a Win32 no puede haber nada prestado (`RefCell`): el sistema envía mensajes dentro de ellas.
+- Un dispositivo apagado se escribe en `ignored-devices.txt` **antes** de pararlo; si no, `autorun` podría volver a arrancarlo.
 - **No reimplementa nada de red ni comprobaciones**: el estado sale de `gnirehtet status --json`; los registros solo sirven para saber cuándo volver a consultarlo y para mostrar el último error.
 - `autorun` **no** para la VPN con Ctrl+C (`run` sí): lo hace el supervisor con `gnirehtet stop`. Cerrar su entrada estándar es la única forma de pararlo, así que también funciona si se mata el proceso del icono.
 - No consultar `status` a intervalos cortos: tarda unos 3 s, ejecuta órdenes en el teléfono y escribe en el registro de uso. Detalle en `DEVELOP.md`.
@@ -131,7 +135,8 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 - `main.rs`: CLI y comandos. `cli_args.rs`: argumentos. `execution_error.rs`: códigos de salida.
 - `adb.rs` (búsqueda de adb), `adb_monitor.rs` (seguimiento de dispositivos), `starting_devices.rs`, `install_adb.rs`, `zip.rs`.
 - `journal.rs` (escritura del registro de uso), `journal_report.rs` (comando `journal`), `json.rs`, `relay/stats.rs` (contadores globales).
-- `status.rs`, `status_report.rs`, `system_dns.rs`, `ipv6.rs` (activación y comprobación de salida IPv6), `routes.rs` (validación).
+- `live_stats.rs` (`--live-stats`), `ignored_devices.rs` (`--ignore-devices`).
+- `status.rs`, `checks.rs` (textos de `status`), `status_report.rs`, `system_dns.rs`, `ipv6.rs` (activación y comprobación de salida IPv6), `routes.rs` (validación).
 - `relay/relay.rs` (bucle de eventos con `mio` y `tick`), `relay/selector.rs`, `relay/tunnel_server.rs`, `relay/client.rs` (búferes hacia el cliente), `relay/router.rs`.
 - `relay/tcp_connection.rs` (**una sola lógica TCP para IPv4 e IPv6**), `relay/send_buffer.rs`, `relay/retransmission.rs` (qué hay que reenviar), `relay/udp_connection.rs`, `relay/forced_loss.rs`, `relay/reassembler.rs`, `relay/ping.rs`, `relay/checksum.rs`.
 - `relay/ip_packet.rs`, `ip_packet_buffer.rs`, `ipv4_*.rs`, `ipv6_*.rs`, `tcp_header.rs`, `udp_header.rs`, `transport_header.rs`, `packetizer.rs`.
@@ -213,7 +218,7 @@ Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android
 ## 9) Sin verificar todavía
 
 - IPv6 hacia Internet real y `-6` en un host con IPv6 (solo probado contra el propio host).
-- El icono de Windows: el inicio con la sesión, el cierre de sesión real y el cable desenchufado mientras está en marcha.
+- El icono de Windows: el inicio con la sesión, el cierre de sesión real y el cable desenchufado mientras está en marcha. Su ventana, con un teléfono (solo se ha usado con el emulador), con ratón y teclado físicos, con un lector de pantalla y en alto contraste.
 - macOS (se compila en Linux en cada push; nunca ejecutado con un teléfono) y el tráfico de un teléfono con un host ARM64 o Linux.
 - La firma real y la creación del borrador de release; la descarga real de `install-adb`.
 - Android distinto de 13 (teléfono) y 14–15 (emuladores) para la red subyacente; el caso de solo datos móviles.

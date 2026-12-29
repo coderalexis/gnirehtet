@@ -99,7 +99,8 @@ The details are in [`docs/benchmarks`](docs/benchmarks) (in Spanish).
 **Windows**
 
  - An optional **icon in the notification area**, `gnirehtet-tray.exe`, connects and
-   disconnects without any console (see [Notification area icon](#notification-area-icon-windows)).
+   disconnects without any console, and its window displays the speed, the devices and
+   the problems (see [Notification area icon](#notification-area-icon-windows)).
 
 **Android application**
 
@@ -384,8 +385,8 @@ it waits until you unlock it.
 
 `gnirehtet-tray.exe` is an optional program which displays an icon next to the clock,
 instead of keeping a console open. Double-click on it (it must be in the same directory
-as `gnirehtet.exe` and `gnirehtet.apk`), right-click the icon (it may be hidden behind
-the arrow `^`), then choose _Connect_.
+as `gnirehtet.exe` and `gnirehtet.apk`), click the icon (it may be hidden behind the
+arrow `^`) to open its window, then choose _Connect_.
 
 | Icon | State |
 |---|---|
@@ -394,7 +395,21 @@ the arrow `^`), then choose _Connect_.
 | green disc with a check mark | connected |
 | orange triangle | problem: the tooltip and the menu describe it |
 
-The menu contains:
+The window displays the same state, and:
+ - the **download and upload speeds**, updated every second, and the totals since you
+   connected (for all the devices, including the headers of the packets);
+ - the **devices**, with a switch for each one. A device which is switched off is
+   disconnected, and stays so even if you plug it again or start the program again, until
+   you switch it on. _Connect_ and _Disconnect_ apply to the devices which are switched
+   on;
+ - the **problems** found by `gnirehtet status`, and how to fix them.
+
+Closing the window (or pressing _Escape_) does not stop anything. A device is named by its
+manufacturer and its model; its serial is only displayed if several ones have the same
+name, or if the name is not known.
+
+The menu (right-click) contains:
+ - **Open gnirehtet**: open the window;
  - the current state;
  - **Connect** or **Disconnect**: start or stop `gnirehtet autorun --journal`, so all the
    connected devices are handled, and the [usage journal](#usage-journal) is recorded (it

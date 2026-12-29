@@ -493,6 +493,7 @@ on the standard error). It only contains ASCII characters. For example:
   "schema": 1,
   "relay_type": "rust",
   "ok": false,
+  "problems": [],
   "adb": {
     "found": true,
     "path": "/usr/bin/adb",
@@ -523,8 +524,10 @@ on the standard error). It only contains ASCII characters. For example:
   "devices": [
     {
       "serial": "0123456789abcdef",
+      "name": "Samsung SM-G780G",
       "state": "device",
       "ok": true,
+      "problems": [],
       "apk": {
         "installed": true,
         "version_code": 15,
@@ -546,8 +549,16 @@ on the standard error). It only contains ASCII characters. For example:
     },
     {
       "serial": "emulator-5554",
+      "name": null,
       "state": "offline",
       "ok": false,
+      "problems": [
+        {
+          "id": "device_state",
+          "message": "The state of the device is 'offline'",
+          "hint": "unplug it and plug it back"
+        }
+      ],
       "apk": null,
       "tunnel": null,
       "vpn": null
@@ -563,6 +574,10 @@ All the fields are always present, possibly `null`:
 | `schema` | number | version of this format, see below |
 | `relay_type` | string | always `rust` |
 | `ok` | boolean | the relay server listens, there is at least one device, and all the reported ones are `ok` |
+| `problems[]` | array | the checks which failed, except the ones about a device: `adb`, `device` (there is none), `relay`, `dns` (this one does not change `ok`) |
+| `problems[].id` | string | identifier of the check |
+| `problems[].message` | string | what is wrong |
+| `problems[].hint` | string or null | how to fix it |
 | `adb.found` | boolean | adb has been found |
 | `adb.path` | string or null | path of adb |
 | `adb.source` | string or null | how it has been found: `adb_variable`, `program_directory`, `path`, `android_home`, `android_sdk_root` or `default_sdk` |
@@ -580,8 +595,10 @@ All the fields are always present, possibly `null`:
 | `ipv6.error` | string or null | why IPv6 is not available |
 | `devices[]` | array | all the devices listed by adb, or only the one given by its serial |
 | `devices[].serial` | string | serial of the device |
+| `devices[].name` | string or null | manufacturer and model (`null` if they are not known). The name chosen by the user is not reported, because it often contains their own name |
 | `devices[].state` | string | state reported by adb: `device` (usable), `unauthorized`, `offline`, `no permissions`... or `not_found` if the requested serial is not listed |
 | `devices[].ok` | boolean | the application is compatible, the tunnel targets `relay.port` and the VPN is active |
+| `devices[].problems[]` | array | same as `problems[]`, for this device: `device_state`, `device_answer`, `client`, `tunnel`, `vpn` |
 | `devices[].apk` | object or null | the application |
 | `devices[].apk.installed` | boolean | it is installed |
 | `devices[].apk.version_code` | number or null | version code of the installed application |
@@ -598,12 +615,52 @@ All the fields are always present, possibly `null`:
 information could not be retrieved.
 
 `schema` is incremented if a field is removed or if its meaning changes, but not if a field or
-a possible value of `state` or `source` is added: ignore the unknown ones. The exit code is 0
+a possible value of `state`, `source` or `id` is added: ignore the unknown ones. The exit code is 0
 if the report has been printed, whatever it contains (see the
 [exit codes](README.md#exit-codes)).
 
+The messages and the hints are in [`checks.rs`](relay-rust/src/checks.rs), used by the text and
+JSON reports.
+
 The parsers are tested with outputs of real devices, and the reports are compared with the files
 of [`testdata/status`](testdata).
+
+
+#### Live statistics
+
+With `--live-stats`, `run`, `autorun` and `relay` also print a line every second on the
+standard output, for a program which displays the traffic. It is a flat JSON object, among
+the logs (which never start with `{`):
+
+```json
+{"e":"stats","schema":1,"uptime_ms":61005,"down_bytes":5000000000,"down_packets":4210000,"up_bytes":93000000,"up_packets":1700000,"clients":1,"tcp_active":5,"udp_active":2}
+```
+
+| Key | Description |
+|---|---|
+| `uptime_ms` | time since the first line, from a clock which never goes back |
+| `down_bytes`, `down_packets` | IP packets sent to the devices, including their headers and the retransmissions |
+| `up_bytes`, `up_packets` | IP packets received from the devices |
+| `clients`, `tcp_active`, `udp_active` | current number of clients, of TCP connections and of UDP ones |
+
+The counters are totals since the start, for all the clients: to get a speed, divide the
+difference between two lines by the one of `uptime_ms`. So a missing line does not matter. As
+for the journal, a line never contains any address or name, and `schema` is only incremented if
+a key is removed or if its meaning changes.
+
+These are the counters of the usage journal ([`relay/stats.rs`](relay-rust/src/relay/stats.rs)),
+which are always updated. They are read by a separate thread
+([`live_stats.rs`](relay-rust/src/live_stats.rs)), so nothing is added to the relay loop. No cost
+could be [measured](docs/benchmarks/ventana-2026-12-29.md) on an emulator.
+
+
+#### Ignored devices
+
+`autorun` and `autostart` accept `--ignore-devices FILE`, a text file containing one serial per
+line. It is read again whenever a device is detected, and just before starting its client, so it
+may be changed at any time without starting `autorun` again. A missing file is an empty one.
+It only prevents the automatic start: `gnirehtet start` and `gnirehtet stop` still work on
+these devices.
 
 
 #### Usage journal
@@ -1151,9 +1208,13 @@ handles the network, and does not check anything itself**: it executes `gnirehte
 | `supervisor.rs` | process executing `gnirehtet autorun`, see below |
 | `cli.rs`, `status.rs`, `json.rs` | execution of the commands and report of `status --json` |
 | `log_events.rs` | detection of the changes from the logs of `autorun` |
-| `settings.rs`, `autostart.rs`, `icon.rs` | settings, command started with the session, drawing of the icons |
+| `traffic.rs` | speeds and totals, from the [live statistics](#live-statistics) |
+| `window_model.rs` | content of the window, as a list of items |
+| `texts.rs` | all the texts, so that they can be translated |
+| `settings.rs`, `ignored_devices.rs`, `autostart.rs` | settings, devices switched off, command started with the session |
+| `icon.rs`, `canvas.rs` | drawing of the icons, of the buttons and of the switches |
 | `platform/` | what depends on the system: consoles, jobs, interruption |
-| `windows_ui.rs`, `windows_ui/registry.rs` | icon, menu, notifications and registry, only on Windows |
+| `windows_ui.rs`, `windows_ui/window.rs`, `windows_ui/registry.rs` | icon, menu, notifications, window and registry, only on Windows |
 
 Everything except the last line is also compiled and tested on Linux, to make another user
 interface possible.
@@ -1165,7 +1226,10 @@ On _Ctrl+C_, `autorun` only writes the end of its journal: contrary to `run`, it
 stop the clients. In addition, a program without any console cannot receive _Ctrl+C_. So
 the program starts another instance of itself, the _supervisor_:
 
-    gnirehtet-tray.exe  ->  gnirehtet-tray.exe --supervise  ->  gnirehtet.exe autorun --journal
+    gnirehtet-tray.exe  ->  gnirehtet-tray.exe --supervise  ->  gnirehtet.exe autorun
+
+The options of `autorun` are `--journal`, [`--live-stats`](#live-statistics) and
+[`--ignore-devices`](#ignored-devices).
 
 Closing the standard input of the supervisor is the only way to stop it. It does not matter
 whether the user chose _Disconnect_ or _Quit_, or whether the first process crashed or was
@@ -1193,6 +1257,39 @@ again a few seconds later. At the end of the session, Windows only gives 5 secon
 programs, and may refuse to execute new ones, so this is only a best effort.
 
 
+### Window
+
+`window_model.rs` converts the state to a list of items (text, button, switch...), each one
+having a key. `window.rs` compares it with the previous one, and only creates, changes or
+deletes the controls which differ. It knows neither the devices nor the problems.
+
+The controls are the standard ones (`STATIC` and `BUTTON`), so that the keyboard and the screen
+readers can use them. The buttons and the switches are drawn by the program. The window is drawn
+in memory first (`WS_EX_COMPOSITED`), to avoid flickering when the speeds change. It follows the
+scale of its screen, the light or dark mode of the applications and the high contrast. If it is
+higher than the screen, then it scrolls.
+
+The speeds are always received while it is connected, because the totals are necessary as soon
+as the window is opened. If the window is closed, they are not displayed.
+
+The problems which are expected are hidden: the ones that _Connect_ fixes while it is
+disconnected, the ones of a device during the 20 seconds necessary to connect it, and the ones of
+the devices which are switched off.
+
+
+### Devices switched off
+
+Their serials are written to `ignored-devices.txt`, in the directory of the settings, which is
+given to `autorun` by [`--ignore-devices`](#ignored-devices). To switch off a device, the program
+writes the file, _then_ executes `gnirehtet stop -s SERIAL`, so `autorun` cannot start it
+again. As it may have been starting it at the same time, the device is stopped again if its VPN is
+still active at the next checks, during one minute. Later, the VPN has been started by something
+else: this is displayed, but it is not stopped.
+
+To switch it on, it writes the file, then executes `gnirehtet start -s SERIAL`. While it is
+disconnected, it only writes the file.
+
+
 ### Check the status
 
 `gnirehtet status --json` takes about 3 seconds with a phone. It executes several commands on
@@ -1201,10 +1298,10 @@ it, and opens a connection to the relay server, which writes two lines (150 byte
 
  - 2 seconds after an event: a client connected or disconnected, a message about a device
    printed by `autorun`, a USB device plugged or unplugged (`WM_DEVICECHANGE`);
- - when the menu is opened, if the last report is older than 10 seconds;
+ - when the menu or the window is opened, if the last report is older than 10 seconds;
  - otherwise after 10, 20, 40, 80, 160, then every 300 seconds, as long as nothing changes.
    This is about 2 KB per hour in the journal, which grows by about 25 KB per hour of use;
- - never if it is disconnected.
+ - never if it is disconnected, unless the window is open, because it displays the devices.
 
 The logs are only used to know _when_ to execute it, and to display the last error: if their
 format changes, a change is just detected later. The connections of `status` itself are
@@ -1217,22 +1314,39 @@ seconds, then less and less often, up to every 2 minutes.
 
 ### Dependencies
 
-The user interface directly calls Win32, with [`windows-sys`][windows-sys]. The main
+The user interface directly calls Win32, with [`windows-sys`][windows-sys]. For the icon, the main
 alternative was the crate [`tray-icon`][tray-icon]:
 
 | | `windows-sys` | `tray-icon` 0.29 |
 |---|---|---|
 | Crates on Windows | 2, already used by the relay server | about 15 |
 | Crates on Linux | - | about 90, and the libraries of GTK |
-| Size | the whole program is 0.6 MB | adds about 0.2 MB to an empty program |
+| Size | the whole program was 0.6 MB before the window | adds about 0.2 MB to an empty program |
 | License | MIT or Apache 2.0 | MIT or Apache 2.0 |
-| Code to maintain | about 600 lines for the user interface | less, but the messages of Windows (end of session, USB devices), the notifications and the registry still require Win32 |
+| Code to maintain | about 700 lines for the icon and the registry | less, but the messages of Windows (end of session, USB devices), the notifications and the registry still require Win32 |
 
 The size does not matter, but `tray-icon` would not avoid the specific code and would add many
 dependencies to update. It remains a good candidate for a version for Linux or macOS.
 
+For the window, the alternatives were [`eframe`][egui] (egui), a toolkit written in Rust, and
+[`native-windows-gui`][nwg], which wraps the controls of Windows:
+
+| | `windows-sys` | `eframe` 0.38 | `native-windows-gui` 1.0 |
+|---|---|---|---|
+| Size of the whole program | 0.8 MB (+0.2 MB) | 13.6 MB for a window with a text and a check box | not measured |
+| Crates on Windows | 2, no new one | 175 | 12 |
+| License | MIT or Apache 2.0 | MIT or Apache 2.0 | MIT |
+| Code to maintain | about 1000 lines in `window.rs` | less | less, but the switches would still have to be drawn |
+| Other systems | no | yes | no |
+
+`eframe` would be a better choice for a complex interface, or for several systems, but it is out of
+proportion for one small window: the program would be 16 times bigger, with 175 crates to
+update. The content of the window does not depend on Win32, so this can be changed later.
+
 [windows-sys]: https://github.com/microsoft/windows-rs
 [tray-icon]: https://github.com/tauri-apps/tray-icon
+[egui]: https://github.com/emilk/egui
+[nwg]: https://github.com/gabdube/native-windows-gui
 
 
 ### Test the icon
