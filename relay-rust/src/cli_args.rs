@@ -28,6 +28,7 @@ pub const PARAM_JOURNAL: u16 = 1 << 7;
 pub const PARAM_DAYS: u16 = 1 << 8;
 pub const PARAM_LIVE_STATS: u16 = 1 << 9;
 pub const PARAM_IGNORE_DEVICES: u16 = 1 << 10;
+pub const PARAM_CHECK_OPTIONS: u16 = 1 << 11;
 
 pub const DEFAULT_PORT: u16 = 31416;
 const ERROR_DUPLICATE_DNS: &str = "Duplicate option: -d";
@@ -50,6 +51,7 @@ pub struct CommandLineArguments {
     days: Option<u32>,
     live_stats: bool,
     ignore_devices: Option<String>,
+    check_options: bool,
 }
 
 impl CommandLineArguments {
@@ -66,6 +68,7 @@ impl CommandLineArguments {
         let mut days = None;
         let mut live_stats = false;
         let mut ignore_devices = None;
+        let mut check_options = false;
 
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
@@ -129,6 +132,8 @@ impl CommandLineArguments {
                 journal = true;
             } else if (accepted_parameters & PARAM_LIVE_STATS) != 0 && "--live-stats" == arg {
                 live_stats = true;
+            } else if (accepted_parameters & PARAM_CHECK_OPTIONS) != 0 && "--check-options" == arg {
+                check_options = true;
             } else if (accepted_parameters & PARAM_IGNORE_DEVICES) != 0 && "--ignore-devices" == arg
             {
                 if ignore_devices.is_some() {
@@ -196,6 +201,7 @@ impl CommandLineArguments {
             days,
             live_stats,
             ignore_devices,
+            check_options,
         })
     }
 
@@ -241,6 +247,10 @@ impl CommandLineArguments {
 
     pub fn ignore_devices(&self) -> Option<&str> {
         self.ignore_devices.as_deref()
+    }
+
+    pub fn check_options(&self) -> bool {
+        self.check_options
     }
 }
 

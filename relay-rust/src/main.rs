@@ -222,6 +222,7 @@ impl Command for AutorunCommand {
             | cli_args::PARAM_JOURNAL
             | cli_args::PARAM_LIVE_STATS
             | cli_args::PARAM_IGNORE_DEVICES
+            | cli_args::PARAM_CHECK_OPTIONS
     }
 
     fn description(&self) -> &'static str {
@@ -234,10 +235,16 @@ impl Command for AutorunCommand {
          second, as JSON, for another program.\n\
          If --ignore-devices is given, then do not start the devices whose\n\
          serial is in this file (one per line). It is read again whenever a\n\
-         device is detected."
+         device is detected.\n\
+         If --check-options is given, then only check that the other options\n\
+         are valid, and exit without starting anything."
     }
 
     fn execute(&self, args: &CommandLineArguments) -> Result<(), CommandExecutionError> {
+        if args.check_options() {
+            // they have already been parsed, otherwise an error would have been reported
+            return Ok(());
+        }
         cmd_autorun(&args.into())
     }
 }
@@ -1311,6 +1318,9 @@ fn append_command_usage(msg: &mut String, command: &dyn Command) {
     }
     if (accepted_parameters & cli_args::PARAM_IGNORE_DEVICES) != 0 {
         msg.push_str(" [--ignore-devices FILE]");
+    }
+    if (accepted_parameters & cli_args::PARAM_CHECK_OPTIONS) != 0 {
+        msg.push_str(" [--check-options]");
     }
     if (accepted_parameters & cli_args::PARAM_DAYS) != 0 {
         msg.push_str(" [--days N]");
