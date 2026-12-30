@@ -326,6 +326,10 @@ impl Client {
             match self.write() {
                 Ok(_) => self.process_pending(selector),
                 Err(err) => {
+                    if err.kind() == io::ErrorKind::WouldBlock {
+                        // rethrow
+                        return Err(err);
+                    }
                     error!(target: TAG, "Cannot write: [{:?}] {}", err.kind(), err);
                     self.record_connection_error();
                     self.close(selector);
@@ -519,5 +523,32 @@ mod tests {
             channel.send_to_client(&mut selector, packet)
         });
         assert!(control > 64_000, "{}", control);
+    }
+
+    #[test]
+    fn spurious_writable_event_does_not_close_the_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        // nothing is read from the other side
+        let _peer = listener.accept().unwrap();
+        let mut selector = Selector::create().unwrap();
+        let client = Client::create(
+            0,
+            &mut selector,
+            TcpStream::from_std(stream),
+            Box::new(|_: &Client| ()),
+        )
+        .unwrap();
+        let mut client = client.borrow_mut();
+        client.pending_id_bytes = 0;
+        client.network_to_client.read_from(&[0; 1000]);
+        let block = [0; 65536];
+        while client.stream.write(&block).is_ok() {}
+
+        let err = client.process_send(&mut selector).unwrap_err();
+        assert_eq!(io::ErrorKind::WouldBlock, err.kind());
+        assert!(!client.closed);
+        assert!(!client.network_to_client.is_empty());
     }
 }
