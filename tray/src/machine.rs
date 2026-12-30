@@ -703,7 +703,10 @@ impl Machine {
                 vec![Action::Start]
             }
             Phase::Idle => {
-                self.retry_at = None;
+                if self.retry_at.take().is_some() {
+                    // nothing was checked while waiting
+                    self.schedule_soon(now);
+                }
                 self.state = State::Stopped;
                 if self.quitting {
                     vec![Action::Exit]
@@ -1427,5 +1430,17 @@ mod tests {
         // the devices are connected to another relay server
         assert_eq!(Some(now + seconds(5)), machine.deadline());
         assert_eq!(vec![Action::Start], machine.on_tick(now + seconds(5)));
+    }
+
+    #[test]
+    fn disconnect_while_waiting_for_a_retry() {
+        let now = Instant::now();
+        let mut machine = started(now);
+        machine.on_window_opened(now);
+        machine.on_supervisor_exit(now);
+        assert_eq!(vec![Action::Save(false)], machine.on_disconnect(now));
+        assert_eq!(State::Stopped, machine.view().state);
+        // the window still displays the devices
+        assert_eq!(Some(now + SETTLE_DELAY), machine.deadline());
     }
 }
