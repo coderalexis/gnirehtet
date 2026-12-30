@@ -43,13 +43,13 @@ Several _gradle_ tasks are exposed in the root project:
 
  - `debugRust` and `releaseRust` build the Android application, the relay server and the
    [notification area icon](#notification-area-icon);
- - `checkAll` executes all their tests and checks (Checkstyle, lint, `cargo fmt`).
+ - `checkAll` executes all their tests and checks (Checkstyle, Android lint, `cargo fmt`,
+   `cargo clippy`). Any warning is an error, except from Android lint and the "info" level of
+   Checkstyle.
 
 Before pushing anything:
 
     ./gradlew debugRust checkAll
-    cd relay-rust && cargo clippy --all-targets -- -D warnings
-    cd ../tray && cargo clippy --all-targets -- -D warnings
 
 Even if the Rust build tasks are exposed through `gradle` (which wraps calls to
 `cargo`), it is often more convenient to use `cargo` directly.

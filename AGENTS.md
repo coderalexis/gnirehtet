@@ -156,7 +156,7 @@ Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android
 ### Antes de cada push (obligatorio)
 - `cd relay-rust && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test`
 - Lo mismo en `tray/`: `cd tray && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test`
-- `./gradlew debugRust checkAll` (compila, pruebas, Checkstyle y lint de los tres módulos)
+- `./gradlew debugRust checkAll`: compila y ejecuta todo lo anterior (`cargo fmt`, clippy y pruebas), más las pruebas, Checkstyle y lint de la aplicación. Falla con cualquier aviso de clippy o de Checkstyle (salvo los de nivel `info`).
 
 ### Por módulo
 - `./gradlew :app:assembleDebug`, `./gradlew :app:test`

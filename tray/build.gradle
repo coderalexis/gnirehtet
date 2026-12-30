@@ -18,7 +18,12 @@ tasks.register('checkstyle', Exec) {
     commandLine 'cargo', 'fmt', '--', '--check'
 }
 
-tasks.register('check') { dependsOn 'checkstyle', 'test' }
+// the same command as in .github/workflows/ci.yml
+tasks.register('lint', Exec) {
+    commandLine 'cargo', 'clippy', '--all-targets', '--', '-D', 'warnings'
+}
+
+tasks.register('check') { dependsOn 'checkstyle', 'lint', 'test' }
 tasks.register('build') { dependsOn 'check', 'debug', 'release' }
 
 // see the requirements in relay-rust/build.gradle
