@@ -19,6 +19,7 @@ package com.genymobile.gnirehtet;
 import android.net.VpnService;
 
 import java.io.IOException;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Provide a valid {@link RelayTunnel}, creating a new one if necessary.
@@ -33,7 +34,7 @@ public class RelayTunnelProvider {
     private final RelayTunnelListener listener;
     private RelayTunnel tunnel; // protected both by "this" and "getCurrentTunnelLock"
     private boolean first = true; // protected by "getCurrentTunnelLock"
-    private long lastFailureTimestamp; // protected by "this"
+    private long lastFailureTimestamp; // see now(), protected by "this"
 
     public RelayTunnelProvider(VpnService vpnService, RelayTunnelListener listener) {
         this.vpnService = vpnService;
@@ -107,7 +108,17 @@ public class RelayTunnelProvider {
     }
 
     private synchronized void touchFailure() {
-        lastFailureTimestamp = System.currentTimeMillis();
+        lastFailureTimestamp = now();
+    }
+
+    /**
+     * Return a time in milliseconds which is only meaningful compared to another one.
+     * <p>
+     * Contrary to {@link System#currentTimeMillis()}, it does not change with the date of the device: if the date were set
+     * back, then the next attempt would be delayed as much.
+     */
+    private static long now() {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
     }
 
     private void waitUntilNextAttemptSlot() throws InterruptedException {
@@ -115,10 +126,10 @@ public class RelayTunnelProvider {
             // do not wait on first attempt
             return;
         }
-        long delay = lastFailureTimestamp + DELAY_BETWEEN_ATTEMPTS_MS - System.currentTimeMillis();
+        long delay = lastFailureTimestamp + DELAY_BETWEEN_ATTEMPTS_MS - now();
         while (delay > 0) {
             wait(delay);
-            delay = lastFailureTimestamp + DELAY_BETWEEN_ATTEMPTS_MS - System.currentTimeMillis();
+            delay = lastFailureTimestamp + DELAY_BETWEEN_ATTEMPTS_MS - now();
         }
     }
 
