@@ -39,7 +39,6 @@ pub struct UdpHeaderData {
     destination_port: u16,
 }
 
-#[allow(dead_code)]
 impl UdpHeaderData {
     pub fn parse(raw: &[u8]) -> Option<Self> {
         if raw.len() < UDP_HEADER_LENGTH as usize {
@@ -109,24 +108,15 @@ udp_header_common!(UdpHeader, &'a [u8], &'a UdpHeaderData);
 udp_header_common!(UdpHeaderMut, &'a mut [u8], &'a mut UdpHeaderData);
 
 // additional methods for the mutable version
-#[allow(dead_code)]
 impl<'a> UdpHeaderMut<'a> {
-    #[inline]
-    pub fn raw_mut(&mut self) -> &mut [u8] {
-        self.raw
-    }
-
-    #[inline]
-    pub fn data_mut(&mut self) -> &mut UdpHeaderData {
-        self.data
-    }
-
+    #[cfg(test)]
     #[inline]
     pub fn set_source_port(&mut self, source_port: u16) {
         self.data.source_port = source_port;
         BigEndian::write_u16(&mut self.raw[0..2], source_port);
     }
 
+    #[cfg(test)]
     #[inline]
     pub fn set_destination_port(&mut self, destination_port: u16) {
         self.data.destination_port = destination_port;

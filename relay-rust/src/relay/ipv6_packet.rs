@@ -76,20 +76,11 @@ impl<'a> Ipv6Packet<'a> {
     }
 
     #[inline]
-    #[allow(dead_code)]
     pub fn ipv6_header_data(&self) -> &Ipv6HeaderData {
         &self.ipv6_header_data
     }
 
     #[inline]
-    #[allow(dead_code)]
-    pub fn ipv6_header(&self) -> Ipv6Header<'_> {
-        let slice = &self.raw[..IPV6_HEADER_LENGTH];
-        self.ipv6_header_data.bind(slice)
-    }
-
-    #[inline]
-    #[allow(dead_code)]
     pub fn transport_header_data(&self) -> Option<&TransportHeaderData> {
         self.transport_header_data.as_ref()
     }
@@ -103,27 +94,6 @@ impl<'a> Ipv6Packet<'a> {
             Some(transport_header_data.bind(slice))
         } else {
             None
-        }
-    }
-
-    /// Divide the packet into parts:
-    ///  - the IPv6 header
-    ///  - the transport header (if any)
-    ///  - the payload (if there is a transport at all)
-    #[allow(dead_code)]
-    pub fn split(&self) -> (Ipv6Header<'_>, Option<(TransportHeader<'_>, &[u8])>) {
-        let transport_index = IPV6_HEADER_LENGTH;
-        if let Some(ref transport_header_data) = self.transport_header_data {
-            let payload_index = transport_header_data.header_length() as usize;
-            let (ipv6_header_slice, transport_slice) = self.raw.split_at(transport_index);
-            let (transport_header_slice, payload_slice) = transport_slice.split_at(payload_index);
-            let ipv6_header = self.ipv6_header_data.bind(ipv6_header_slice);
-            let transport_header = transport_header_data.bind(transport_header_slice);
-            (ipv6_header, Some((transport_header, payload_slice)))
-        } else {
-            let ipv6_header_slice = &self.raw[..transport_index];
-            let ipv6_header = self.ipv6_header_data.bind(ipv6_header_slice);
-            (ipv6_header, None)
         }
     }
 

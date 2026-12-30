@@ -36,7 +36,6 @@ pub enum TransportHeaderData {
     Udp(UdpHeaderData),
 }
 
-#[allow(dead_code)]
 impl TransportHeaderData {
     /// Parse a transport header, `raw` being the whole payload of the IP packet.
     ///
@@ -129,22 +128,6 @@ macro_rules! transport_header_common {
             }
 
             #[inline]
-            pub fn source_port(&self) -> u16 {
-                match *self {
-                    $name::Tcp(ref tcp_header) => tcp_header.data().source_port(),
-                    $name::Udp(ref udp_header) => udp_header.data().source_port(),
-                }
-            }
-
-            #[inline]
-            pub fn destination_port(&self) -> u16 {
-                match *self {
-                    $name::Tcp(ref tcp_header) => tcp_header.data().destination_port(),
-                    $name::Udp(ref udp_header) => udp_header.data().destination_port(),
-                }
-            }
-
-            #[inline]
             pub fn header_length(&self) -> u8 {
                 match *self {
                     $name::Tcp(ref tcp_header) => tcp_header.data().header_length(),
@@ -163,16 +146,7 @@ transport_header_common!(
 );
 
 // additional methods for the mutable version
-#[allow(dead_code)]
 impl<'a> TransportHeaderMut<'a> {
-    #[inline]
-    pub fn raw_mut(&mut self) -> &mut [u8] {
-        match *self {
-            TransportHeaderMut::Tcp(ref mut tcp_header) => tcp_header.raw_mut(),
-            TransportHeaderMut::Udp(ref mut udp_header) => udp_header.raw_mut(),
-        }
-    }
-
     #[inline]
     pub fn swap_source_and_destination(&mut self) {
         match *self {

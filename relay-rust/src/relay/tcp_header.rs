@@ -132,7 +132,6 @@ pub const SACK_PERMITTED_OPTION: [u8; 4] = [OPTION_NOP, OPTION_NOP, OPTION_SACK_
 
 pub const TCP_MIN_HEADER_LENGTH: usize = 20;
 
-#[allow(dead_code)]
 impl TcpHeaderData {
     pub fn parse(raw: &[u8]) -> Option<Self> {
         if raw.len() < TCP_MIN_HEADER_LENGTH {
@@ -182,26 +181,6 @@ impl TcpHeaderData {
     }
 
     #[inline]
-    pub fn sequence_number(&self) -> u32 {
-        self.sequence_number
-    }
-
-    #[inline]
-    pub fn acknowledgement_number(&self) -> u32 {
-        self.acknowledgement_number
-    }
-
-    #[inline]
-    pub fn window(&self) -> u16 {
-        self.window
-    }
-
-    #[inline]
-    pub fn flags(&self) -> u16 {
-        self.flags
-    }
-
-    #[inline]
     pub fn is_fin(&self) -> bool {
         self.flags & FLAG_FIN != 0
     }
@@ -217,17 +196,12 @@ impl TcpHeaderData {
     }
 
     #[inline]
-    pub fn is_psh(&self) -> bool {
-        self.flags & FLAG_PSH != 0
-    }
-
-    #[inline]
     pub fn is_ack(&self) -> bool {
         self.flags & FLAG_ACK != 0
     }
 }
 
-// shared definition for UdpHeader and UdpHeaderMut
+// shared definition for TcpHeader and TcpHeaderMut
 macro_rules! tcp_header_common {
     ($name:ident, $raw_type:ty, $data_type:ty) => {
         // for readability, declare structs manually outside the macro
@@ -298,11 +272,6 @@ macro_rules! tcp_header_common {
             }
 
             #[inline]
-            pub fn is_psh(&self) -> bool {
-                self.data.is_psh()
-            }
-
-            #[inline]
             pub fn is_ack(&self) -> bool {
                 self.data.is_ack()
             }
@@ -314,24 +283,15 @@ tcp_header_common!(TcpHeader, &'a [u8], &'a TcpHeaderData);
 tcp_header_common!(TcpHeaderMut, &'a mut [u8], &'a mut TcpHeaderData);
 
 // additional methods for the mutable version
-#[allow(dead_code)]
 impl<'a> TcpHeaderMut<'a> {
-    #[inline]
-    pub fn raw_mut(&mut self) -> &mut [u8] {
-        self.raw
-    }
-
-    #[inline]
-    pub fn data_mut(&mut self) -> &mut TcpHeaderData {
-        self.data
-    }
-
+    #[cfg(test)]
     #[inline]
     pub fn set_source_port(&mut self, source_port: u16) {
         self.data.source_port = source_port;
         BigEndian::write_u16(&mut self.raw[0..2], source_port);
     }
 
+    #[cfg(test)]
     #[inline]
     pub fn set_destination_port(&mut self, destination_port: u16) {
         self.data.destination_port = destination_port;
@@ -385,6 +345,7 @@ impl<'a> TcpHeaderMut<'a> {
         self.data.header_length = data_offset << 2;
     }
 
+    #[cfg(test)]
     #[inline]
     fn checksum(&self) -> u16 {
         BigEndian::read_u16(&self.raw[16..18])

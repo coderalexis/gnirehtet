@@ -47,7 +47,6 @@ fn read_address(raw: &[u8]) -> Ipv6Addr {
     octets.into()
 }
 
-#[allow(dead_code)]
 impl Ipv6HeaderData {
     pub fn parse(raw: &[u8]) -> Option<Self> {
         if raw.len() < IPV6_HEADER_LENGTH || raw[0] >> 4 != 6 {
@@ -75,10 +74,7 @@ impl Ipv6HeaderData {
         Ipv6HeaderMut::new(raw, self)
     }
 
-    pub fn header_length(&self) -> u8 {
-        IPV6_HEADER_LENGTH as u8
-    }
-
+    #[cfg(test)]
     pub fn payload_length(&self) -> u16 {
         self.payload_length
     }
@@ -131,10 +127,6 @@ macro_rules! ipv6_header_common {
                 self.data
             }
 
-            pub fn header_length(&self) -> u8 {
-                self.data.header_length()
-            }
-
             pub fn total_length(&self) -> usize {
                 self.data.total_length()
             }
@@ -162,26 +154,19 @@ ipv6_header_common!(Ipv6Header, &'a [u8], &'a Ipv6HeaderData);
 ipv6_header_common!(Ipv6HeaderMut, &'a mut [u8], &'a mut Ipv6HeaderData);
 
 // additional methods for the mutable version
-#[allow(dead_code)]
 impl<'a> Ipv6HeaderMut<'a> {
-    pub fn raw_mut(&mut self) -> &mut [u8] {
-        self.raw
-    }
-
-    pub fn data_mut(&mut self) -> &mut Ipv6HeaderData {
-        self.data
-    }
-
     pub fn set_payload_length(&mut self, payload_length: u16) {
         self.data.payload_length = payload_length;
         BigEndian::write_u16(&mut self.raw[4..6], payload_length);
     }
 
+    #[cfg(test)]
     pub fn set_source(&mut self, source: Ipv6Addr) {
         self.data.source = source;
         self.raw[8..24].copy_from_slice(&source.octets());
     }
 
+    #[cfg(test)]
     pub fn set_destination(&mut self, destination: Ipv6Addr) {
         self.data.destination = destination;
         self.raw[24..40].copy_from_slice(&destination.octets());

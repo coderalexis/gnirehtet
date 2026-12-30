@@ -46,7 +46,6 @@ pub enum Protocol {
 
 pub const IPV4_MIN_HEADER_LENGTH: usize = 20;
 
-#[allow(dead_code)]
 impl Ipv4HeaderData {
     /// Parse the header of a packet.
     ///
@@ -162,26 +161,19 @@ ipv4_header_common!(Ipv4Header, &'a [u8], &'a Ipv4HeaderData);
 ipv4_header_common!(Ipv4HeaderMut, &'a mut [u8], &'a mut Ipv4HeaderData);
 
 // additional methods for the mutable version
-#[allow(dead_code)]
 impl<'a> Ipv4HeaderMut<'a> {
-    pub fn raw_mut(&mut self) -> &mut [u8] {
-        self.raw
-    }
-
-    pub fn data_mut(&mut self) -> &mut Ipv4HeaderData {
-        self.data
-    }
-
     pub fn set_total_length(&mut self, total_length: u16) {
         self.data.total_length = total_length;
         BigEndian::write_u16(&mut self.raw[2..4], total_length);
     }
 
+    #[cfg(test)]
     pub fn set_source(&mut self, source: u32) {
         self.data.source = source;
         BigEndian::write_u32(&mut self.raw[12..16], source);
     }
 
+    #[cfg(test)]
     pub fn set_destination(&mut self, destination: u32) {
         self.data.destination = destination;
         BigEndian::write_u32(&mut self.raw[16..20], destination);
@@ -194,6 +186,7 @@ impl<'a> Ipv4HeaderMut<'a> {
         }
     }
 
+    #[cfg(test)]
     fn checksum(&self) -> u16 {
         BigEndian::read_u16(&self.raw[10..12])
     }

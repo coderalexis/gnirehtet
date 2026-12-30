@@ -76,27 +76,18 @@ impl<'a> Ipv4Packet<'a> {
     }
 
     #[inline]
-    #[allow(dead_code)]
     pub fn ipv4_header_data(&self) -> &Ipv4HeaderData {
         &self.ipv4_header_data
     }
 
+    #[cfg(test)]
     #[inline]
-    #[allow(dead_code)]
     pub fn ipv4_header(&self) -> Ipv4Header<'_> {
         let slice = &self.raw[..self.ipv4_header_data.header_length() as usize];
         self.ipv4_header_data.bind(slice)
     }
 
     #[inline]
-    #[allow(dead_code)]
-    pub fn ipv4_header_mut(&mut self) -> Ipv4HeaderMut<'_> {
-        let slice = &mut self.raw[..self.ipv4_header_data.header_length() as usize];
-        self.ipv4_header_data.bind_mut(slice)
-    }
-
-    #[inline]
-    #[allow(dead_code)]
     pub fn transport_header_data(&self) -> Option<&TransportHeaderData> {
         self.transport_header_data.as_ref()
     }
@@ -111,56 +102,9 @@ impl<'a> Ipv4Packet<'a> {
         } else {
             None
         }
-        /*        self.transport_header_data.as_ref().map(|transport_header_data| {
-            let start = self.ipv4_header_data.header_length() as usize;
-            let end = start + transport_header_data.header_length() as usize;
-            let slice = &self.raw[start..end];
-            transport_header_data.bind(slice)
-        })*/
     }
 
-    #[inline]
-    #[allow(dead_code)]
-    fn transport_header_mut(&mut self) -> Option<TransportHeaderMut<'_>> {
-        if let Some(ref mut transport_header_data) = self.transport_header_data {
-            let start = self.ipv4_header_data.header_length() as usize;
-            let end = start + transport_header_data.header_length() as usize;
-            let slice = &mut self.raw[start..end];
-            Some(transport_header_data.bind_mut(slice))
-        } else {
-            None
-        }
-        /*        self.transport_header_data.as_mut().map(|transport_header_data| {
-            let start = self.ipv4_header_data.header_length() as usize;
-            let end = start + transport_header_data.header_length() as usize;
-            let slice = &mut self.raw[start..end];
-            transport_header_data.bind_mut(slice)
-        })*/
-    }
-
-    /// Devide the packet into parts:
-    ///  - the IP v4 header
-    ///  - the transport header (if any)
-    ///  - the payload (if there is a transport at all)
-    #[allow(dead_code)]
-    pub fn split(&self) -> (Ipv4Header<'_>, Option<(TransportHeader<'_>, &[u8])>) {
-        let transport_index = self.ipv4_header_data.header_length() as usize;
-        if let Some(ref transport_header_data) = self.transport_header_data {
-            // payload_index is relative to transport
-            let payload_index = transport_header_data.header_length() as usize;
-            let (ipv4_header_slice, transport_slice) = self.raw.split_at(transport_index);
-            let (transport_header_slice, payload_slice) = transport_slice.split_at(payload_index);
-            let ipv4_header = self.ipv4_header_data.bind(ipv4_header_slice);
-            let transport_header = transport_header_data.bind(transport_header_slice);
-            (ipv4_header, Some((transport_header, payload_slice)))
-        } else {
-            let ipv4_header_slice = &self.raw[..transport_index];
-            let ipv4_header = self.ipv4_header_data.bind(ipv4_header_slice);
-            (ipv4_header, None)
-        }
-    }
-
-    /// Devide the packet into mutable parts:
+    /// Divide the packet into mutable parts:
     ///  - the IP v4 header
     ///  - the transport header (if any)
     ///  - the payload (if there is a transport at all)
@@ -209,14 +153,6 @@ impl<'a> Ipv4Packet<'a> {
             transport_header.update_checksum(ipv4_header.data(), payload);
         }
     }
-
-    /*#[inline]
-    pub fn swap_source_and_destination(&mut self) {
-        self.ipv4_header_mut().swap_source_and_destination();
-        if let Some(mut transport_header) = self.transport_header_mut() {
-            transport_header.swap_source_and_destination();
-        }
-    }*/
 }
 
 #[cfg(test)]
