@@ -21,6 +21,7 @@ extern crate log;
 extern crate relaylib;
 
 mod adb;
+mod adb_commands;
 mod adb_monitor;
 mod checks;
 mod cli_args;
@@ -41,10 +42,11 @@ mod system_dns;
 mod test_utils;
 mod zip;
 
+use crate::adb_commands::{adb_output, exec_adb, query_adb};
 use crate::adb_monitor::AdbMonitor;
 use crate::checks::Check;
 use crate::cli_args::CommandLineArguments;
-use crate::execution_error::{Cmd, CommandExecutionError, ProcessIoError, ProcessStatusError};
+use crate::execution_error::CommandExecutionError;
 use crate::journal_report::Summary;
 use crate::starting_devices::StartingDevices;
 use crate::status::Device;
@@ -56,7 +58,7 @@ use std::env;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::path::Path;
-use std::process::{self, exit};
+use std::process::exit;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1257,41 +1259,6 @@ fn check_vpn(serial: Option<&str>) {
     }
 }
 
-fn create_adb_args<S: Into<String>>(serial: Option<&str>, args: Vec<S>) -> Vec<String> {
-    let mut command = Vec::<String>::new();
-    if let Some(serial) = serial {
-        command.push("-s".into());
-        command.push(serial.to_string());
-    }
-    for arg in args {
-        command.push(arg.into());
-    }
-    command
-}
-
-fn exec_adb<S: Into<String>>(
-    serial: Option<&str>,
-    args: Vec<S>,
-) -> Result<(), CommandExecutionError> {
-    let adb_args = create_adb_args(serial, args);
-    let adb = adb::find()?.path.display().to_string();
-    debug!(target: TAG, "Execute: {:?} {:?}", adb, adb_args);
-    match process::Command::new(&adb).args(&adb_args[..]).status() {
-        Ok(exit_status) => {
-            if exit_status.success() {
-                Ok(())
-            } else {
-                let cmd = Cmd::new(adb, adb_args);
-                Err(ProcessStatusError::new(cmd, exit_status).into())
-            }
-        }
-        Err(err) => {
-            let cmd = Cmd::new(adb, adb_args);
-            Err(ProcessIoError::new(cmd, err).into())
-        }
-    }
-}
-
 fn must_install_client(serial: Option<&str>) -> Result<bool, CommandExecutionError> {
     info!(target: TAG, "Checking gnirehtet client...");
     let dumpsys = adb_output(
@@ -1300,51 +1267,6 @@ fn must_install_client(serial: Option<&str>) -> Result<bool, CommandExecutionErr
     )?;
     // read the versionCode of the installed package
     Ok(status::parse_version_code(&dumpsys) != Some(REQUIRED_APK_VERSION_CODE))
-}
-
-/// Execute adb and return what it printed on its standard output.
-fn adb_output<S: Into<String>>(
-    serial: Option<&str>,
-    args: Vec<S>,
-) -> Result<String, CommandExecutionError> {
-    adb_output_with(serial, args, |command| command.output())
-}
-
-/// Same as `adb_output()`, but give up if adb does not answer.
-///
-/// This is only for the command `status`, which must always print its report.
-fn query_adb(serial: Option<&str>, args: &[&str]) -> Result<String, CommandExecutionError> {
-    adb_output_with(serial, args.to_vec(), |command| {
-        process_timeout::output(command, checks::ADB_TIMEOUT)
-    })
-}
-
-fn adb_output_with<S, F>(
-    serial: Option<&str>,
-    args: Vec<S>,
-    execute: F,
-) -> Result<String, CommandExecutionError>
-where
-    S: Into<String>,
-    F: FnOnce(&mut process::Command) -> io::Result<process::Output>,
-{
-    let args = create_adb_args(serial, args);
-    let adb = adb::find()?.path.display().to_string();
-    debug!(target: TAG, "Execute: {:?} {:?}", adb, args);
-    match execute(process::Command::new(&adb).args(&args[..])) {
-        Ok(output) => {
-            if output.status.success() {
-                Ok(String::from_utf8_lossy(&output.stdout[..]).into_owned())
-            } else {
-                let cmd = Cmd::new(adb, args);
-                Err(ProcessStatusError::new(cmd, output.status).into())
-            }
-        }
-        Err(err) => {
-            let cmd = Cmd::new(adb, args);
-            Err(ProcessIoError::new(cmd, err).into())
-        }
-    }
 }
 
 fn print_usage() {
