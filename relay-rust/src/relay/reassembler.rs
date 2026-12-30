@@ -210,25 +210,26 @@ impl IncompletePacket {
         self.length == Some(self.received)
     }
 
-    fn into_packet(self) -> Vec<u8> {
+    /// Return `None` if the packet is too long. `Fragment::is_valid()` is not sufficient over IPv4: the
+    /// header of the first fragment may contain more options than the one of the others.
+    fn into_packet(self) -> Option<Vec<u8>> {
         let mut raw = self.header.expect("The first fragment is missing");
         let header_length = raw.len();
         raw.extend(self.data);
-        // the lengths do not exceed 16 bits, see Fragment::is_valid()
         match self.key {
             Key::V4 { .. } => {
-                let length = raw.len() as u16;
+                let length = u16::try_from(raw.len()).ok()?;
                 raw[2..4].copy_from_slice(&length.to_be_bytes());
                 raw[10..12].fill(0);
                 let checksum = !checksum::fold(checksum::sum(&raw[..header_length]));
                 raw[10..12].copy_from_slice(&checksum.to_be_bytes());
             }
             Key::V6 { .. } => {
-                let length = (raw.len() - header_length) as u16;
+                let length = u16::try_from(raw.len() - header_length).ok()?;
                 raw[4..6].copy_from_slice(&length.to_be_bytes());
             }
         }
-        raw
+        Some(raw)
     }
 }
 
@@ -267,7 +268,12 @@ impl Reassembler {
             return None;
         }
         if self.packets[index].is_complete() {
-            return Some(self.packets.remove(index).into_packet());
+            let packet = self.packets.remove(index).into_packet();
+            if packet.is_none() {
+                debug!(target: TAG, "Dropping {:?}, which is too long", key);
+                COUNTERS.ignored.increment();
+            }
+            return packet;
         }
         None
     }
@@ -397,6 +403,24 @@ mod tests {
                 assert_eq!(Some(expected), add(&mut reassembler, &last, now));
             }
         }
+    }
+
+    #[test]
+    fn too_long_because_of_the_options() {
+        let now = Instant::now();
+        // the data would fit after a header without options, but the first fragment has 40 bytes of them
+        let packet = create_packet(false, 65515 - 8);
+        let mut first = fragment(&packet, 0, 0, 1480);
+        first.splice(20..20, [1; 40]);
+        first[0] = 4 << 4 | 15;
+        let length = first.len() as u16;
+        first[2..4].copy_from_slice(&length.to_be_bytes());
+
+        let mut reassembler = Reassembler::default();
+        assert_eq!(None, add(&mut reassembler, &first, now));
+        let last = fragment(&packet, 0, 1480, 65515);
+        assert!(add(&mut reassembler, &last, now).is_none());
+        assert!(reassembler.packets.is_empty());
     }
 
     #[test]
