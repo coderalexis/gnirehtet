@@ -17,8 +17,8 @@
 //! Execute the actual program while nobody reads its output, like with `gnirehtet status | head -1`.
 
 use std::env;
-use std::io::{self, Read};
-use std::net::{Ipv4Addr, TcpListener};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
@@ -32,8 +32,32 @@ enum Closed {
     Stderr,
 }
 
+/// Start an adb server which only reports one device, and return its port.
+fn start_adb_server() -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            // the program may already be terminated
+            thread::spawn(|| track_devices(stream?));
+        }
+        io::Result::Ok(())
+    });
+    port
+}
+
+fn track_devices(mut stream: TcpStream) -> io::Result<()> {
+    let mut request = [0; 4 + "host:track-devices".len()];
+    stream.read_exact(&mut request)?;
+    let devices = "phone\tdevice\n";
+    write!(stream, "OKAY{:04x}{}", devices.len(), devices)?;
+    // until the other side is closed
+    io::copy(&mut stream, &mut io::sink())?;
+    Ok(())
+}
+
 /// Return the exit status and what is printed on the other output.
-fn execute(args: &[&str], closed: Closed) -> (ExitStatus, String) {
+fn execute(args: &[&str], closed: Closed, adb_port: u16) -> (ExitStatus, String) {
     let program = Path::new(env!("CARGO_BIN_EXE_gnirehtet"));
     let adb = program
         .with_file_name("examples")
@@ -45,6 +69,7 @@ fn execute(args: &[&str], closed: Closed) -> (ExitStatus, String) {
     command
         .args(args)
         .env("ADB", adb)
+        .env("ANDROID_ADB_SERVER_PORT", adb_port.to_string())
         .env(
             "GNIREHTET_JOURNAL",
             Path::new(env!("CARGO_TARGET_TMPDIR")).join("closed-output"),
@@ -91,6 +116,7 @@ fn is_expected(status: ExitStatus) -> bool {
 
 #[test]
 fn terminate_silently() {
+    let adb_port = start_adb_server();
     // the other tests may use it later, but the program does not listen on it for long
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
@@ -122,7 +148,7 @@ fn terminate_silently() {
     let stdout = stdout.iter().map(|args| (*args, Closed::Stdout));
     let stderr = stderr.iter().map(|args| (*args, Closed::Stderr));
     for (args, closed) in stdout.chain(stderr) {
-        let (status, other) = execute(args, closed);
+        let (status, other) = execute(args, closed, adb_port);
         assert!(
             is_expected(status),
             "{:?} {:?}: {} {}",
