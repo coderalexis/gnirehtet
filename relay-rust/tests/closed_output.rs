@@ -129,8 +129,6 @@ fn terminate_silently() {
         &["status", "--json", "-d", "192.0.2.1"],
         &["journal"],
         &["journal", "--json"],
-        &["install-adb"],
-        &["install-adb", "-y"],
         // only logs
         &["install"],
         &["uninstall"],
@@ -144,8 +142,18 @@ fn terminate_silently() {
         &["autorun", "-p", port],
         &["-v", "autostart"],
     ];
+    // on the other platforms, it fails before it prints anything on the standard output
+    let install_adb: &[&[&str]] = if cfg!(any(windows, target_os = "macos", target_arch = "x86_64"))
+    {
+        &[&["install-adb"], &["install-adb", "-y"]]
+    } else {
+        &[]
+    };
     let stderr: &[&[&str]] = &[&[], &["--help"], &["status", "--bad"], &["tunnel"]];
-    let stdout = stdout.iter().map(|args| (*args, Closed::Stdout));
+    let stdout = stdout
+        .iter()
+        .chain(install_adb)
+        .map(|args| (*args, Closed::Stdout));
     let stderr = stderr.iter().map(|args| (*args, Closed::Stderr));
     for (args, closed) in stdout.chain(stderr) {
         let (status, other) = execute(args, closed, adb_port);
