@@ -29,7 +29,7 @@ use std::io::{self, PipeReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 /// Far more than necessary, even if a device or a DNS server does not answer.
@@ -145,17 +145,9 @@ impl Cli {
         name: &str,
         timeout: Duration,
     ) -> io::Result<String> {
-        let (mut reader, writer) = io::pipe()?;
+        let (reader, writer) = io::pipe()?;
         command.stderr(writer);
-        // it terminates as soon as the command (and the adb server, if it is started) is terminated
-        let errors = Arc::new(Mutex::new(Vec::new()));
-        let result = errors.clone();
-        thread::spawn(move || {
-            let mut buffer = [0; 4096];
-            while let Ok(count @ 1..) = reader.read(&mut buffer) {
-                errors.lock().unwrap().extend(&buffer[..count]);
-            }
-        });
+        let (errors, _) = read_in_background(reader);
         let output = execute(command, timeout)?;
         if output.status.success() {
             return Ok(output.stdout);
@@ -163,7 +155,7 @@ impl Cli {
         // the end of the output may not have been read yet
         let deadline = Instant::now() + Duration::from_millis(500);
         loop {
-            let text = String::from_utf8_lossy(&result.lock().unwrap()).into_owned();
+            let text = String::from_utf8_lossy(&errors.lock().unwrap()).into_owned();
             if let Some(error) = find_error(&text) {
                 return Err(io::Error::other(error));
             }
@@ -191,20 +183,27 @@ struct Output {
     stdout: String,
 }
 
+/// Read everything a command writes to a pipe. The thread terminates as soon as the command (and the
+/// adb server, if it is started) is terminated.
+fn read_in_background<R: Read + Send + 'static>(
+    mut pipe: R,
+) -> (Arc<Mutex<Vec<u8>>>, JoinHandle<()>) {
+    let content = Arc::new(Mutex::new(Vec::new()));
+    let result = content.clone();
+    let thread = thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        while let Ok(count @ 1..) = pipe.read(&mut buffer) {
+            content.lock().unwrap().extend(&buffer[..count]);
+        }
+    });
+    (result, thread)
+}
+
 /// Execute a command, and kill it if it takes too long.
 fn execute(mut command: Command, timeout: Duration) -> io::Result<Output> {
     let mut child = command.stdout(Stdio::piped()).spawn()?;
-    let mut pipe = child.stdout.take().expect("the output is redirected");
-    let stdout = Arc::new(Mutex::new(Vec::new()));
-    let reader = {
-        let stdout = stdout.clone();
-        thread::spawn(move || {
-            let mut buffer = [0; 4096];
-            while let Ok(count @ 1..) = pipe.read(&mut buffer) {
-                stdout.lock().unwrap().extend(&buffer[..count]);
-            }
-        })
-    };
+    let pipe = child.stdout.take().expect("the output is redirected");
+    let (stdout, reader) = read_in_background(pipe);
     let Some(status) = wait_timeout(&mut child, timeout)? else {
         let _ = child.kill();
         let _ = child.wait();
