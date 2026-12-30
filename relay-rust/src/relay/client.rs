@@ -106,8 +106,7 @@ impl<'a> ClientChannel<'a> {
         self.pending_packet_sources.push(source);
     }
 
-    // Functionally equivalent to Client::send_to_client(), except that it does not require to
-    // mutably borrow the whole client.
+    /// Send a control packet, which may use the whole buffer.
     pub fn send_to_client(
         &mut self,
         selector: &mut Selector,
@@ -117,8 +116,8 @@ impl<'a> ClientChannel<'a> {
             .inspect_err(|_| COUNTERS.buffer_drops.increment())
     }
 
-    // Functionally equivalent to Client::send_stream_data_to_client(), except that it does not
-    // require to mutably borrow the whole client.
+    /// Send a packet containing stream (TCP) data. It fails with `WouldBlock` once they fill their part
+    /// of the buffer, see `STREAM_DATA_CAPACITY`.
     pub fn send_stream_data_to_client(
         &mut self,
         selector: &mut Selector,
