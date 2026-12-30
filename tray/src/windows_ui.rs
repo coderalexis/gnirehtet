@@ -40,6 +40,7 @@ use traylib::controller::{Controller, Event, UserInterface};
 use traylib::icon::Icon;
 use traylib::ignored_devices;
 use traylib::machine::{Machine, View};
+use traylib::notification_icon::{self, Request};
 use traylib::pages::{Page, Panel};
 use traylib::settings::{self, Settings};
 use traylib::texts::{self, fill, t};
@@ -456,14 +457,23 @@ fn view_data(window: HWND) -> NOTIFYICONDATAW {
     data
 }
 
+/// Add the icon if it does not exist yet, and try again later if this fails.
 fn add_icon(window: HWND) {
     let mut data = view_data(window);
     unsafe {
-        if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
+        let shown = notification_icon::show(|request| {
+            let request = match request {
+                Request::Add => NIM_ADD,
+                Request::Modify => NIM_MODIFY,
+            };
+            Shell_NotifyIconW(request, &data) != 0
+        });
+        if shown {
+            data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            Shell_NotifyIconW(NIM_SETVERSION, &data);
+        } else {
             SetTimer(window, TIMER_ADD_ICON, ADD_ICON_INTERVAL_MS, None);
         }
-        data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        Shell_NotifyIconW(NIM_SETVERSION, &data);
         // the taskbar has its own copy
         DestroyIcon(data.hIcon);
     }

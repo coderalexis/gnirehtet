@@ -30,6 +30,7 @@ pub mod journal;
 pub mod json;
 pub mod log_events;
 pub mod machine;
+pub mod notification_icon;
 pub mod pages;
 pub mod platform;
 pub mod reason;
