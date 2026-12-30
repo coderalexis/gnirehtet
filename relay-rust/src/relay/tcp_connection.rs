@@ -250,6 +250,13 @@ impl Tcb {
         self.client_window = cmp::min(window, max_client_window());
     }
 
+    /// Indicate whether an acknowledgement number is the one of our FIN.
+    fn is_fin_acknowledged_by(&self, acknowledgement_number: u32) -> bool {
+        self.fin_sequence_number.is_some_and(|fin_sequence_number| {
+            acknowledgement_number == fin_sequence_number.wrapping_add(1)
+        })
+    }
+
     fn remaining_client_window(&self) -> u32 {
         let wrapped_remaining = Wrapping(self.their_acknowledgement_number)
             + Wrapping(self.client_window)
@@ -1060,11 +1067,12 @@ impl TcpConnection {
             self.handle_fin(selector, client_channel);
         }
 
-        if let Some(fin_sequence_number) = self.tcb.fin_sequence_number {
-            if tcp_header.acknowledgement_number() == fin_sequence_number + 1 {
-                cx_debug!(target: TAG, self.id, "Received ACK of FIN");
-                self.handle_fin_ack(selector);
-            }
+        if self
+            .tcb
+            .is_fin_acknowledged_by(tcp_header.acknowledgement_number())
+        {
+            cx_debug!(target: TAG, self.id, "Received ACK of FIN");
+            self.handle_fin_ack(selector);
         }
     }
 
@@ -1457,6 +1465,17 @@ impl PacketSource for TcpConnection {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn acknowledgement_of_fin() {
+        let mut tcb = Tcb::new();
+        assert!(!tcb.is_fin_acknowledged_by(1));
+        for (fin, acknowledgement) in [(0, 1), (1000, 1001), (u32::MAX, 0)] {
+            tcb.fin_sequence_number = Some(fin);
+            assert!(tcb.is_fin_acknowledged_by(acknowledgement));
+            assert!(!tcb.is_fin_acknowledged_by(fin));
+        }
+    }
 
     #[test]
     fn data_are_not_delayed_to_the_network() {
