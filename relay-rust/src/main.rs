@@ -71,11 +71,15 @@ const EXIT_EXECUTION_ERROR: i32 = 3;
 const VPN_CHECK_DELAY: Duration = Duration::from_secs(10);
 
 #[inline]
-fn get_apk_path() -> String {
-    if let Some(env_adb) = std::env::var_os("GNIREHTET_APK") {
-        env_adb.into_string().expect("invalid GNIREHTET_APK value")
-    } else {
-        "gnirehtet.apk".to_string()
+fn get_apk_path() -> Result<String, CommandExecutionError> {
+    match std::env::var_os("GNIREHTET_APK") {
+        Some(path) => path.into_string().map_err(|path| {
+            CommandExecutionError::Other(format!(
+                "Invalid characters in GNIREHTET_APK: {}",
+                path.display()
+            ))
+        }),
+        None => Ok("gnirehtet.apk".to_string()),
     }
 }
 
@@ -512,7 +516,7 @@ impl From<&CommandLineArguments> for StartOptions {
 
 fn cmd_install(serial: Option<&str>) -> Result<(), CommandExecutionError> {
     info!(target: TAG, "Installing gnirehtet client...");
-    exec_adb(serial, vec!["install".into(), "-r".into(), get_apk_path()])
+    exec_adb(serial, vec!["install".into(), "-r".into(), get_apk_path()?])
 }
 
 fn cmd_uninstall(serial: Option<&str>) -> Result<(), CommandExecutionError> {
