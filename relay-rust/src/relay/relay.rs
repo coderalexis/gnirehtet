@@ -14,11 +14,10 @@
  * limitations under the License.
  */
 
-use chrono::Local;
 use log::*;
 use mio::Events;
 use std::cell::RefCell;
-use std::cmp::{max, min};
+use std::cmp::min;
 use std::io;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -29,7 +28,7 @@ use super::udp_connection::IDLE_TIMEOUT_SECONDS;
 use crate::journal;
 
 const TAG: &str = "Relay";
-const CLEANING_INTERVAL_SECONDS: i64 = 60;
+const CLEANING_INTERVAL: Duration = Duration::from_secs(60);
 // interval between two checks of the retransmission timeouts of the connections
 const TICK_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -55,15 +54,18 @@ impl Relay {
         tunnel_server: &Rc<RefCell<TunnelServer>>,
     ) -> io::Result<()> {
         let mut events = Events::with_capacity(1024);
-        // no connection may expire before the UDP idle timeout delay
-        let mut next_cleaning_deadline = Local::now().timestamp() + IDLE_TIMEOUT_SECONDS as i64;
+        // No connection may expire before the UDP idle timeout delay.
+        //
+        // The deadlines do not depend on the date of the computer, which may be changed. While the
+        // computer is suspended, Instant advances on Windows, but not on Linux and macOS. This is not
+        // important: a UDP connection may survive a suspension, and expire normally afterwards.
+        let mut next_cleaning = Instant::now() + Duration::from_secs(IDLE_TIMEOUT_SECONDS);
         let mut next_tick = Instant::now() + TICK_INTERVAL;
         loop {
             retry_on_intr!({
-                let timeout_seconds = max(0, next_cleaning_deadline - Local::now().timestamp());
-                let cleaning_timeout = Duration::new(timeout_seconds as u64, 0);
-                let tick_timeout = next_tick.saturating_duration_since(Instant::now());
-                selector.poll(&mut events, Some(min(cleaning_timeout, tick_timeout)))
+                let deadline = min(next_cleaning, next_tick);
+                let timeout = deadline.saturating_duration_since(Instant::now());
+                selector.poll(&mut events, Some(timeout))
             })?;
 
             if !events.is_empty() {
@@ -80,10 +82,9 @@ impl Relay {
                 next_tick = now + TICK_INTERVAL;
             }
 
-            let now = Local::now().timestamp();
-            if now >= next_cleaning_deadline {
+            if now >= next_cleaning {
                 tunnel_server.borrow_mut().clean_up(selector);
-                next_cleaning_deadline = now + CLEANING_INTERVAL_SECONDS;
+                next_cleaning = now + CLEANING_INTERVAL;
             }
         }
     }
