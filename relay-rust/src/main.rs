@@ -25,6 +25,7 @@ mod adb_commands;
 mod adb_monitor;
 mod checks;
 mod cli_args;
+mod client_commands;
 mod execution_error;
 mod ignored_devices;
 mod install_adb;
@@ -45,9 +46,13 @@ mod system_dns;
 mod test_utils;
 mod zip;
 
-use crate::adb_commands::{adb_output, exec_adb};
+use crate::adb_commands::adb_output;
 use crate::adb_monitor::AdbMonitor;
 use crate::cli_args::CommandLineArguments;
+use crate::client_commands::{
+    check_vpn, cmd_install, cmd_reinstall, cmd_start, cmd_stop, cmd_tunnel, cmd_uninstall,
+    is_ipv6_requested, StartOptions,
+};
 use crate::execution_error::CommandExecutionError;
 use crate::journal_command::{
     cmd_journal, is_journal_requested, record_error, start_journal, stop_journal_on_ctrlc,
@@ -56,9 +61,8 @@ use crate::relay_command::{check_port_available, cmd_relay, start_live_stats};
 use crate::starting_devices::StartingDevices;
 use crate::status::Device;
 use crate::status_command::{cmd_status, cmd_status_json};
-use relaylib::journal::{self, ErrorCategory, Event, StopReason};
+use relaylib::journal::{self, ErrorCategory, StopReason};
 use std::env;
-use std::net::IpAddr;
 use std::path::Path;
 use std::process::exit;
 use std::thread;
@@ -71,22 +75,6 @@ const REQUIRED_APK_VERSION_CODE: &str = "15";
 const EXIT_UNKNOWN_COMMAND: i32 = 1;
 const EXIT_INVALID_ARGUMENTS: i32 = 2;
 const EXIT_EXECUTION_ERROR: i32 = 3;
-
-/// Far more than the time necessary to start the VPN, once the user has accepted it.
-const VPN_CHECK_DELAY: Duration = Duration::from_secs(10);
-
-#[inline]
-fn get_apk_path() -> Result<String, CommandExecutionError> {
-    match std::env::var_os("GNIREHTET_APK") {
-        Some(path) => path.into_string().map_err(|path| {
-            CommandExecutionError::Other(format!(
-                "Invalid characters in GNIREHTET_APK: {}",
-                path.display()
-            ))
-        }),
-        None => Ok("gnirehtet.apk".to_string()),
-    }
-}
 
 const COMMANDS: &[&dyn Command] = &[
     &InstallCommand,
@@ -493,48 +481,6 @@ impl Command for InstallAdbCommand {
     }
 }
 
-/// Parameters of the commands which start a client.
-#[derive(Clone)]
-struct StartOptions {
-    dns_servers: Option<String>,
-    routes: Option<String>,
-    ipv6: bool,
-    port: u16,
-    journal: bool,
-    live_stats: bool,
-    ignore_devices: Option<String>,
-}
-
-impl From<&CommandLineArguments> for StartOptions {
-    fn from(args: &CommandLineArguments) -> Self {
-        Self {
-            dns_servers: args.dns_servers().map(String::from),
-            routes: args.routes().map(String::from),
-            ipv6: args.ipv6(),
-            port: args.port(),
-            journal: args.journal(),
-            live_stats: args.live_stats(),
-            ignore_devices: args.ignore_devices().map(String::from),
-        }
-    }
-}
-
-fn cmd_install(serial: Option<&str>) -> Result<(), CommandExecutionError> {
-    info!(target: TAG, "Installing gnirehtet client...");
-    exec_adb(serial, vec!["install".into(), "-r".into(), get_apk_path()?])
-}
-
-fn cmd_uninstall(serial: Option<&str>) -> Result<(), CommandExecutionError> {
-    info!(target: TAG, "Uninstalling gnirehtet client...");
-    exec_adb(serial, vec!["uninstall", "com.genymobile.gnirehtet"])
-}
-
-fn cmd_reinstall(serial: Option<&str>) -> Result<(), CommandExecutionError> {
-    cmd_uninstall(serial)?;
-    cmd_install(serial)?;
-    Ok(())
-}
-
 fn cmd_run(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandExecutionError> {
     check_port_available(options.port)?;
 
@@ -592,76 +538,6 @@ fn cmd_autorun(options: &StartOptions) -> Result<(), CommandExecutionError> {
     }
 
     cmd_relay(options.port)
-}
-
-fn cmd_start(serial: Option<&str>, options: &StartOptions) -> Result<(), CommandExecutionError> {
-    if must_install_client(serial)? {
-        cmd_install(serial)?;
-        // wait a bit after the app is installed so that intent actions are correctly
-        // registered
-        thread::sleep(Duration::from_millis(500));
-    }
-
-    info!(target: TAG, "Starting client...");
-    cmd_tunnel(serial, options.port)?;
-
-    let routes = select_routes(options);
-    let dns_servers = select_dns_servers(options, routes.as_deref());
-
-    let mut adb_args = vec![
-        "shell",
-        "am",
-        "start",
-        "-a",
-        "com.genymobile.gnirehtet.START",
-        "-n",
-        "com.genymobile.gnirehtet/.GnirehtetActivity",
-    ];
-    if let Some(ref dns_servers) = dns_servers {
-        adb_args.append(&mut vec!["--esa", "dnsServers", dns_servers]);
-    }
-    if let Some(ref routes) = routes {
-        adb_args.append(&mut vec!["--esa", "routes", routes]);
-    }
-    exec_adb(serial, adb_args)
-}
-
-/// Return the routes to send to the client, or `None` to use its default route (IPv4 only).
-fn select_routes(options: &StartOptions) -> Option<String> {
-    if options.ipv6 {
-        match ipv6::add_default_route(options.routes.as_deref(), ipv6::check_connectivity) {
-            Ok(routes) => return Some(routes),
-            Err(err) => error!(
-                target: TAG,
-                "This computer has no IPv6 connectivity ({}): ignoring -6, the IPv6 traffic (::/0) of \
-                 the device is not redirected",
-                err
-            ),
-        }
-    }
-    options.routes.clone()
-}
-
-/// Return the DNS servers to send to the client, or `None` to use its default one.
-fn select_dns_servers(options: &StartOptions, routes: Option<&str>) -> Option<String> {
-    let dns_servers = match options.dns_servers {
-        Some(ref dns_servers) => dns_servers,
-        None => return detect_dns_servers(routes),
-    };
-    let (usable, unreachable) = ipv6::split_dns_servers(dns_servers, routes);
-    if unreachable.is_empty() {
-        return Some(dns_servers.clone());
-    }
-    warn!(
-        target: TAG,
-        "Ignoring DNS servers {}: there is no IPv6 route to them (see -6 and -r)",
-        unreachable.join(",")
-    );
-    if usable.is_empty() {
-        detect_dns_servers(routes)
-    } else {
-        Some(usable.join(","))
-    }
 }
 
 fn cmd_autostart(options: &StartOptions) -> Result<(), CommandExecutionError> {
@@ -785,62 +661,6 @@ fn check_single_device(devices: &[Device]) -> Result<(), CommandExecutionError> 
     Ok(())
 }
 
-fn cmd_stop(serial: Option<&str>) -> Result<(), CommandExecutionError> {
-    info!(target: TAG, "Stopping client...");
-    exec_adb(
-        serial,
-        vec![
-            "shell",
-            "am",
-            "start",
-            "-a",
-            "com.genymobile.gnirehtet.STOP",
-            "-n",
-            "com.genymobile.gnirehtet/.GnirehtetActivity",
-        ],
-    )
-}
-
-fn cmd_tunnel(serial: Option<&str>, port: u16) -> Result<(), CommandExecutionError> {
-    exec_adb(
-        serial,
-        vec![
-            "reverse",
-            "localabstract:gnirehtet",
-            format!("tcp:{}", port).as_str(),
-        ],
-    )
-}
-
-/// Detect the DNS servers of this computer, in the format expected by the client.
-///
-/// The IPv6 ones are only used if the client has a route to them. Otherwise, this is not a problem:
-/// the IPv4 servers resolve IPv6 addresses too.
-fn detect_dns_servers(routes: Option<&str>) -> Option<String> {
-    let servers = system_dns::servers(|address| ipv6::is_routed(routes, address));
-    if servers.is_empty() {
-        info!(
-            target: TAG,
-            "Cannot detect the DNS servers of this computer, using 8.8.8.8 (use -d to set them)"
-        );
-        return None;
-    }
-    let servers = join_addresses(&servers);
-    info!(
-        target: TAG,
-        "Using the DNS servers of this computer: {} (use -d to override)", servers
-    );
-    Some(servers)
-}
-
-fn join_addresses(addresses: &[IpAddr]) -> String {
-    addresses
-        .iter()
-        .map(IpAddr::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 /// Set up the "adb reverse" tunnel again whenever the device is detected.
 ///
 /// The tunnel is lost when the device is unplugged. The client keeps trying to connect to the
@@ -869,16 +689,6 @@ fn async_keep_tunnel(serial: Option<&str>, port: u16) {
     });
 }
 
-/// Indicate whether the user requested to redirect IPv6 (this computer may not support it).
-fn is_ipv6_requested(options: &StartOptions) -> bool {
-    // the routes are already checked by the parser of the command line
-    options.ipv6
-        || options
-            .routes
-            .as_ref()
-            .is_some_and(|routes| routes.contains(':'))
-}
-
 fn async_start(serial: Option<&str>, options: &StartOptions) {
     let start_serial = serial.map(String::from);
     let options = options.clone();
@@ -889,37 +699,6 @@ fn async_start(serial: Option<&str>, options: &StartOptions) {
             record_error(&err, ErrorCategory::StartClient);
         }
     });
-}
-
-/// Report that the client did not start the VPN: it only writes the reason to the logs of the device.
-///
-/// It blocks, so it must only be called from a background thread. For this reason, the command
-/// `start` does not call it.
-fn check_vpn(serial: Option<&str>) {
-    thread::sleep(VPN_CHECK_DELAY);
-    // if the device has been disconnected in the meantime, then this is not a problem of the client
-    if let Ok(ip_addr) = adb_output(serial, vec!["shell", "ip", "addr"]) {
-        if status::parse_vpn(&ip_addr).is_none() {
-            warn!(
-                target: TAG,
-                "The VPN is not active on the device{}: accept the connection request if it is \
-                 displayed, otherwise see 'gnirehtet status' and 'adb logcat -s GnirehtetActivity \
-                 GnirehtetService'",
-                serial.map(|serial| format!(" {}", serial)).unwrap_or_default()
-            );
-            journal::record(Event::Error(ErrorCategory::VpnInactive));
-        }
-    }
-}
-
-fn must_install_client(serial: Option<&str>) -> Result<bool, CommandExecutionError> {
-    info!(target: TAG, "Checking gnirehtet client...");
-    let dumpsys = adb_output(
-        serial,
-        vec!["shell", "dumpsys", "package", "com.genymobile.gnirehtet"],
-    )?;
-    // read the versionCode of the installed package
-    Ok(status::parse_version_code(&dumpsys) != Some(REQUIRED_APK_VERSION_CODE))
 }
 
 fn print_usage() {
@@ -1098,18 +877,5 @@ mod tests {
             accepting(&["--ignore-devices", "file"])[..]
         );
         assert!(accepting(&["--ignore-devices"]).is_empty());
-    }
-
-    #[test]
-    fn ipv6_requested() {
-        let is_requested = |args: Vec<&str>| {
-            let parameters = cli_args::PARAM_ROUTES | cli_args::PARAM_IPV6;
-            let args = CommandLineArguments::parse(parameters, args).unwrap();
-            is_ipv6_requested(&(&args).into())
-        };
-        assert!(!is_requested(vec![]));
-        assert!(!is_requested(vec!["-r", "0.0.0.0/0"]));
-        assert!(is_requested(vec!["-6"]));
-        assert!(is_requested(vec!["-r", "0.0.0.0/0,fd00::/64"]));
     }
 }
