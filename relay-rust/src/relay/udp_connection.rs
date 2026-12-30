@@ -132,7 +132,7 @@ impl UdpConnection {
             self.touch();
             if event.is_readable() || event.is_writable() {
                 if event.is_writable() && !self.client_to_network.is_empty() {
-                    self.process_send(selector)?;
+                    self.process_send(selector);
                 }
                 if !self.closed && event.is_readable() {
                     self.process_receive(selector)?;
@@ -149,18 +149,13 @@ impl UdpConnection {
         Ok(())
     }
 
-    // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
-    fn process_send(&mut self, selector: &mut Selector) -> io::Result<()> {
+    fn process_send(&mut self, selector: &mut Selector) {
         match self.write() {
             Ok(_) => (),
             Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => {
                 cx_debug!(target: TAG, self.id, "Spurious event, ignoring")
             }
             Err(err) => {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    // rethrow
-                    return Err(err);
-                }
                 cx_error!(
                     target: TAG,
                     self.id,
@@ -171,7 +166,6 @@ impl UdpConnection {
                 self.close(selector);
             }
         }
-        Ok(())
     }
 
     // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
