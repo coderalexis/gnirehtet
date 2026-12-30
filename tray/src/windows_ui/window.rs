@@ -46,6 +46,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WINDOW_CLASS: &str = "GnirehtetWindow";
+const WM_UPDATE: u32 = WM_APP;
 const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 /// Everything is drawn in memory first, so that it does not flicker.
 const EXTENDED_STYLE: u32 = WS_EX_COMPOSITED | WS_EX_CONTROLPARENT;
@@ -87,6 +88,9 @@ struct Window {
     max_scroll: Cell<i32>,
     /// The control which had the focus when the window was active.
     focus: Cell<HWND>,
+    /// Whether this program is started with the session. It is only read from the registry when it may
+    /// have changed, because the window is updated every second.
+    autostart: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -278,6 +282,14 @@ pub fn open(app: &'static App, page: Option<Page>) {
     }
 }
 
+/// The user changed it from the menu.
+pub fn refresh_autostart() {
+    if let Some(window) = current() {
+        window.read_autostart();
+        window.update();
+    }
+}
+
 /// Display the current values, if the window is open.
 pub fn refresh() {
     if let Some(window) = current() {
@@ -337,6 +349,7 @@ fn create(app: &'static App, page: Page) -> io::Result<()> {
         scroll: Cell::new(0),
         max_scroll: Cell::new(0),
         focus: Cell::new(ptr::null_mut()),
+        autostart: Cell::new(registry::is_autostart_enabled(&app.program)),
     });
     WINDOW.set(Some(window.clone()));
     OPEN.store(true, Ordering::Relaxed);
@@ -385,7 +398,7 @@ impl Window {
             traffic: &traffic,
             panel: &panel,
             pages: &self.pages.borrow(),
-            autostart: registry::is_autostart_enabled(&self.app.program),
+            autostart: self.autostart.get(),
             to_local: &system::to_local_time,
         });
 
@@ -841,11 +854,20 @@ impl Window {
         Some(field)
     }
 
+    /// Return whether it changed.
+    fn read_autostart(&self) -> bool {
+        let enabled = registry::is_autostart_enabled(&self.app.program);
+        self.autostart.replace(enabled) != enabled
+    }
+
     fn apply(&self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
                 Effect::Send(event) => send(self.app, event),
-                Effect::SetAutostart(enabled) => super::set_autostart(self.app, enabled),
+                Effect::SetAutostart(enabled) => {
+                    super::set_autostart(self.app, enabled);
+                    self.read_autostart();
+                }
                 Effect::OpenUrl(url) => system::open_url(&url),
             }
         }
@@ -1099,9 +1121,14 @@ unsafe extern "system" fn window_procedure(
                 if window.find(focused).is_some() {
                     window.focus.set(focused);
                 }
+            } else if window.read_autostart() {
+                // The user may have changed it in the settings of Windows. The window may be activated
+                // while it is being updated: do it later.
+                PostMessageW(handle, WM_UPDATE, 0, 0);
             }
             return DefWindowProcW(handle, message, wparam, lparam);
         }
+        WM_UPDATE => window.update(),
         WM_SETFOCUS => {
             let previous = window.focus.get();
             if window.find(previous).is_some() {

@@ -424,7 +424,7 @@ fn execute_command(app: &'static App, id: usize) {
         ID_QUIT => send(app, Event::Quit),
         ID_AUTOSTART => {
             set_autostart(app, !registry::is_autostart_enabled(&app.program));
-            window::refresh();
+            window::refresh_autostart();
         }
         _ => {}
     }
