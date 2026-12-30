@@ -443,7 +443,7 @@ not support IPv6. v2.6.2 is the last release which includes it. The reports in
 [`docs/benchmarks`](docs/benchmarks) compare both.
 
 [asynchronous I/O]: https://en.wikipedia.org/wiki/Asynchronous_I/O
-[mio]: https://docs.rs/mio/0.6.10/mio/
+[mio]: https://docs.rs/mio/1/mio/
 
 
 ### Command line
@@ -845,16 +845,16 @@ Initially, only the server socket _channel_ is registered.
 Our own [`Selector`][rust/selector] class wraps the
 [`Poll`][mio/Poll] from _mio_ to expose an API accepting event handlers instead
 of low-level [tokens][mio/Token]. The _selector_ instance is created in
-[`Relay`][rust/relay]. The _channels_ are called _"handles"_ in _mio_; they are
+[`Relay`][rust/relay]. The _channels_ are called _"event sources"_ in _mio_; they are
 simply the socket instances themselves ([`TcpListener`][mio/TcpListener],
 [`TcpStream`][mio/TcpStream] and [`UdpSocket`][mio/UdpSocket]). A
 [`Client`][rust/client] is created for every accepted _client_.
 
-[mio/Poll]: https://docs.rs/mio/0.6.10/mio/struct.Poll.html
-[mio/Token]: https://docs.rs/mio/0.6.10/mio/struct.Token.html
-[mio/TcpListener]: https://docs.rs/mio/0.6.10/mio/net/struct.TcpListener.html
-[mio/TcpStream]: https://docs.rs/mio/0.6.10/mio/net/struct.TcpStream.html
-[mio/UdpSocket]: https://docs.rs/mio/0.6.10/mio/net/struct.UdpSocket.html
+[mio/Poll]: https://docs.rs/mio/1/mio/struct.Poll.html
+[mio/Token]: https://docs.rs/mio/1/mio/struct.Token.html
+[mio/TcpListener]: https://docs.rs/mio/1/mio/net/struct.TcpListener.html
+[mio/TcpStream]: https://docs.rs/mio/1/mio/net/struct.TcpStream.html
+[mio/UdpSocket]: https://docs.rs/mio/1/mio/net/struct.UdpSocket.html
 [rust/selector]: relay-rust/src/relay/selector.rs
 [rust/relay]: relay-rust/src/relay/relay.rs
 [rust/client]: relay-rust/src/relay/client.rs
@@ -1099,7 +1099,7 @@ pending data remain to be written to the client buffer. Once some space becomes 
 then _pulls_ the available packets from the `TcpConnection`s, which are _packet
 sources_ ([`PacketSource`][rust/packet-source]).
 
-[mio/reregister]: https://docs.rs/mio/0.6.10/mio/struct.Poll.html#method.reregister
+[mio/reregister]: https://docs.rs/mio/1/mio/struct.Registry.html#method.reregister
 [rust/packet-source]: relay-rust/src/relay/packet\_source.rs
 
 Each side of a connection is closed separately: if the client closes its side, the end
