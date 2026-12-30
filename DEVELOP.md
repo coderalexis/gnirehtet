@@ -264,7 +264,7 @@ Debian):
     sudo apt install gcc-mingw-w64-x86-64
     rustup target add x86_64-pc-windows-gnu
 
-Add the following lines to `~/.cargo/config`:
+Add the following lines to `~/.cargo/config.toml`:
 
     [target.x86_64-pc-windows-gnu]
     linker = "x86_64-w64-mingw32-gcc"
