@@ -138,7 +138,9 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 - Los registros de `autorun` contienen las direcciones de las conexiones: no guardarlos en disco.
 
 ### Relay Rust (`relay-rust/src/`)
-- `main.rs`: CLI y comandos. `cli_args.rs`: argumentos. `execution_error.rs`: códigos de salida.
+- `main.rs`: punto de entrada, códigos de salida y `REQUIRED_APK_VERSION_CODE` (`scripts/release_info.py` la lee ahí). `commands.rs`: tabla de comandos, con sus opciones y su ayuda. `cli_args.rs`: argumentos. `execution_error.rs`: errores de ejecución.
+- `adb_commands.rs` (ejecución de `adb`), `client_commands.rs` (`install`, `start`, `stop`, `tunnel`…), `run_commands.rs` (`run`, `autorun`, `autostart`), `relay_command.rs` (arranque del relay), `status_command.rs`, `journal_command.rs`. Todos registran con la etiqueta `Main`: el icono la usa para interpretar los registros, no cambiarla.
+- `output.rs`: `print!` y similares, que sustituyen a los de la biblioteca estándar en todo el programa: si nadie lee la salida, terminan sin mensaje (código 3 en Windows, `SIGPIPE` en los demás).
 - `adb.rs` (búsqueda de adb), `adb_monitor.rs` (seguimiento de dispositivos), `starting_devices.rs`, `install_adb.rs`, `zip.rs`.
 - `journal.rs` (escritura del registro de uso), `journal_report.rs` (comando `journal`), `json.rs`, `relay/stats.rs` (contadores globales).
 - `live_stats.rs` (`--live-stats`), `ignored_devices.rs` (`--ignore-devices`).
@@ -239,7 +241,7 @@ Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android
 3. `docs/benchmarks/` (qué se midió y cómo) y `docs/releases/README.md` si la tarea es publicar.
 4. Entrada por módulo:
    - Android: `GnirehtetActivity` → `GnirehtetService` → `Forwarder`.
-   - Rust: `main.rs` → `relay/relay.rs` → `relay/client.rs` / `router.rs` → `tcp_connection.rs`.
+   - Rust: `main.rs` → `commands.rs` → `relay/relay.rs` → `relay/client.rs` / `router.rs` → `tcp_connection.rs`.
 5. Las pruebas del área que se va a tocar.
 
 ---
