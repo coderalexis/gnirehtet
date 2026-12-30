@@ -36,7 +36,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Write};
 use std::path::Path;
 use std::process::Child;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -143,13 +143,21 @@ pub fn run(cli: &Cli, directory: &Path) -> io::Result<()> {
     drop(command); // it owns the other end of the pipe
     watch_logs(reader, sender);
 
+    let result = relay_events(&mut child, &receiver);
+    // even on error, otherwise the VPN would remain active without any relay server
+    terminate(&mut child);
+    if let Err(devices) = stop_clients(&cli) {
+        Message::NotStopped(devices).send();
+    }
+    result
+}
+
+/// Return when `gnirehtet autorun` is terminated, or must be.
+fn relay_events(child: &mut Child, receiver: &Receiver<Event>) -> io::Result<()> {
     let mut detector = ActivityDetector::default();
     loop {
         let activity = match receiver.recv_timeout(CHECK_INTERVAL) {
-            Ok(Event::StopRequested) => {
-                interrupt(&mut child)?;
-                break;
-            }
+            Ok(Event::StopRequested) => return Ok(()),
             Ok(Event::Log(line)) => {
                 if let Some(error) = line.error {
                     Message::Error(error).send();
@@ -161,9 +169,10 @@ pub fn run(cli: &Cli, directory: &Path) -> io::Result<()> {
                 false
             }
             Err(RecvTimeoutError::Timeout) => {
-                if child.try_wait()?.is_some() {
+                let result = child.try_wait();
+                if !matches!(result, Ok(None)) {
                     Message::Failed.send();
-                    break;
+                    return result.map(|_| ());
                 }
                 false
             }
@@ -173,11 +182,6 @@ pub fn run(cli: &Cli, directory: &Path) -> io::Result<()> {
             Message::Activity.send();
         }
     }
-
-    if let Err(devices) = stop_clients(&cli) {
-        Message::NotStopped(devices).send();
-    }
-    Ok(())
 }
 
 fn lock(directory: &Path) -> io::Result<File> {
@@ -217,13 +221,18 @@ fn watch_logs(reader: PipeReader, sender: Sender<Event>) {
     });
 }
 
-fn interrupt(child: &mut Child) -> io::Result<()> {
-    if platform::interrupt(child).is_err() || wait_timeout(child, INTERRUPT_TIMEOUT)?.is_none() {
-        // it may be already terminated
-        let _ = child.kill();
-        child.wait()?;
+/// Interrupt the process if it is still running, or kill it if this is not possible.
+fn terminate(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
     }
-    Ok(())
+    if platform::interrupt(child).is_err()
+        || !matches!(wait_timeout(child, INTERRUPT_TIMEOUT), Ok(Some(_)))
+    {
+        // the errors are ignored: stop_clients() checks the result
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 /// Stop the clients once the relay server is terminated. On failure, return the names of the devices.
