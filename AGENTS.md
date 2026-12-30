@@ -148,7 +148,7 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 - `relay/relay.rs` (bucle de eventos con `mio` y `tick`), `relay/selector.rs`, `relay/tunnel_server.rs`, `relay/client.rs` (búferes hacia el cliente), `relay/router.rs`.
 - `relay/tcp_connection.rs` (**una sola lógica TCP para IPv4 e IPv6**), `relay/send_buffer.rs`, `relay/retransmission.rs` (qué hay que reenviar), `relay/udp_connection.rs`, `relay/forced_loss.rs`, `relay/reassembler.rs`, `relay/ping.rs`, `relay/checksum.rs`.
 - `relay/ip_packet.rs`, `ip_packet_buffer.rs`, `ipv4_*.rs`, `ipv6_*.rs`, `tcp_header.rs`, `udp_header.rs`, `transport_header.rs`, `packetizer.rs`.
-- `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias. `tests/install_adb.rs`, `tests/journal.rs`, `tests/status.rs` (con el adb falso `examples/fake-adb.rs`).
+- `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias. `tests/install_adb.rs`, `tests/journal.rs`, `tests/closed_output.rs` (la salida cerrada, en todos los comandos), `tests/status.rs` (con el adb falso `examples/fake-adb.rs`).
 
 ---
 
@@ -226,7 +226,7 @@ Requisitos: JDK 21 o posterior para la aplicación (`JAVA_HOME`), SDK de Android
 ## 9) Sin verificar todavía
 
 - IPv6 hacia Internet real y `-6` en un host con IPv6 (solo probado contra el propio host).
-- El icono de Windows: el inicio con la sesión, el cierre de sesión real y el cable desenchufado mientras está en marcha. Su ventana, con un teléfono (solo se ha usado con el emulador), con ratón y teclado físicos, con un lector de pantalla y en alto contraste. La descarga real de adb desde la guía, el tema claro en las páginas nuevas y los nombres de los menús en español de Samsung y Xiaomi.
+- El icono de Windows: el reinicio del Explorador, el cambio de escala, el refresco de «Iniciar con Windows» y el aviso sin `adb` (pasos en `docs/benchmarks/pendiente-hardware.md`), el inicio con la sesión, el cierre de sesión real y el cable desenchufado mientras está en marcha. Su ventana, con un teléfono (solo se ha usado con el emulador), con ratón y teclado físicos, con un lector de pantalla y en alto contraste. La descarga real de adb desde la guía, el tema claro en las páginas nuevas y los nombres de los menús en español de Samsung y Xiaomi.
 - macOS (se compila en Linux en cada push; nunca ejecutado con un teléfono) y el tráfico de un teléfono con un host ARM64 o Linux.
 - La firma real y la creación del borrador de release; la descarga real de `install-adb`.
 - Android distinto de 13 (teléfono) y 14–15 (emuladores) para la red subyacente; el caso de solo datos móviles.

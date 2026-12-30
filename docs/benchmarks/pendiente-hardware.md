@@ -15,6 +15,8 @@ hecho, y no sustituyen a estas pruebas: el teléfono no deja de recibir corrient
 vuelve a negociar el USB.
 
 - [Sesión en este PC](#sesión-en-este-pc): unos 20 minutos, con el teléfono de siempre.
+- [Icono de Windows](#icono-de-windows): unos 10 minutos, en este PC. Los puntos 1 a 4 no necesitan el
+  teléfono.
 - [Otros equipos y redes](#otros-equipos-y-redes): cuando estén disponibles.
 
 ## Sesión en este PC
@@ -140,6 +142,78 @@ Guardar `cortes.txt`, `relay-run.log` y `relay-autorun.log`, y rellenar una fila
 El corte incluye el tiempo desenchufado o suspendido: anotar también cuánto se esperó. Si algo
 falla, guardar además la salida de `gnirehtet status --json` y de `adb reverse --list` **antes**
 de arreglarlo.
+
+## Icono de Windows
+
+Comprueba los cambios del 30-dic-2026 en el icono: solo tienen pruebas de su lógica, no se han visto en
+un escritorio. Estado: **pendiente**.
+
+Preparación: `gnirehtet-tray.exe` compilado desde `master`, en la misma carpeta que `gnirehtet.exe` y
+`gnirehtet.apk`. Elegir «Salir» en el menú del icono anterior antes de abrir el nuevo: solo puede haber
+uno. Usa los ajustes de siempre.
+
+### 1. Reiniciar el Explorador de Windows (2 min)
+
+Cierra las ventanas de carpetas y la barra de tareas desaparece un momento: guardar antes el trabajo.
+
+1. Abrir el Administrador de tareas (`Ctrl+Mayús+Esc`), buscar «Explorador de Windows» y elegir
+   «Reiniciar».
+2. Esperar unos segundos y buscar el icono junto al reloj (puede estar detrás de la flecha `^`).
+
+Qué debe pasar: el icono vuelve solo, **una sola vez**, con el mismo estado. El clic abre la ventana y
+el clic derecho, el menú.
+
+### 2. Cambiar la escala de la pantalla (2 min)
+
+Windows puede anunciar una barra de tareas nueva aunque el icono siga existiendo. Antes, el programa
+habría intentado añadirlo cada 2 segundos sin fin (deducido del código, nunca observado).
+
+1. En Configuración → Sistema → Pantalla, cambiar la escala (por ejemplo, de 100 % a 125 %).
+2. Comprobar el icono, su menú y la ventana. Restaurar la escala y volver a comprobarlo.
+
+Qué debe pasar: un solo icono, nítido, cuyo clic y cuyo menú siguen funcionando.
+
+### 3. «Iniciar con Windows» (2 min)
+
+La ventana ya no lee este valor cada segundo, sino al abrirse, al activarse y al cambiarlo.
+
+1. Abrir Ajustes en la ventana y cambiar «Iniciar con Windows».
+2. Con la ventana abierta, cambiarlo desde el menú del icono.
+3. Dejarlo como estaba.
+
+Qué debe pasar: el interruptor de la ventana cambia al momento en los dos casos, y el menú muestra lo
+mismo.
+
+### 4. Tema y aviso sin `adb` (3 min)
+
+1. Con la ventana abierta, cambiar el modo de las aplicaciones entre claro y oscuro (Configuración →
+   Personalización → Colores). La ventana debe cambiar sin cerrarla. Restaurarlo.
+2. «Salir» del icono. En PowerShell, desde la carpeta del programa, abrirlo con un `adb` que no existe y
+   con otros ajustes:
+
+       $env:ADB = 'C:\no-existe\adb.exe'; $env:GNIREHTET_TRAY_DIR = "$env:TEMP\gnirehtet-prueba"
+       .\gnirehtet-tray.exe
+
+3. Se abre la guía: pulsar `Esc` para ir a la página principal.
+4. «Salir», cerrar esa ventana de PowerShell (las variables solo existen en ella) y borrar
+   `%TEMP%\gnirehtet-prueba`.
+
+Qué debe pasar: en «Dispositivos» pone «No se pueden comprobar los dispositivos», y no que no hay
+ninguno conectado.
+
+### 5. Con el teléfono (2 min)
+
+1. Abrir el icono con normalidad, enchufar el teléfono y elegir «Conectar».
+2. Abrir una página web en el teléfono y mirar las velocidades en la ventana.
+3. «Desconectar».
+
+Qué debe pasar: el icono pasa a verde, hay Internet por el PC y, al desconectar, desaparece la llave de
+la VPN del teléfono.
+
+### Qué anotar
+
+La versión de Windows y, por cada punto, si pasó. Si algo falla: qué se veía, y si se arregla al salir y
+volver a abrir el programa.
 
 ## Otros equipos y redes
 

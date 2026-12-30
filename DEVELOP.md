@@ -1285,6 +1285,7 @@ handles the network, and does not check anything itself**: it executes `gnirehte
 | `window_model.rs` | content of the window, as a list of items |
 | `texts.rs` | all the texts, in English and Spanish |
 | `settings.rs`, `ignored_devices.rs`, `autostart.rs` | settings, devices switched off, command started with the session |
+| `notification_icon.rs` | how to add the icon to the notification area |
 | `icon.rs`, `canvas.rs` | drawing of the icons, of the buttons and of the switches |
 | `platform/` | what depends on the system: consoles, jobs, interruption |
 | `windows_ui.rs`, `windows_ui/*.rs` | icon, menu, notifications, window, registry, language and time zone, only on Windows |
@@ -1343,12 +1344,28 @@ in memory first (`WS_EX_COMPOSITED`), to avoid flickering when the speeds change
 scale of its screen, the light or dark mode of the applications and the high contrast. If it is
 higher than the screen, then it scrolls.
 
+The window is updated every second while it is connected, so nothing must be read from the
+registry at this time. The theme is only read when Windows announces a change, and _Start with
+Windows_ when the window is opened or activated (it may have been changed elsewhere) and when it is
+changed by the program.
+
+If `adb` does not work, the list of the devices in the report of `status` is empty, but this does not mean
+that no device is connected: the window displays that they cannot be checked.
+
 The speeds are always received while it is connected, because the totals are necessary as soon
 as the window is opened. If the window is closed, they are not displayed.
 
 The problems which are expected are hidden: the ones that _Connect_ fixes while it is
 disconnected, the ones of a device during the 20 seconds necessary to connect it, and the ones of
 the devices which are switched off.
+
+
+### Icon after a restart of the taskbar
+
+When Windows announces a new taskbar (message `TaskbarCreated`), the icon must be added again. But
+it may still exist, for example if only the scale of the screen changed. In that case, adding it always
+fails. So `notification_icon.rs` first tries to modify it, then to add it, and the program only tries
+again 2 seconds later if both fail.
 
 
 ### Setup guide
