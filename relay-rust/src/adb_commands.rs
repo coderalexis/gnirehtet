@@ -22,7 +22,7 @@ use crate::execution_error::{Cmd, CommandExecutionError, ProcessIoError, Process
 use crate::process_timeout;
 use crate::TAG;
 use std::io;
-use std::process;
+use std::process::{Command, ExitStatus, Output};
 
 fn create_adb_args<S: Into<String>>(serial: Option<&str>, args: Vec<S>) -> Vec<String> {
     let mut command = Vec::<String>::new();
@@ -36,27 +36,13 @@ fn create_adb_args<S: Into<String>>(serial: Option<&str>, args: Vec<S>) -> Vec<S
     command
 }
 
+/// Execute adb, which prints its output directly.
 pub fn exec_adb<S: Into<String>>(
     serial: Option<&str>,
     args: Vec<S>,
 ) -> Result<(), CommandExecutionError> {
-    let adb_args = create_adb_args(serial, args);
-    let adb = adb::find()?.path.display().to_string();
-    debug!(target: TAG, "Execute: {:?} {:?}", adb, adb_args);
-    match process::Command::new(&adb).args(&adb_args[..]).status() {
-        Ok(exit_status) => {
-            if exit_status.success() {
-                Ok(())
-            } else {
-                let cmd = Cmd::new(adb, adb_args);
-                Err(ProcessStatusError::new(cmd, exit_status).into())
-            }
-        }
-        Err(err) => {
-            let cmd = Cmd::new(adb, adb_args);
-            Err(ProcessIoError::new(cmd, err).into())
-        }
-    }
+    execute_adb(serial, args, |command| command.status(), |status| *status)?;
+    Ok(())
 }
 
 /// Execute adb and return what it printed on its standard output.
@@ -64,37 +50,54 @@ pub fn adb_output<S: Into<String>>(
     serial: Option<&str>,
     args: Vec<S>,
 ) -> Result<String, CommandExecutionError> {
-    adb_output_with(serial, args, |command| command.output())
+    execute_adb(
+        serial,
+        args,
+        |command| command.output(),
+        |output| output.status,
+    )
+    .map(to_text)
 }
 
 /// Same as `adb_output()`, but give up if adb does not answer.
 ///
 /// This is only for the command `status`, which must always print its report.
 pub fn query_adb(serial: Option<&str>, args: &[&str]) -> Result<String, CommandExecutionError> {
-    adb_output_with(serial, args.to_vec(), |command| {
-        process_timeout::output(command, checks::ADB_TIMEOUT)
-    })
+    execute_adb(
+        serial,
+        args.to_vec(),
+        |command| process_timeout::output(command, checks::ADB_TIMEOUT),
+        |output| output.status,
+    )
+    .map(to_text)
 }
 
-fn adb_output_with<S, F>(
+fn to_text(output: Output) -> String {
+    String::from_utf8_lossy(&output.stdout[..]).into_owned()
+}
+
+/// Execute adb by calling `execute`, and return its result if the exit status is a success.
+fn execute_adb<S, T, F>(
     serial: Option<&str>,
     args: Vec<S>,
     execute: F,
-) -> Result<String, CommandExecutionError>
+    get_status: fn(&T) -> ExitStatus,
+) -> Result<T, CommandExecutionError>
 where
     S: Into<String>,
-    F: FnOnce(&mut process::Command) -> io::Result<process::Output>,
+    F: FnOnce(&mut Command) -> io::Result<T>,
 {
     let args = create_adb_args(serial, args);
     let adb = adb::find()?.path.display().to_string();
     debug!(target: TAG, "Execute: {:?} {:?}", adb, args);
-    match execute(process::Command::new(&adb).args(&args[..])) {
-        Ok(output) => {
-            if output.status.success() {
-                Ok(String::from_utf8_lossy(&output.stdout[..]).into_owned())
+    match execute(Command::new(&adb).args(&args[..])) {
+        Ok(result) => {
+            let status = get_status(&result);
+            if status.success() {
+                Ok(result)
             } else {
                 let cmd = Cmd::new(adb, args);
-                Err(ProcessStatusError::new(cmd, output.status).into())
+                Err(ProcessStatusError::new(cmd, status).into())
             }
         }
         Err(err) => {
