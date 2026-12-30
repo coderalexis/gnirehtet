@@ -26,6 +26,8 @@ import java.net.UnknownHostException;
 
 public class CIDR implements Parcelable {
 
+    private static final String TAG = CIDR.class.getSimpleName();
+
     private InetAddress address;
     private int prefixLength;
 
@@ -61,10 +63,10 @@ public class CIDR implements Parcelable {
             checkRoute(address, prefix);
             return new CIDR(address, prefix);
         } catch (IllegalArgumentException e) {
-            Log.e("Error", e.getMessage(), e);
+            Log.e(TAG, e.getMessage(), e);
             throw new InvalidCIDRException(cidr, e);
         } catch (Throwable e) {
-            Log.e("Error", e.getMessage(), e);
+            Log.e(TAG, e.getMessage(), e);
             throw e;
         }
     }
