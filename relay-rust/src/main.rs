@@ -927,11 +927,10 @@ fn cmd_status(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
     print_check(&checks::relay(status::is_listening(port), port));
 
     if device_connected {
-        if let Some(tun) = query(serial, &["shell", "ip", "addr", "show", "tun0"]) {
-            print_check(&checks::vpn(
-                tun.contains("10.0.0.2"),
-                tun.contains("fd00::2"),
-            ));
+        if let Some(ip_addr) = query(serial, &["shell", "ip", "addr"]) {
+            let vpn = status::parse_vpn(&ip_addr);
+            let ipv6 = vpn.as_ref().is_some_and(|vpn| vpn.ipv6);
+            print_check(&checks::vpn(vpn.is_some(), ipv6));
         }
     }
 

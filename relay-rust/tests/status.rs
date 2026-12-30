@@ -89,6 +89,20 @@ fn everything_answers() {
     assert!(!report.contains(TIMEOUT_MESSAGE));
 }
 
+/// The name of the interface depends on the other VPNs.
+#[test]
+fn vpn_on_another_interface() {
+    let variables = [("FAKE_ADB_TUN", "tun1")];
+    let report = status(&[], &variables);
+    assert!(
+        report.contains("[ OK ] The VPN is active on the device\n"),
+        "{}",
+        report
+    );
+    let report = status(&["--json"], &variables);
+    assert!(report.contains("\"active\": true"), "{}", report);
+}
+
 /// The other checks are still executed, and the client is not supposed to be missing.
 #[test]
 fn text_with_a_command_which_hangs() {
