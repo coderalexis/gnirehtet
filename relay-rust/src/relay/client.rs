@@ -258,7 +258,10 @@ impl Client {
 
     fn close(&mut self, selector: &mut Selector) {
         self.closed = true;
-        selector.deregister(&mut self.stream, self.token).unwrap();
+        if let Err(err) = selector.deregister(&mut self.stream, self.token) {
+            // do not panic, this can happen in mio (see the TCP and UDP connections)
+            warn!(target: TAG, "Fail to deregister client: {:?}", err);
+        }
         // shutdown only (there is no close), the socket will be closed on drop
         if self.stream.shutdown(Shutdown::Both).is_err() {
             warn!(target: TAG, "Cannot shutdown client socket");
@@ -522,6 +525,23 @@ mod tests {
             channel.send_to_client(&mut selector, packet)
         });
         assert!(control > 64_000, "{}", control);
+    }
+
+    #[test]
+    fn close_even_if_the_stream_cannot_be_deregistered() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connect = || TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut selector = Selector::create().unwrap();
+        let closed = Rc::new(std::cell::Cell::new(false));
+        let closed2 = closed.clone();
+        let on_closed = Box::new(move |_: &Client| closed2.set(true));
+        let client = Client::create(0, &mut selector, connect(), on_closed).unwrap();
+        let mut client = client.borrow_mut();
+        // the poll does not know this one
+        client.stream = connect();
+        client.close(&mut selector);
+        assert!(client.closed);
+        assert!(closed.get());
     }
 
     #[test]
