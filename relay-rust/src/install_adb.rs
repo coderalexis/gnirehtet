@@ -21,10 +21,11 @@
 //! multiply the size of the executable, only for this command.
 
 use crate::adb::{self, Adb, PLATFORM_TOOLS, PLATFORM_TOOLS_PAGE};
+use crate::output;
 use crate::zip::ZipArchive;
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,6 +80,8 @@ pub fn install(yes: bool) -> Result<(), String> {
         return Err(String::from("cancelled, nothing has been installed"));
     }
 
+    // do not stop in the middle of the installation
+    output::ignore_closed();
     // Not before the confirmation, which must be interrupted immediately. The tools which download the
     // file also receive the signal.
     let _ = ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed));
@@ -177,7 +180,7 @@ fn describe(url: &str, destination: &Path, current: Option<&Adb>, official: bool
 
 fn confirm<R: BufRead>(input: &mut R) -> io::Result<bool> {
     print!("Continue? [y/N] ");
-    io::stdout().flush()?;
+    output::flush();
     let mut answer = String::new();
     if input.read_line(&mut answer)? == 0 {
         // end of file, for example if it is executed by a script: use --yes in that case
@@ -448,6 +451,7 @@ mod tests {
     use crate::adb::Source;
     use crate::test_utils::TempDir;
     use crate::zip::tests::create_archive;
+    use std::io::Write;
     use std::io::{BufReader, Read};
     use std::net::TcpListener;
 

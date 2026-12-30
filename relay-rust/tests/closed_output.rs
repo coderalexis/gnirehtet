@@ -1,0 +1,136 @@
+/*
+ * Copyright (C) 2017 Genymobile
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+//! Execute the actual program while nobody reads its output, like with `gnirehtet status | head -1`.
+
+use std::env;
+use std::io::{self, Read};
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy, Debug)]
+enum Closed {
+    Stdout,
+    Stderr,
+}
+
+/// Return the exit status and what is printed on the other output.
+fn execute(args: &[&str], closed: Closed) -> (ExitStatus, String) {
+    let program = Path::new(env!("CARGO_BIN_EXE_gnirehtet"));
+    let adb = program
+        .with_file_name("examples")
+        .join(format!("fake-adb{}", env::consts::EXE_SUFFIX));
+    assert!(adb.is_file(), "execute 'cargo build --example fake-adb'");
+    let (reader, writer) = io::pipe().unwrap();
+    drop(reader);
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .env("ADB", adb)
+        .env(
+            "GNIREHTET_JOURNAL",
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join("closed-output"),
+        )
+        // never used: the program must not go so far
+        .env("GNIREHTET_TEST_ADB_URL", "http://127.0.0.1:1")
+        .stdin(Stdio::null());
+    match closed {
+        Closed::Stdout => command.stdout(writer).stderr(Stdio::piped()),
+        Closed::Stderr => command.stderr(writer).stdout(Stdio::piped()),
+    };
+    let mut child = command.spawn().unwrap();
+    drop(command);
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            panic!("{:?} is still running", args);
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let mut other = String::new();
+    match closed {
+        Closed::Stdout => child.stderr.take().unwrap().read_to_string(&mut other),
+        Closed::Stderr => child.stdout.take().unwrap().read_to_string(&mut other),
+    }
+    .unwrap();
+    (status, other)
+}
+
+#[cfg(unix)]
+fn is_expected(status: ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal() == Some(13) // SIGPIPE
+}
+
+#[cfg(not(unix))]
+fn is_expected(status: ExitStatus) -> bool {
+    status.code() == Some(3)
+}
+
+#[test]
+fn terminate_silently() {
+    // the other tests may use it later, but the program does not listen on it for long
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|listener| listener.local_addr())
+        .unwrap()
+        .port()
+        .to_string();
+    let port = port.as_str();
+    let stdout: &[&[&str]] = &[
+        &["status", "-d", "192.0.2.1"],
+        &["status", "--json", "-d", "192.0.2.1"],
+        &["journal"],
+        &["journal", "--json"],
+        &["install-adb"],
+        &["install-adb", "-y"],
+        // only logs
+        &["install"],
+        &["uninstall"],
+        &["reinstall"],
+        &["start"],
+        &["stop"],
+        &["restart"],
+        &["-v", "tunnel"],
+        &["relay", "-p", port],
+        &["run", "-p", port],
+        &["autorun", "-p", port],
+        &["-v", "autostart"],
+    ];
+    let stderr: &[&[&str]] = &[&[], &["--help"], &["status", "--bad"], &["tunnel"]];
+    let stdout = stdout.iter().map(|args| (*args, Closed::Stdout));
+    let stderr = stderr.iter().map(|args| (*args, Closed::Stderr));
+    for (args, closed) in stdout.chain(stderr) {
+        let (status, other) = execute(args, closed);
+        assert!(
+            is_expected(status),
+            "{:?} {:?}: {} {}",
+            args,
+            closed,
+            status,
+            other
+        );
+        assert_eq!("", other, "{:?}", args);
+    }
+}

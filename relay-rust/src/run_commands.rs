@@ -26,6 +26,7 @@ use crate::ignored_devices;
 use crate::journal_command::{
     is_journal_requested, record_error, start_journal, stop_journal_on_ctrlc,
 };
+use crate::output;
 use crate::relay_command::{check_port_available, cmd_relay, start_live_stats};
 use crate::starting_devices::StartingDevices;
 use crate::status::{self, Device};
@@ -58,6 +59,8 @@ pub fn cmd_run(serial: Option<&str>, options: &StartOptions) -> Result<(), Comma
 
     let ctrlc_serial = serial.map(String::from);
     ctrlc::set_handler(move || {
+        // Ctrl+C also terminates the program which reads the output, if any
+        output::ignore_closed();
         info!(target: TAG, "Interrupted");
         // stopping the client may take some time, or fail
         journal::stop(StopReason::Interrupted);

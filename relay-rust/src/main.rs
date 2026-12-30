@@ -20,6 +20,10 @@ extern crate ctrlc;
 extern crate log;
 extern crate relaylib;
 
+// its macros are used by the other modules
+#[macro_use]
+mod output;
+
 mod adb;
 mod adb_commands;
 mod adb_monitor;

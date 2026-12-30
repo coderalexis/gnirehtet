@@ -539,10 +539,15 @@ for example `./gnirehtet run -s 0123456789abcdef` and
 | 0 | success (also after _Ctrl+C_ during `run`, or during `autorun` and `relay` if the [usage journal](#usage-journal) is enabled) |
 | 1 | the command does not exist |
 | 2 | the arguments are invalid |
-| 3 | the execution failed (`adb` is not found or fails, the port is not available, `install-adb` is cancelled...), or an unexpected error occurred |
+| 3 | the execution failed (`adb` is not found or fails, the port is not available, `install-adb` is cancelled...), the output is closed before its end (on Windows), or an unexpected error occurred |
 
 `status` and `status --json` return 0 whenever they have printed their report, even
 if something does not work: read the report to know it.
+
+If the program which reads the output stops before the end (for example with
+`gnirehtet status | head -1`), then `gnirehtet` terminates without any message: with
+the code 3 on Windows, killed by the signal `SIGPIPE` on the other systems, as usual
+(the shells report it as 141).
 
 
 ### IPv6
