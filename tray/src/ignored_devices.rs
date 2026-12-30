@@ -19,6 +19,7 @@
 //! They are written to a file which is read by `gnirehtet autorun --ignore-devices` whenever a device
 //! is detected, so `autorun` does not have to be started again.
 
+use crate::settings::write_file;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -44,15 +45,12 @@ pub fn load(directory: &Path) -> io::Result<BTreeSet<String>> {
 }
 
 pub fn save(directory: &Path, serials: &BTreeSet<String>) -> io::Result<()> {
-    fs::create_dir_all(directory)?;
     let content: String = serials
         .iter()
         .map(|serial| format!("{}\n", serial))
         .collect();
-    // never let gnirehtet read a truncated file
-    let temporary = directory.join(format!("{}.tmp", FILE_NAME));
-    fs::write(&temporary, content)?;
-    fs::rename(temporary, path(directory))
+    // gnirehtet may read it at any time
+    write_file(directory, FILE_NAME, &content)
 }
 
 #[cfg(test)]

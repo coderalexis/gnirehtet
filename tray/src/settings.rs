@@ -91,6 +91,14 @@ impl LanguageChoice {
     }
 }
 
+/// Write a file of the directory of the settings, which never contains a part of the content only.
+pub fn write_file(directory: &Path, name: &str, content: &str) -> io::Result<()> {
+    fs::create_dir_all(directory)?;
+    let temporary = directory.join(format!("{}.tmp", name));
+    fs::write(&temporary, content)?;
+    fs::rename(temporary, directory.join(name))
+}
+
 /// The options of a connection, as the user wrote them: only `gnirehtet` knows whether they are valid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -183,11 +191,7 @@ impl Settings {
     }
 
     pub fn save(&self, directory: &Path) -> io::Result<()> {
-        fs::create_dir_all(directory)?;
-        // never leave a truncated file
-        let temporary = directory.join(format!("{}.tmp", FILE_NAME));
-        fs::write(&temporary, self.to_text())?;
-        fs::rename(temporary, directory.join(FILE_NAME))
+        write_file(directory, FILE_NAME, &self.to_text())
     }
 
     /// The first version only wrote `connect`: the missing values are the ones which do not change its
