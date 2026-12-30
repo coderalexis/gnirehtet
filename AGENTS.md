@@ -100,7 +100,8 @@ gnirehtet install-adb [-y]
 - `--journal` activa el registro de uso (apagado por defecto): eventos y contadores por minuto en un archivo local, que `journal` resume. **Nunca** debe contener direcciones, puertos, nombres ni números de serie: por eso `journal.rs` no acepta textos, solo números y constantes. Formato en `DEVELOP.md`.
 - `--live-stats` (contadores cada segundo, en JSON) y `--ignore-devices` (archivo de números de serie que `autorun` y `autostart` no arrancan, releído en cada detección) existen para el icono de Windows. Formatos en `DEVELOP.md`.
 - `autorun --check-options` solo valida las demás opciones (código 0 sin salida, o el error y código 2). Lo usa el icono para no duplicar las reglas.
-- Los mensajes de `status` y sus soluciones están solo en `checks.rs`, para el informe de texto y el JSON.
+- Los mensajes de `status` y sus soluciones están solo en `checks.rs`, para el informe de texto y el JSON. Cada problema del JSON lleva un `code` estable y sus valores en `args`, para que el icono lo traduzca: no cambiar los existentes. Al añadir uno, añadirlo también a `testdata/status/problem-codes.txt` y a `PROBLEMS` en `tray/src/texts.rs` (si falta, fallan las pruebas) y a la tabla de `DEVELOP.md`.
+- Solo las órdenes de `adb` de `status` tienen un tiempo máximo (10 s, `process_timeout.rs`); las demás, como `install`, esperan lo necesario.
 - `run` restablece el túnel cuando el dispositivo vuelve (cable, reinicio de adb); `autorun` además arranca la VPN en cada dispositivo que aparece y espera a que termine de arrancar y se desbloquee.
 - Con varios dispositivos, `run` sin serie falla y lista los disponibles; ningún comando debe afectar a otro dispositivo.
 - `adb` se busca en: variable `ADB`, carpeta del programa (y su `platform-tools`), `PATH`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, ubicación habitual del SDK. `install-adb` descarga las platform-tools de Google tras pedir confirmación.
@@ -126,7 +127,7 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 ### Icono de Windows (`tray/src/`)
 - `machine.rs` (estados y decisiones, sin efectos), `controller.rs` (los ejecuta), `supervisor.rs` (ejecuta `autorun` y lo para todo), `cli.rs`, `status.rs`, `log_events.rs`, `traffic.rs` (velocidades), `ignored_devices.rs` (dispositivos apagados), `window_model.rs` (contenido de la ventana), `pages.rs` (página actual, formulario y órdenes), `guide.rs` (paso de la guía), `journal.rs` (resumen del diario), `settings.rs`, `reason.rs` (motivos sin texto), `texts.rs` (**todos** los textos, en inglés y español). `windows_ui.rs` y `windows_ui/window.rs`: solo la interfaz.
 - La ventana usa controles estándar de Win32 (teclado y lectores de pantalla) y no debe tener lógica: lo que muestra se decide y se prueba en `window_model.rs` y `machine.rs`. Durante las llamadas a Win32 no puede haber nada prestado (`RefCell`): el sistema envía mensajes dentro de ellas.
-- Textos: cada línea de `texts.rs` lleva los dos idiomas; no guardar textos ya traducidos en el estado (usar `Reason`). Los mensajes del CLI no se traducen: se muestran tal cual, presentados como el mensaje original.
+- Textos: cada línea de `texts.rs` lleva los dos idiomas; no guardar textos ya traducidos en el estado (usar `Reason`). El CLI está solo en inglés, pero los problemas y soluciones de `status --json` se muestran en español a partir de su `code` (tabla `PROBLEMS`), nunca comparando el texto en inglés; si el `code` no se conoce, se muestra el texto original. Los demás mensajes del CLI (errores del registro, validación de ajustes, `install-adb`) se muestran tal cual, presentados como el mensaje original.
 - La guía avanza sola con `status --json`; no añadir pasos que el usuario tenga que confirmar. Las rutas de menús de los teléfonos necesitan una fuente (están en `DEVELOP.md`); si no la hay, describirlas sin precisar.
 - `install-adb` nunca se acepta sin un clic del usuario después de ver la dirección, el destino y la licencia.
 - Los ajustes de conexión se validan con `autorun --check-options` y nunca cortan la conexión sin confirmación. Al añadir una clave a `settings.txt`, un archivo antiguo sin ella debe seguir funcionando.
@@ -141,11 +142,11 @@ El relay solo instala el APK si su `versionCode` difiere de `REQUIRED_APK_VERSIO
 - `adb.rs` (búsqueda de adb), `adb_monitor.rs` (seguimiento de dispositivos), `starting_devices.rs`, `install_adb.rs`, `zip.rs`.
 - `journal.rs` (escritura del registro de uso), `journal_report.rs` (comando `journal`), `json.rs`, `relay/stats.rs` (contadores globales).
 - `live_stats.rs` (`--live-stats`), `ignored_devices.rs` (`--ignore-devices`).
-- `status.rs`, `checks.rs` (textos de `status`), `status_report.rs`, `system_dns.rs`, `ipv6.rs` (activación y comprobación de salida IPv6), `routes.rs` (validación).
+- `status.rs`, `checks.rs` (textos de `status`), `status_report.rs`, `process_timeout.rs`, `system_dns.rs`, `ipv6.rs` (activación y comprobación de salida IPv6), `routes.rs` (validación).
 - `relay/relay.rs` (bucle de eventos con `mio` y `tick`), `relay/selector.rs`, `relay/tunnel_server.rs`, `relay/client.rs` (búferes hacia el cliente), `relay/router.rs`.
 - `relay/tcp_connection.rs` (**una sola lógica TCP para IPv4 e IPv6**), `relay/send_buffer.rs`, `relay/retransmission.rs` (qué hay que reenviar), `relay/udp_connection.rs`, `relay/forced_loss.rs`, `relay/reassembler.rs`, `relay/ping.rs`, `relay/checksum.rs`.
 - `relay/ip_packet.rs`, `ip_packet_buffer.rs`, `ipv4_*.rs`, `ipv6_*.rs`, `tcp_header.rs`, `udp_header.rs`, `transport_header.rs`, `packetizer.rs`.
-- `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias. `tests/install_adb.rs`, `tests/journal.rs`.
+- `tests/packets.rs`: pruebas a nivel de paquete con sockets reales, para las dos familias. `tests/install_adb.rs`, `tests/journal.rs`, `tests/status.rs` (con el adb falso `examples/fake-adb.rs`).
 
 ---
 

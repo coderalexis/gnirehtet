@@ -16,9 +16,10 @@
 
 //! All the texts displayed by this program, in every language.
 //!
-//! The commands of `gnirehtet` are not translated: see [`problem_summary`] for how their messages are
-//! displayed.
+//! The commands of `gnirehtet` are only in English, but the problems reported by `gnirehtet status` are
+//! translated here: see [`translate_problem`].
 
+use crate::status::Problem;
 use std::fmt::Display;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +100,7 @@ tables! {
     selected: "{0} (selected)", "{0} (seleccionado)";
     original_message: "gnirehtet says: {0}", "Mensaje original de gnirehtet, en inglés: {0}";
 
-    // summary of the problems reported by the command line
+    // summary of the problems reported by the command line which are not in PROBLEMS
     summary_adb: "adb is missing or does not work", "Falta adb o no funciona";
     summary_device: "No device is available", "No hay ningún dispositivo disponible";
     summary_relay: "The relay server does not answer", "El servidor de gnirehtet no responde";
@@ -245,6 +246,30 @@ tables! {
     command_failed: "gnirehtet {0} failed ({1})", "gnirehtet {0} falló ({1})";
 }
 
+/// The problems reported by `gnirehtet status`, in Spanish: the `code`, the message and the hint, which
+/// may be empty. `{0}`, `{1}`... are replaced by `args`. The original texts are the English ones (see
+/// `checks.rs`).
+const PROBLEMS: &[(&str, &str, &str)] = &[
+    ("adb_not_found", "No se encuentra adb en este equipo", "Abre la guía de instalación para obtenerlo, o ejecuta `gnirehtet install-adb`"),
+    ("adb_variable_invalid", "No se encuentra adb: la variable de entorno ADB contiene «{0}», que no es un programa", "Corrígela, o quítala para que adb se busque en los sitios habituales"),
+    ("adb_failed", "adb devolvió un error: {0}", ""),
+    ("adb_timeout", "adb no respondió en {0} segundos", "Desenchufa el teléfono y vuelve a enchufarlo, o reinicia adb con `adb kill-server`"),
+    ("no_device", "No hay ningún teléfono disponible", "Revisa el cable USB y que la depuración por USB esté activada (consulta `adb devices`)"),
+    ("device_unauthorized", "El teléfono todavía no acepta este equipo", "Acepta la solicitud de depuración por USB en el teléfono"),
+    ("device_offline", "El teléfono está detectado, pero no responde (estado «offline»)", "Desenchúfalo y vuelve a enchufarlo"),
+    ("device_no_permissions", "Este equipo no tiene permiso para usar el teléfono", ""),
+    ("device_not_found", "adb no encuentra este teléfono", ""),
+    ("device_state", "El teléfono no se puede usar: su estado es «{0}»", ""),
+    ("device_no_answer", "El teléfono no responde a adb", "Desenchúfalo y vuelve a enchufarlo"),
+    ("client_not_installed", "La aplicación no está instalada en el teléfono", "Ejecuta `gnirehtet install`"),
+    ("client_version", "La aplicación del teléfono tiene el código de versión {0} (se espera el {1})", "Ejecuta `gnirehtet install`"),
+    ("tunnel_missing", "El túnel no está configurado (se pierde al desenchufar el teléfono)", "Ejecuta `gnirehtet tunnel`"),
+    ("tunnel_port", "El túnel apunta al puerto {0} en lugar del puerto {1}", "Ejecuta `gnirehtet tunnel` (con la misma opción -p que el servidor)"),
+    ("relay_not_listening", "El servidor de gnirehtet no escucha en el puerto {0}", "Ejecuta `gnirehtet relay` (o `gnirehtet run`) y déjalo abierto"),
+    ("vpn_inactive", "La VPN no está activa en el teléfono", "Ejecuta `gnirehtet start` y acepta la solicitud de conexión en el teléfono"),
+    ("dns_no_answer", "El servidor DNS {0} no responde desde este equipo", "Puede estar bloqueado en esta red: indica en los ajustes servidores DNS accesibles (opción -d)"),
+];
+
 pub const NAME: &str = "gnirehtet";
 /// Displayed instead of an unknown value.
 pub const UNKNOWN: &str = "–";
@@ -300,11 +325,27 @@ pub fn fill(template: &str, values: &[&dyn Display]) -> String {
     text
 }
 
-/// What a problem reported by the command line is about.
+/// Return the message and the hint in the current language.
 ///
-/// The messages of the command line are more precise, but they are in English. So, in another language,
-/// this summary is displayed first, then the original message, which is introduced as such. In
-/// English, the original message is sufficient.
+/// Return `None` if the original ones must be displayed: in English, or if the problem is not known
+/// (it is reported by a more recent version of the command line).
+pub fn translate_problem(problem: &Problem) -> Option<(String, Option<String>)> {
+    if language() == Language::English {
+        return None;
+    }
+    let (_, message, hint) = PROBLEMS.iter().find(|(code, ..)| *code == problem.code)?;
+    if message.matches('{').count() != problem.args.len() {
+        return None;
+    }
+    let args: Vec<_> = problem.args.iter().map(|arg| arg as &dyn Display).collect();
+    let hint = Some(hint.to_string()).filter(|hint| !hint.is_empty());
+    Some((fill(message, &args), hint))
+}
+
+/// What a problem reported by the command line is about, if it is not translated.
+///
+/// In another language than English, this summary is displayed first, then the original message, which
+/// is introduced as such. In English, the original message is sufficient.
 pub fn problem_summary(id: &str) -> Option<&'static str> {
     if language() == Language::English {
         return None;
@@ -438,6 +479,49 @@ mod tests {
             "range",
         ];
         assert_eq!(expected[..], same[..]);
+    }
+
+    /// The tests of the command line check that this file contains all the possible problems.
+    #[test]
+    fn all_problems_are_translated() {
+        let expected: BTreeSet<_> = include_str!("../../testdata/status/problem-codes.txt")
+            .lines()
+            .map(String::from)
+            .collect();
+        let actual: BTreeSet<_> = PROBLEMS
+            .iter()
+            .map(|(code, message, _)| format!("{} {}", code, placeholders(message).len()))
+            .collect();
+        assert_eq!(expected, actual);
+        assert_eq!(expected.len(), PROBLEMS.len());
+        for (code, message, hint) in PROBLEMS {
+            for (i, placeholder) in placeholders(message).iter().enumerate() {
+                assert_eq!(i.to_string(), *placeholder, "{}", code);
+            }
+            assert!(!message.is_empty() && !hint.contains('{'), "{}", code);
+        }
+    }
+
+    #[test]
+    fn translate_problems() {
+        let mut problem = Problem {
+            code: "adb_timeout".to_string(),
+            args: vec!["10".to_string()],
+            ..Problem::default()
+        };
+        assert_eq!(None, translate_problem(&problem));
+        set_language(Language::Spanish);
+        let (message, hint) = translate_problem(&problem).unwrap();
+        assert_eq!("adb no respondió en 10 segundos", message);
+        assert_eq!(
+            "Desenchufa el teléfono y vuelve a enchufarlo, o reinicia adb con `adb kill-server`",
+            hint.unwrap()
+        );
+        // the original message must be displayed
+        problem.args.clear();
+        assert_eq!(None, translate_problem(&problem));
+        problem.code = "added_later".to_string();
+        assert_eq!(None, translate_problem(&problem));
     }
 
     #[test]

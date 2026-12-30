@@ -247,20 +247,32 @@ fn main_page(items: &mut Items, content: &Content) {
     items.button("open-journal", t.journal, journal, false, true);
 }
 
-fn add_problem(items: &mut Items, index: usize, problem: &ProblemView) {
-    let about = |text: &str| match &problem.device {
+fn add_problem(items: &mut Items, index: usize, view: &ProblemView) {
+    let problem = &view.problem;
+    let about = |text: &str| match &view.device {
         Some(device) => texts::about_device(device, text),
         None => text.to_string(),
     };
     let (text_key, hint_key) = (format!("problem-{}", index), format!("hint-{}", index));
-    match texts::problem_summary(&problem.id) {
-        None => {
+    match (
+        texts::translate_problem(problem),
+        texts::problem_summary(&problem.id),
+    ) {
+        (Some((message, hint)), _) => {
+            items.add(text_key, Kind::Text, about(&message));
+            if let Some(hint) = hint {
+                items.add(hint_key, Kind::Note, format!("→ {}", hint));
+            }
+        }
+        // in English, the original message is sufficient
+        (None, None) => {
             items.add(text_key, Kind::Text, about(&problem.message));
             if let Some(hint) = &problem.hint {
                 items.add(hint_key, Kind::Note, format!("→ {}", hint));
             }
         }
-        Some(summary) => {
+        // reported by a more recent version of gnirehtet
+        (None, Some(summary)) => {
             items.add(text_key, Kind::Text, about(summary));
             let mut original = problem.message.clone();
             if let Some(hint) = &problem.hint {
@@ -332,10 +344,16 @@ fn explain_step(items: &mut Items, content: &Content, step: Step, detail: Option
     let (t, view) = (t(), content.view);
     match step {
         Step::Adb => {
-            items.text(match detail {
-                Some(Detail::AdbError(err)) => fill(t.adb_error_help, &[err]),
-                _ => t.adb_help.to_string(),
-            });
+            if let Some(Detail::AdbError(err)) = detail {
+                let (message, hint) = texts::translate_problem(err)
+                    .unwrap_or_else(|| (err.message.clone(), err.hint.clone()));
+                items.text(fill(t.adb_error_help, &[&message]));
+                if let Some(hint) = hint {
+                    items.note(format!("→ {}", hint));
+                }
+            } else {
+                items.text(t.adb_help);
+            }
             explain_adb_install(items, &content.panel.adb);
         }
         Step::Device if detail == Some(&Detail::AllDevicesOff) => items.text(t.all_off_help),
@@ -677,6 +695,7 @@ fn errors_text(total: &Totals) -> String {
 mod tests {
     use super::*;
     use crate::machine::{DeviceView, Machine, State};
+    use crate::status::Problem;
     use crate::texts::{set_language, Language};
     use std::collections::HashSet;
 
@@ -774,10 +793,13 @@ mod tests {
         ]);
         let problem =
             |id: &str, device: Option<&str>, message: &str, hint: Option<&str>| ProblemView {
-                id: id.to_string(),
                 device: device.map(String::from),
-                message: message.to_string(),
-                hint: hint.map(String::from),
+                problem: Problem {
+                    id: id.to_string(),
+                    message: message.to_string(),
+                    hint: hint.map(String::from),
+                    ..Problem::default()
+                },
             };
         test.view.problems = vec![
             problem("vpn", Some("Phone A"), "Message", Some("solution")),
@@ -844,9 +866,62 @@ mod tests {
         assert!(test.has(t().no_device_connected));
     }
 
-    /// The messages of the command line are in English: they are introduced as such.
     #[test]
     fn problems_in_spanish() {
+        set_language(Language::Spanish);
+        let mut test = connected();
+        for (view, code, args) in [
+            (0, "vpn_inactive", vec![]),
+            (1, "dns_no_answer", vec!["8.8.8.8".to_string()]),
+        ] {
+            let problem = &mut test.view.problems[view].problem;
+            (problem.code, problem.args) = (code.to_string(), args);
+        }
+        let texts = test.texts();
+        let start = texts.iter().position(|text| text == "Problemas").unwrap() + 1;
+        assert_eq!(
+            [
+                "Phone A: La VPN no está activa en el teléfono",
+                "→ Ejecuta `gnirehtet start` y acepta la solicitud de conexión en el teléfono",
+                "El servidor DNS 8.8.8.8 no responde desde este equipo",
+            ],
+            texts[start..start + 3]
+        );
+        assert!(!test.has("Mensaje original") && !test.has("Message"));
+    }
+
+    #[test]
+    fn adb_error_in_the_guide() {
+        let mut problem = Problem {
+            id: "adb".to_string(),
+            message: "adb did not answer".to_string(),
+            hint: Some("restart adb".to_string()),
+            code: "adb_timeout".to_string(),
+            args: vec!["10".to_string()],
+        };
+        let texts = |problem: &Problem| {
+            Test::at(Step::Adb, Some(Detail::AdbError(problem.clone()))).texts()
+        };
+        let has = |texts: &[String], text: &str| texts.iter().any(|other| other.contains(text));
+        let english = texts(&problem);
+        assert!(has(&english, "adb did not answer") && has(&english, "→ restart adb"));
+        set_language(Language::Spanish);
+        let spanish = texts(&problem);
+        assert!(has(
+            &spanish,
+            "no funciona: adb no respondió en 10 segundos"
+        ));
+        assert!(has(&spanish, "→ Desenchufa el teléfono"));
+        assert!(!has(&spanish, "adb did not answer"));
+        // it is not known: nothing is missing
+        problem.code = "other".to_string();
+        let unknown = texts(&problem);
+        assert!(has(&unknown, "adb did not answer") && has(&unknown, "→ restart adb"));
+    }
+
+    /// The messages which are not known are in English: they are introduced as such.
+    #[test]
+    fn unknown_problems_in_spanish() {
         set_language(Language::Spanish);
         let test = connected();
         let texts = test.texts();

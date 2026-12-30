@@ -19,7 +19,7 @@
 //! A step is never validated by the user: it is done if its condition is met, so the guide advances (or
 //! goes back) by itself.
 
-use crate::status::{Device, Status};
+use crate::status::{Device, Problem, Status};
 use std::collections::BTreeSet;
 
 /// In the order in which they must be done.
@@ -58,7 +58,7 @@ pub enum Progress {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Detail {
-    AdbError(String),
+    AdbError(Problem),
     /// The user switched off all the devices which are connected.
     AllDevicesOff,
     /// The state of the device according to adb, if it does not only have to be authorized.
@@ -157,11 +157,15 @@ mod tests {
         report.adb_found = false;
         assert_eq!(at(Step::Adb), check(&report));
         report.adb_found = true;
-        report.adb_error = Some("error".to_string());
+        let error = Problem {
+            message: "error".to_string(),
+            ..Problem::default()
+        };
+        report.adb_error = Some(error.clone());
         assert_eq!(
             Progress::At {
                 step: Step::Adb,
-                detail: Some(Detail::AdbError("error".to_string()))
+                detail: Some(Detail::AdbError(error))
             },
             check(&report)
         );

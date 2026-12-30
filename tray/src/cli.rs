@@ -34,6 +34,8 @@ use std::time::{Duration, Instant};
 
 /// Far more than necessary, even if a device or a DNS server does not answer.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// `gnirehtet status` waits for adb 10 seconds twice, then for each DNS server: let it report this.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
 /// The application may have to be installed first.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const WAIT_INTERVAL: Duration = Duration::from_millis(50);
@@ -85,7 +87,7 @@ impl Cli {
         let mut command = self.command(["status", "--json"]);
         command.args(self.options.status_args());
         command.stderr(Stdio::null());
-        let output = execute(command, TIMEOUT).map_err(|err| err.to_string())?;
+        let output = execute(command, STATUS_TIMEOUT).map_err(|err| err.to_string())?;
         Status::parse(&output.stdout)
     }
 

@@ -27,7 +27,7 @@ const DEVICE_READY: &str = "device";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub adb_found: bool,
-    pub adb_error: Option<String>,
+    pub adb_error: Option<Problem>,
     pub relay_port: u32,
     pub relay_listening: bool,
     /// Whether this computer has IPv6 connectivity, or `None` if it is unknown.
@@ -39,12 +39,18 @@ pub struct Status {
 }
 
 /// A problem described by `gnirehtet status`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Problem {
+    /// The check which failed.
     pub id: String,
+    /// In English.
     pub message: String,
-    /// How to fix it.
+    /// How to fix it, in English.
     pub hint: Option<String>,
+    /// What is wrong, to translate the message and the hint (see `texts::translate_problem()`).
+    pub code: String,
+    /// The values contained in the message.
+    pub args: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,9 +97,18 @@ impl Status {
         let relay = value.get("relay")?;
         let devices = value.get("devices")?.as_array()?;
         let ipv6 = |key| value.get("ipv6")?.get(key);
+        let problems = Problem::list(value);
+        let adb_error = adb.get("error")?.as_str().map(|error| {
+            // the same error is described more precisely in the list
+            let problem = problems.iter().find(|problem| problem.id == "adb");
+            problem.cloned().unwrap_or(Problem {
+                message: error.to_string(),
+                ..Problem::default()
+            })
+        });
         Some(Self {
             adb_found: adb.get("found")?.as_bool()?,
-            adb_error: adb.get("error")?.as_str().map(String::from),
+            adb_error,
             relay_port: relay.get("port")?.as_u32()?,
             relay_listening: relay.get("listening")?.as_bool()?,
             ipv6: ipv6("connectivity").and_then(Value::as_bool),
@@ -102,7 +117,7 @@ impl Status {
                 .iter()
                 .map(Device::from_json)
                 .collect::<Option<_>>()?,
-            problems: Problem::list(value),
+            problems,
         })
     }
 
@@ -167,6 +182,14 @@ impl Problem {
                     id: text(problem, "id")?,
                     message: text(problem, "message")?,
                     hint: text(problem, "hint"),
+                    code: text(problem, "code").unwrap_or_default(),
+                    args: problem
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|arg| arg.as_str().map(String::from))
+                        .collect(),
                 })
             })
             .collect()
@@ -293,11 +316,14 @@ pub mod tests {
         assert!(issues[4].reason.text().contains("not_found"));
         assert_eq!("dns", problems.problems[1].id);
         assert!(problems.problems[1].hint.as_ref().unwrap().contains("-d"));
+        assert_eq!("dns_no_answer", problems.problems[1].code);
+        assert_eq!(["8.8.8.8"], problems.problems[1].args[..]);
         assert_eq!(3, problems.devices[0].problems.len());
         assert_eq!(None, problems.devices[4].problems[0].hint);
 
         let no_adb = Status::parse(NO_ADB).unwrap();
-        assert!(!no_adb.adb_found && no_adb.adb_error.is_some());
+        assert!(!no_adb.adb_found);
+        assert_eq!("adb_failed", no_adb.adb_error.unwrap().code);
         assert!(no_adb.devices.is_empty());
     }
 

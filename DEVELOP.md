@@ -1384,10 +1384,20 @@ does not compile. A test checks that the values to insert (`{0}`, `{1}`...) are 
 no text has been left untranslated. The state of the program contains reasons instead of texts (see
 `reason.rs`), so another language is used as soon as it is chosen.
 
-`gnirehtet` itself is not translated. In Spanish, for the problems, the program displays its own
-summary, found by the `id` of the problem in `status --json`, then the original message,
-introduced as such. The other messages of `gnirehtet` (errors, validation of the options, conditions
-of `install-adb`) are also displayed as is, introduced by a text of the program.
+`gnirehtet` itself is not translated, but the icon translates the problems and the hints of `status
+--json`. The translations are in the table `PROBLEMS` of `texts.rs`, found by the
+[`code`](#status-as-json) of the problem, with its `args`: the English text is never compared. In
+English, the original texts are displayed. If the `code` is not known (`gnirehtet` is more recent
+than the icon), then the program displays its own summary, found by the `id`, then the original
+message, introduced as such.
+
+The two programs do not share any code, so the possible codes are listed in
+[`problem-codes.txt`](testdata/status/problem-codes.txt). To add a problem to `checks.rs`, add
+it to this file and to `PROBLEMS`: otherwise, the tests of one of them fail.
+
+The other messages of `gnirehtet` are displayed as is, introduced by a text of the program: the
+errors of the logs and of the commands, the validation of the options, the conditions and the errors of
+`install-adb`, why IPv6 is not available, and the details of the errors of adb.
 
 The days of the usage journal are in UTC, and their statistics cannot be split. So the window
 displays when each one started and ended in local time, instead of its date.

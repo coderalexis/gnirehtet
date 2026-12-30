@@ -443,8 +443,8 @@ The menu (right-click) contains the current state, _Connect_ or _Disconnect_, _S
 Windows_, the pages of the window and _Quit_.
 
 The program is available in English and Spanish. It uses the language of Windows, unless you choose
-another one in its settings. The messages of `gnirehtet` itself are only in English: in Spanish,
-a translated summary is displayed before the original message.
+another one in its settings. The problems found by `gnirehtet status` are translated too. The other
+messages of `gnirehtet` itself are only in English.
 
 It remembers whether you left it connected: if so, it connects by itself the next time it
 is started, unless you disable it in the settings. _Disconnect_ and _Quit_ also stop the VPN on
@@ -492,7 +492,8 @@ tunnel, relay server, VPN, DNS servers):
 
     ./gnirehtet status
 
-It reports what is wrong, and how to fix it. For more details about what
+It reports what is wrong, and how to fix it. If `adb` does not answer, it gives up
+after 10 seconds, then continues with the other checks. For more details about what
 happens, add `-v` (or `-vv`) to any command to print debug logs.
 
 To use the result in a program, call `./gnirehtet status --json`. It reports the

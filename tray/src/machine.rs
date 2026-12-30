@@ -33,7 +33,7 @@
 use crate::guide::{self, Progress};
 use crate::icon::Icon;
 use crate::reason::Reason;
-use crate::status::{Device, Status};
+use crate::status::{Device, Problem, Status};
 use crate::texts::{self, fill, t};
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -122,15 +122,11 @@ pub enum Link {
     AlreadyActive,
 }
 
-/// A problem described by `gnirehtet status`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProblemView {
-    /// The check which failed.
-    pub id: String,
     /// The label of the device, if it is about a device.
     pub device: Option<String>,
-    pub message: String,
-    pub hint: Option<String>,
+    pub problem: Problem,
 }
 
 impl View {
@@ -363,10 +359,8 @@ impl Machine {
         problems
             .into_iter()
             .map(|(device, problem)| ProblemView {
-                id: problem.id.clone(),
                 device,
-                message: problem.message.clone(),
-                hint: problem.hint.clone(),
+                problem: problem.clone(),
             })
             .collect()
     }
@@ -829,7 +823,6 @@ fn describe(status: &Status, ignored: &BTreeSet<String>) -> (State, bool) {
 mod tests {
     use super::*;
     use crate::status::tests::{device, status};
-    use crate::status::Problem;
 
     const fn seconds(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -1016,7 +1009,7 @@ mod tests {
             describe(&report, &BTreeSet::new()),
             (State::Problem(Reason::RelayNotListening), true)
         ));
-        report.adb_error = Some("error".to_string());
+        report.adb_error = Some(Problem::default());
         assert!(matches!(
             describe(&report, &BTreeSet::new()),
             (State::Problem(Reason::AdbError), true)
@@ -1163,6 +1156,7 @@ mod tests {
             id: id.to_string(),
             message: format!("{} problem", id),
             hint: Some("solution".to_string()),
+            ..Problem::default()
         };
         Device {
             name: Some(format!("Phone {}", serial)),
@@ -1242,7 +1236,7 @@ mod tests {
         let problems = machine.view().problems;
         assert_eq!(1, problems.len());
         assert_eq!(Some("Phone B"), problems[0].device.as_deref());
-        assert_eq!(Some("solution"), problems[0].hint.as_deref());
+        assert_eq!(Some("solution"), problems[0].problem.hint.as_deref());
     }
 
     #[test]
@@ -1290,18 +1284,18 @@ mod tests {
             Problem {
                 id: "relay".to_string(),
                 message: "expected".to_string(),
-                hint: None,
+                ..Problem::default()
             },
             Problem {
                 id: "dns".to_string(),
                 message: "unexpected".to_string(),
-                hint: None,
+                ..Problem::default()
             },
         ];
         report.devices[1].problems = vec![Problem {
             id: "device_state".to_string(),
             message: "unauthorized".to_string(),
-            hint: None,
+            ..Problem::default()
         }];
         assert_eq!(
             seconds(0),
@@ -1313,7 +1307,7 @@ mod tests {
         // only what "Connect" does not fix
         let messages = |machine: &Machine| -> Vec<_> {
             let problems = machine.view().problems.into_iter();
-            problems.map(|problem| problem.message).collect()
+            problems.map(|view| view.problem.message).collect()
         };
         assert_eq!(["unexpected", "unauthorized"], messages(&machine)[..]);
 
