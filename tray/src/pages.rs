@@ -195,7 +195,8 @@ pub struct Pages {
     pub advanced: bool,
 }
 
-const DEFAULT_DAYS: Option<u32> = Some(7);
+/// The period of the usage journal which is displayed first.
+pub const DEFAULT_DAYS: Option<u32> = Some(7);
 
 impl Pages {
     /// Handle a command.

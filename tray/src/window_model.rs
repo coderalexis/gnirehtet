@@ -22,6 +22,7 @@ use crate::journal::{Summary, Time, Totals};
 use crate::machine::{Link, ProblemView, View};
 use crate::pages::{
     AdbInstall, Brand, Command, Field, JournalContent, JournalView, Page, Pages, Panel, Saving,
+    DEFAULT_DAYS,
 };
 use crate::settings::LanguageChoice;
 use crate::texts::{self, fill, t};
@@ -544,7 +545,7 @@ fn journal_page(items: &mut Items, content: &Content) {
     let t = t();
     items.page_title(t.journal);
     let journal = content.panel.journal.as_ref();
-    let days = journal.map_or(Some(7), |journal| journal.days);
+    let days = journal.map_or(DEFAULT_DAYS, |journal| journal.days);
     for (key, value, name) in [
         ("week", Some(7), t.last_7_days),
         ("all", None, t.whole_journal),
