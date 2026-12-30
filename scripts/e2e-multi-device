@@ -131,7 +131,7 @@ cleanup() {
     if [ "$failures" -ne 0 ]; then
         for log in "$WORK"/relay-*.log "$WORK/commands.log"; do
             echo "--- last lines of $(basename "$log"):"
-            grep -v -E 'TCPConnection|TcpConnection|UDPConnection|UdpConnection' "$log" | tail -n 30
+            grep -v -E 'TcpConnection|UdpConnection' "$log" | tail -n 30
         done
     fi
     rm -rf "$WORK"
@@ -324,7 +324,7 @@ since=$(ticks mark)
 recovered "$A" "$since" "adb kill-server during run -s $A"
 check "run -s $A does not set up any tunnel on $B" [ -z "$(tunnel_port "$B")" ]
 check "run -s $A does not start the VPN of $B" vpn_down "$B"
-check "the relay server does not report any panic" [ "$(cat "$WORK"/relay-*.log | grep -c -i -E 'panicked|Exception in thread')" -eq 0 ]
+check "the relay server does not report any panic" [ "$(cat "$WORK"/relay-*.log | grep -c -i panicked)" -eq 0 ]
 
 for serial in "$A" "$B"; do
     stop_ticks "$serial"

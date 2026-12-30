@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# Commands executed on the device by scripts/e2e-test, which pushes this file to
-# /data/local/tmp.
+# Commands executed on the device by scripts/e2e-test and scripts/e2e-multi-device,
+# which push this file to /data/local/tmp.
 #
 # They only require what Android provides (its shell, mksh, and toybox), and no
 # root access, so that they work both on emulators and on physical devices.
