@@ -31,12 +31,16 @@ use super::stats::COUNTERS;
 use crate::journal::{self, Event as JournalEvent};
 
 const TAG: &str = "TunnelServer";
+/// The number of errors before giving up until the next tick.
+const MAX_ACCEPT_ERRORS: u32 = 10;
 
 pub struct TunnelServer {
     self_weak: Weak<RefCell<TunnelServer>>,
     clients: Vec<Rc<RefCell<Client>>>,
     tcp_listener: TcpListener,
     next_client_id: u32,
+    // some clients may still be pending, but no event will be reported for them
+    must_retry_accept: bool,
 }
 
 impl TunnelServer {
@@ -47,6 +51,7 @@ impl TunnelServer {
             clients: Vec::new(),
             tcp_listener,
             next_client_id: 0,
+            must_retry_accept: false,
         }));
 
         // keep a shared reference to this
@@ -73,20 +78,40 @@ impl TunnelServer {
     }
 
     fn on_ready(&mut self, selector: &mut Selector, _: &Event) {
-        // events are edge-triggered: accept all the pending clients
-        loop {
-            match self.accept_client(selector) {
+        self.accept_clients(selector, Self::accept_stream);
+    }
+
+    /// Accept all the pending clients, because the events are edge-triggered.
+    ///
+    /// An error may concern only one of them, so the next ones must still be accepted. If the errors
+    /// persist (for example, if there are too many open files), then `tick()` tries again later.
+    fn accept_clients<F>(&mut self, selector: &mut Selector, accept_stream: F)
+    where
+        F: Fn(&TcpListener) -> io::Result<TcpStream>,
+    {
+        let retrying = self.must_retry_accept;
+        let mut errors = 0;
+        while errors < MAX_ACCEPT_ERRORS {
+            let result = accept_stream(&self.tcp_listener);
+            match result.and_then(|stream| self.add_client(selector, stream)) {
                 Ok(_) => debug!(target: TAG, "New client accepted"),
                 Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => {
                     // no more pending clients
-                    break;
+                    self.must_retry_accept = false;
+                    return;
                 }
                 Err(err) => {
-                    error!(target: TAG, "Cannot accept client: {}", err);
-                    break;
+                    if errors == 0 && !retrying {
+                        error!(target: TAG, "Cannot accept client: {}", err);
+                    } else {
+                        // do not fill the logs if it persists
+                        debug!(target: TAG, "Cannot accept client: {}", err);
+                    }
+                    errors += 1;
                 }
             }
         }
+        self.must_retry_accept = true;
     }
 
     fn accept_stream(tcp_listener: &TcpListener) -> io::Result<TcpStream> {
@@ -99,8 +124,7 @@ impl TunnelServer {
         Ok(stream)
     }
 
-    fn accept_client(&mut self, selector: &mut Selector) -> io::Result<()> {
-        let stream = Self::accept_stream(&self.tcp_listener)?;
+    fn add_client(&mut self, selector: &mut Selector, stream: TcpStream) -> io::Result<()> {
         let client_id = self.next_client_id;
         self.next_client_id += 1;
         let weak = self.self_weak.clone();
@@ -144,6 +168,9 @@ impl TunnelServer {
 
     /// Called periodically, to handle the timeouts of the connections.
     pub fn tick(&mut self, selector: &mut Selector, now: Instant) {
+        if self.must_retry_accept {
+            self.accept_clients(selector, Self::accept_stream);
+        }
         for client in &self.clients {
             client.borrow_mut().tick(selector, now);
         }
@@ -168,6 +195,7 @@ mod tests {
     use super::*;
     use crate::relay::ip_packet::IpPacket;
     use mio::Events;
+    use std::cell::Cell;
     use std::io::{ErrorKind, Read, Write};
     use std::thread;
     use std::time::Duration;
@@ -352,6 +380,47 @@ mod tests {
         // it still works
         server.write_all(&[42]).unwrap();
         assert_eq!(42, fixture.receive(41)[40]);
+    }
+
+    /// Call accept_clients() with 2 pending clients and the given number of errors.
+    fn accept_with_errors(errors: u32) -> (Selector, Rc<RefCell<TunnelServer>>, u32) {
+        let mut selector = Selector::create().unwrap();
+        let tunnel_server = TunnelServer::create(0, &mut selector).unwrap();
+        let address = tunnel_server.borrow().tcp_listener.local_addr().unwrap();
+        for _ in 0..2 {
+            // it is pending as soon as it is connected, even if it is closed
+            drop(std::net::TcpStream::connect(address).unwrap());
+        }
+        let calls = Cell::new(0);
+        tunnel_server
+            .borrow_mut()
+            .accept_clients(&mut selector, |listener| {
+                calls.set(calls.get() + 1);
+                if calls.get() <= errors {
+                    return Err(ErrorKind::ConnectionAborted.into());
+                }
+                TunnelServer::accept_stream(listener)
+            });
+        (selector, tunnel_server, calls.get())
+    }
+
+    #[test]
+    fn accept_the_next_clients_after_an_error() {
+        let (_, tunnel_server, _) = accept_with_errors(1);
+        assert_eq!(2, tunnel_server.borrow().clients.len());
+        assert!(!tunnel_server.borrow().must_retry_accept);
+    }
+
+    #[test]
+    fn accept_later_if_the_errors_persist() {
+        let (mut selector, tunnel_server, calls) = accept_with_errors(u32::MAX);
+        let mut tunnel_server = tunnel_server.borrow_mut();
+        assert_eq!(MAX_ACCEPT_ERRORS, calls);
+        assert!(tunnel_server.clients.is_empty());
+        // without any new event
+        tunnel_server.tick(&mut selector, Instant::now());
+        assert_eq!(2, tunnel_server.clients.len());
+        assert!(!tunnel_server.must_retry_accept);
     }
 
     #[test]
