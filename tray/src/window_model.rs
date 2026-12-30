@@ -211,6 +211,9 @@ fn main_page(items: &mut Items, content: &Content) {
     items.heading(t.devices);
     match &view.devices {
         None => items.add("no-device", Kind::Note, t.checking_devices),
+        Some(devices) if devices.is_empty() && view.devices_unknown => {
+            items.add("no-device", Kind::Note, t.devices_unknown)
+        }
         Some(devices) if devices.is_empty() => {
             items.add("no-device", Kind::Note, t.no_device_connected)
         }
@@ -864,6 +867,8 @@ mod tests {
         assert_eq!(["Devices", t().checking_devices], texts[9..11]);
         test.view.devices = Some(Vec::new());
         assert!(test.has(t().no_device_connected));
+        test.view.devices_unknown = true;
+        assert!(test.has(t().devices_unknown) && !test.has(t().no_device_connected));
     }
 
     #[test]

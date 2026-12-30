@@ -87,6 +87,7 @@ tables! {
     problems: "Problems", "Problemas";
     checking_devices: "Looking for devices…", "Buscando dispositivos…";
     no_device_connected: "No device is connected to this computer", "No hay ningún dispositivo conectado a este equipo";
+    devices_unknown: "The devices cannot be checked", "No se pueden comprobar los dispositivos";
     device_connected: "Connected", "Conectado";
     device_connecting: "Connecting…", "Conectando…";
     device_not_connected: "Not connected", "Sin conexión";

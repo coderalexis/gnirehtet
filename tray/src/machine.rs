@@ -88,6 +88,8 @@ pub struct View {
     // only displayed by the window
     /// `None` if they are not known yet.
     pub devices: Option<Vec<DeviceView>>,
+    /// `adb` does not work, so there may be devices even if none is known.
+    pub devices_unknown: bool,
     pub problems: Vec<ProblemView>,
     /// Where the user is in the guide.
     pub guide: Progress,
@@ -268,6 +270,10 @@ impl Machine {
                     })
                     .collect()
             }),
+            devices_unknown: self
+                .status
+                .as_ref()
+                .is_some_and(|status| !status.adb_found || status.adb_error.is_some()),
             problems: self.problems(),
             guide: self.guide(),
             last_error: self.last_error.clone(),
@@ -1019,6 +1025,23 @@ mod tests {
             describe(&report, &BTreeSet::new()),
             (State::Problem(Reason::AdbNotFound), false)
         ));
+    }
+
+    #[test]
+    fn unknown_devices() {
+        let now = Instant::now();
+        let mut machine = started(now);
+        assert!(!machine.view().devices_unknown);
+        let mut report = status(vec![]);
+        machine.on_status(now, Ok(report.clone()));
+        assert!(!machine.view().devices_unknown);
+        report.adb_error = Some(Problem::default());
+        machine.on_status(now, Ok(report.clone()));
+        assert!(machine.view().devices_unknown);
+        report.adb_error = None;
+        report.adb_found = false;
+        machine.on_status(now, Ok(report));
+        assert!(machine.view().devices_unknown);
     }
 
     #[test]
