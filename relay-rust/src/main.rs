@@ -31,6 +31,7 @@ mod ipv6;
 mod journal_report;
 mod json;
 mod logger;
+mod process_timeout;
 mod routes;
 mod starting_devices;
 mod status;
@@ -888,35 +889,50 @@ fn print_check(check: &Check) {
 }
 
 fn cmd_status(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
-    let device_connected = matches!(
-        adb_output(serial, vec!["get-state"]),
-        Ok(ref state) if state.trim() == "device"
-    );
-    print_check(&checks::device(device_connected));
+    let mut timed_out = false;
+    // Return `None` if adb does not answer: nothing is known, so the check must not be printed. This
+    // problem is only printed once.
+    let mut query = |serial: Option<&str>, args: &[&str]| match query_adb(serial, args) {
+        Err(err) if err.is_timeout() => {
+            if !timed_out {
+                print_check(&checks::adb_timeout());
+            }
+            timed_out = true;
+            None
+        }
+        result => Some(result.unwrap_or_default()),
+    };
+
+    let mut device_connected = false;
+    if let Some(state) = query(serial, &["get-state"]) {
+        device_connected = state.trim() == "device";
+        print_check(&checks::device(device_connected));
+    }
 
     if device_connected {
-        let dumpsys = adb_output(
+        if let Some(dumpsys) = query(
             serial,
-            vec!["shell", "dumpsys", "package", "com.genymobile.gnirehtet"],
-        )
-        .unwrap_or_default();
-        let version_code = status::parse_version_code(&dumpsys);
-        print_check(&checks::client(version_code, REQUIRED_APK_VERSION_CODE));
+            &["shell", "dumpsys", "package", "com.genymobile.gnirehtet"],
+        ) {
+            let version_code = status::parse_version_code(&dumpsys);
+            print_check(&checks::client(version_code, REQUIRED_APK_VERSION_CODE));
+        }
 
-        let reverse_list = adb_output(serial, vec!["reverse", "--list"]).unwrap_or_default();
-        let tunnel_port = status::parse_reverse_port(&reverse_list);
-        print_check(&checks::tunnel(tunnel_port, port));
+        if let Some(reverse_list) = query(serial, &["reverse", "--list"]) {
+            let tunnel_port = status::parse_reverse_port(&reverse_list);
+            print_check(&checks::tunnel(tunnel_port, port));
+        }
     }
 
     print_check(&checks::relay(status::is_listening(port), port));
 
     if device_connected {
-        let tun =
-            adb_output(serial, vec!["shell", "ip", "addr", "show", "tun0"]).unwrap_or_default();
-        print_check(&checks::vpn(
-            tun.contains("10.0.0.2"),
-            tun.contains("fd00::2"),
-        ));
+        if let Some(tun) = query(serial, &["shell", "ip", "addr", "show", "tun0"]) {
+            print_check(&checks::vpn(
+                tun.contains("10.0.0.2"),
+                tun.contains("fd00::2"),
+            ));
+        }
     }
 
     let (servers, _) = get_dns_servers(dns_servers);
@@ -937,7 +953,7 @@ fn cmd_status(serial: Option<&str>, dns_servers: Option<&str>, port: u16) {
     // Nothing more is printed for a single device which is available
     if let Err(err) = adb::find() {
         println!("[INFO] {}", err);
-    } else if let Ok(output) = adb_output(None, vec!["devices"]) {
+    } else if let Some(output) = query(None, &["devices"]) {
         print!(
             "{}",
             describe_devices(&status::parse_devices(&output), serial)
@@ -1022,17 +1038,26 @@ fn report_adb(serial: Option<&str>) -> (AdbReport, Vec<DeviceReport>) {
     match adb::find() {
         Ok(adb) => {
             report.location = Some((adb.path.display().to_string(), adb.source.id()));
-            report.version = adb_output(None, vec!["version"])
-                .ok()
-                .and_then(|output| status::parse_adb_version(&output));
         }
-        Err(err) => report.error = Some(err.to_string()),
+        Err(err) => report.error = Some(checks::adb_error(&err.into())),
     }
     let mut devices = Vec::new();
     if report.location.is_some() {
-        match adb_output(None, vec!["devices"]) {
+        // at the same time, so that the delays are not added if adb does not answer
+        let (version, list) = thread::scope(|scope| {
+            let version = scope.spawn(|| query_adb(None, &["version"]));
+            let list = query_adb(None, &["devices"]);
+            (version.join().expect("cannot execute adb"), list)
+        });
+        match version {
+            Ok(output) => report.version = status::parse_adb_version(&output),
+            Err(err) if err.is_timeout() => report.error = Some(checks::adb_error(&err)),
+            // the other command fails too if adb is not usable
+            Err(_) => {}
+        }
+        match list {
             Ok(output) => devices = status::parse_devices(&output),
-            Err(err) => report.error = Some(err.to_string()),
+            Err(err) => report.error = Some(checks::adb_error(&err)),
         }
     }
     if let Some(serial) = serial {
@@ -1044,22 +1069,49 @@ fn report_adb(serial: Option<&str>) -> (AdbReport, Vec<DeviceReport>) {
             });
         }
     }
-    (report, devices.into_iter().map(report_device).collect())
+    let devices = thread::scope(|scope| {
+        let threads: Vec<_> = devices
+            .into_iter()
+            .map(|device| scope.spawn(|| report_device(device)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().expect("cannot check the device"))
+            .collect()
+    });
+    (report, devices)
 }
 
 fn report_device(device: Device) -> DeviceReport {
+    const COMMANDS: [&[&str]; 5] = [
+        &["shell", "dumpsys", "package", "com.genymobile.gnirehtet"],
+        &["reverse", "--list"],
+        &["shell", "ip", "addr"],
+        &["shell", "dumpsys", "connectivity"],
+        &[
+            "shell",
+            "getprop ro.product.manufacturer; getprop ro.product.model",
+        ],
+    ];
     let details = (device.state == status::DEVICE_READY).then(|| {
-        let output = |args: &[&str]| adb_output(Some(&device.serial), args.to_vec()).ok();
+        let serial = Some(device.serial.as_str());
+        // at the same time, so that the delays are not added if the device does not answer
+        let results = thread::scope(|scope| {
+            COMMANDS
+                .map(|args| scope.spawn(move || query_adb(serial, args)))
+                .map(|thread| thread.join().expect("cannot execute adb"))
+        });
+        let timed_out = results
+            .iter()
+            .any(|result| matches!(result, Err(err) if err.is_timeout()));
+        let [package, reverse, ip_addr, connectivity, properties] = results.map(Result::ok);
         DeviceDetails::parse(
-            output(&["shell", "dumpsys", "package", "com.genymobile.gnirehtet"]).as_deref(),
-            output(&["reverse", "--list"]).as_deref(),
-            output(&["shell", "ip", "addr"]).as_deref(),
-            output(&["shell", "dumpsys", "connectivity"]).as_deref(),
-            output(&[
-                "shell",
-                "getprop ro.product.manufacturer; getprop ro.product.model",
-            ])
-            .as_deref(),
+            package.as_deref(),
+            reverse.as_deref(),
+            ip_addr.as_deref(),
+            connectivity.as_deref(),
+            properties.as_deref(),
+            timed_out,
         )
     });
     DeviceReport {
@@ -1256,10 +1308,31 @@ fn adb_output<S: Into<String>>(
     serial: Option<&str>,
     args: Vec<S>,
 ) -> Result<String, CommandExecutionError> {
+    adb_output_with(serial, args, |command| command.output())
+}
+
+/// Same as `adb_output()`, but give up if adb does not answer.
+///
+/// This is only for the command `status`, which must always print its report.
+fn query_adb(serial: Option<&str>, args: &[&str]) -> Result<String, CommandExecutionError> {
+    adb_output_with(serial, args.to_vec(), |command| {
+        process_timeout::output(command, checks::ADB_TIMEOUT)
+    })
+}
+
+fn adb_output_with<S, F>(
+    serial: Option<&str>,
+    args: Vec<S>,
+    execute: F,
+) -> Result<String, CommandExecutionError>
+where
+    S: Into<String>,
+    F: FnOnce(&mut process::Command) -> io::Result<process::Output>,
+{
     let args = create_adb_args(serial, args);
     let adb = adb::find()?.path.display().to_string();
     debug!(target: TAG, "Execute: {:?} {:?}", adb, args);
-    match process::Command::new(&adb).args(&args[..]).output() {
+    match execute(process::Command::new(&adb).args(&args[..])) {
         Ok(output) => {
             if output.status.success() {
                 Ok(String::from_utf8_lossy(&output.stdout[..]).into_owned())

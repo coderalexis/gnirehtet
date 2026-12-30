@@ -153,6 +153,13 @@ impl error::Error for CommandExecutionError {
     }
 }
 
+impl CommandExecutionError {
+    /// Indicate whether the command has been killed because it did not terminate.
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, CommandExecutionError::ProcessIo(err) if err.error.kind() == io::ErrorKind::TimedOut)
+    }
+}
+
 impl From<ProcessIoError> for CommandExecutionError {
     fn from(error: ProcessIoError) -> Self {
         CommandExecutionError::ProcessIo(error)

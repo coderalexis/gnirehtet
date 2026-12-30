@@ -44,7 +44,7 @@ pub struct AdbReport {
     /// The path of adb and the identifier of its source.
     pub location: Option<(String, &'static str)>,
     pub version: Option<AdbVersion>,
-    pub error: Option<String>,
+    pub error: Option<Check>,
 }
 
 pub struct DnsServer {
@@ -70,6 +70,8 @@ pub struct DeviceDetails {
     pub tunnel_port: Option<Option<u16>>,
     /// The VPN, if it is active.
     pub vpn: Option<Option<VpnReport>>,
+    /// Whether adb did not answer to at least one command.
+    pub timed_out: bool,
 }
 
 pub struct VpnReport {
@@ -79,13 +81,15 @@ pub struct VpnReport {
 }
 
 impl DeviceDetails {
-    /// Build the report from the outputs of the commands (`None` if a command failed).
+    /// Build the report from the outputs of the commands (`None` if a command failed, `timed_out` if
+    /// at least one of them had to be killed).
     pub fn parse(
         dumpsys_package: Option<&str>,
         reverse_list: Option<&str>,
         ip_addr: Option<&str>,
         dumpsys_connectivity: Option<&str>,
         properties: Option<&str>,
+        timed_out: bool,
     ) -> Self {
         Self {
             name: properties.and_then(status::parse_device_name),
@@ -100,6 +104,7 @@ impl DeviceDetails {
                         .and_then(|output| status::parse_dns_servers(output, &vpn.interface)),
                 })
             }),
+            timed_out,
         }
     }
 }
@@ -125,10 +130,10 @@ impl Report {
 
     /// The checks which failed, except the ones about a device.
     fn problems(&self) -> Vec<Check> {
-        let mut checks = vec![checks::adb(self.adb.error.as_deref())];
-        if self.adb.error.is_none() {
-            checks.push(checks::any_device(!self.devices.is_empty()));
-        }
+        let mut checks = vec![match self.adb.error {
+            Some(ref error) => error.clone(),
+            None => checks::any_device(!self.devices.is_empty()),
+        }];
         checks.push(checks::relay(self.relay_listening, self.relay_port));
         checks.extend(
             self.dns_servers
@@ -157,7 +162,9 @@ impl Report {
             let ipv6 = vpn.as_ref().is_some_and(|vpn| vpn.ipv6);
             checks.push(checks::vpn(vpn.is_some(), ipv6));
         }
-        if checks.len() < 3 {
+        if details.timed_out {
+            checks.push(checks::device_timeout());
+        } else if checks.len() < 3 {
             checks.push(checks::device_answer(false));
         }
         failed(checks)
@@ -195,7 +202,7 @@ impl Report {
                     ),
                     (
                         "error",
-                        Json::optional(&self.adb.error, |error| Json::string(error)),
+                        Json::optional(&self.adb.error, |error| Json::string(&error.message)),
                     ),
                 ]),
             ),
@@ -342,6 +349,7 @@ fn problems_to_json(checks: &[Check]) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution_error::CommandExecutionError;
     use crate::status::testdata;
 
     fn device(serial: &str, state: &str, details: Option<DeviceDetails>) -> DeviceReport {
@@ -359,6 +367,7 @@ mod tests {
             Some(testdata!("adb/ip-addr-phone.txt")),
             Some(testdata!("adb/connectivity-phone.txt")),
             Some("samsung\r\nSM-G780G\r\n"),
+            false,
         );
         device("R58M00000AB", "device", Some(details))
     }
@@ -370,6 +379,7 @@ mod tests {
             Some(testdata!("adb/ip-addr-emulator-ipv6.txt")),
             Some(testdata!("adb/connectivity-emulator-ipv6.txt")),
             Some("Google\nsdk_gphone64_x86_64\n"),
+            false,
         );
         device("emulator-5554", "device", Some(details))
     }
@@ -408,13 +418,14 @@ mod tests {
             Some(testdata!("adb/ip-addr-emulator-no-vpn.txt")),
             None,
             None,
+            false,
         );
         let mut report = report(vec![
             device("not-installed", "device", Some(not_installed)),
             device(
                 "disconnected",
                 "device",
-                Some(DeviceDetails::parse(None, None, None, None, None)),
+                Some(DeviceDetails::parse(None, None, None, None, None, false)),
             ),
             device("R58M00000AB", "unauthorized", None),
             device("emulator-5554", "offline", None),
@@ -436,7 +447,9 @@ mod tests {
     fn adb_not_found() {
         let mut report = report(Vec::new());
         report.adb = AdbReport {
-            error: Some(String::from("adb not found: conexión \"\t\u{1f600}")),
+            error: Some(checks::adb_error(&CommandExecutionError::Other(
+                String::from("adb not found: conexión \"\t\u{1f600}"),
+            ))),
             ..AdbReport::default()
         };
         report.ipv6_connectivity = Ok(());

@@ -18,7 +18,12 @@
 //!
 //! They are the same in the text and in the JSON reports.
 
+use crate::execution_error::CommandExecutionError;
 use std::net::IpAddr;
+use std::time::Duration;
+
+/// How long to wait for the answer of adb to each command.
+pub const ADB_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The result of a check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,7 +199,33 @@ pub fn dns(server: IpAddr, answers: bool) -> Check {
     )
 }
 
-/// Check adb (for the JSON report: the text one only prints the error).
-pub fn adb(error: Option<&str>) -> Check {
-    Check::new("adb", error.is_none(), error.unwrap_or("adb works"), "")
+/// Report that adb is not usable (for the JSON report: the text one only prints the error).
+pub fn adb_error(error: &CommandExecutionError) -> Check {
+    if error.is_timeout() {
+        adb_timeout()
+    } else {
+        Check::new("adb", false, error.to_string(), "")
+    }
+}
+
+/// Report that adb had to be killed.
+pub fn adb_timeout() -> Check {
+    timeout("adb")
+}
+
+/// Same as `adb_timeout()`, for a command executed on a device (for the JSON report).
+pub fn device_timeout() -> Check {
+    timeout("device_answer")
+}
+
+fn timeout(id: &'static str) -> Check {
+    Check::new(
+        id,
+        false,
+        format!(
+            "adb did not answer within {} seconds",
+            ADB_TIMEOUT.as_secs()
+        ),
+        "unplug the device and plug it back, or restart adb with 'adb kill-server'",
+    )
 }
