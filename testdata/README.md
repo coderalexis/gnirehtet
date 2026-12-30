@@ -10,7 +10,9 @@ There are two exceptions:
    reconnected, in the format of `adb devices`;
  - `devices-mixed.txt` is written by hand, with states which could not be captured.
 
-The files of `status/` are the expected results of `gnirehtet status --json`.
+The files of `status/` are the expected results of `gnirehtet status --json`, except
+`problem-codes.txt`: all the possible values of `code`, with the number of their `args`. It is
+checked by the tests of the relay server and of the icon.
 
 The files of `journal/` are a usage journal written by hand, with what a real one may
 contain: a session over two months, a connection opened by `gnirehtet status`, a truncated

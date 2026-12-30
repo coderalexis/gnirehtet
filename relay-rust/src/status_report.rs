@@ -342,6 +342,8 @@ fn problems_to_json(checks: &[Check]) -> Json {
             ("id", Json::string(check.id)),
             ("message", Json::string(&check.message)),
             ("hint", Json::optional(&hint, |hint| Json::string(hint))),
+            ("code", Json::string(check.code.id())),
+            ("args", Json::array(&check.args, |arg| Json::string(arg))),
         ])
     })
 }

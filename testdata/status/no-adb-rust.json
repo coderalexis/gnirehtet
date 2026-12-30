@@ -6,7 +6,11 @@
     {
       "id": "adb",
       "message": "adb not found: conexi\u00f3n \"\u0009\ud83d\ude00",
-      "hint": null
+      "hint": null,
+      "code": "adb_failed",
+      "args": [
+        "adb not found: conexi\u00f3n \"\u0009\ud83d\ude00"
+      ]
     }
   ],
   "adb": {

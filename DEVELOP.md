@@ -556,7 +556,9 @@ on the standard error). It only contains ASCII characters. For example:
         {
           "id": "device_state",
           "message": "The state of the device is 'offline'",
-          "hint": "unplug it and plug it back"
+          "hint": "unplug it and plug it back",
+          "code": "device_offline",
+          "args": []
         }
       ],
       "apk": null,
@@ -578,6 +580,8 @@ All the fields are always present, possibly `null`:
 | `problems[].id` | string | identifier of the check |
 | `problems[].message` | string | what is wrong |
 | `problems[].hint` | string or null | how to fix it |
+| `problems[].code` | string | what is wrong, more precisely than `id`, to translate the message and the hint: see below |
+| `problems[].args` | array of strings | the values contained in the message, in the same order |
 | `adb.found` | boolean | adb has been found |
 | `adb.path` | string or null | path of adb |
 | `adb.source` | string or null | how it has been found: `adb_variable`, `program_directory`, `path`, `android_home`, `android_sdk_root` or `default_sdk` |
@@ -615,12 +619,42 @@ All the fields are always present, possibly `null`:
 information could not be retrieved.
 
 `schema` is incremented if a field is removed or if its meaning changes, but not if a field or
-a possible value of `state`, `source` or `id` is added: ignore the unknown ones. The exit code is 0
+a possible value of `state`, `source`, `id` or `code` is added: ignore the unknown ones. The exit code is 0
 if the report has been printed, whatever it contains (see the
 [exit codes](README.md#exit-codes)).
 
 The messages and the hints are in [`checks.rs`](relay-rust/src/checks.rs), used by the text and
-JSON reports.
+JSON reports. They may be reworded, so never compare them. The codes do not change:
+
+| `id` | `code` | `args` |
+|---|---|---|
+| `adb` | `adb_not_found` | |
+| `adb` | `adb_variable_invalid` | the value of the environment variable `ADB` |
+| `adb` | `adb_failed` | the error |
+| `adb`, `device_answer` | `adb_timeout` | the number of seconds |
+| `device` | `no_device` | |
+| `device_state` | `device_unauthorized` | |
+| `device_state` | `device_offline` | |
+| `device_state` | `device_no_permissions` | |
+| `device_state` | `device_not_found` | |
+| `device_state` | `device_state` (any other state) | the state |
+| `device_answer` | `device_no_answer` | |
+| `client` | `client_not_installed` | |
+| `client` | `client_version` | the version code of the installed application, the expected one |
+| `tunnel` | `tunnel_missing` | |
+| `tunnel` | `tunnel_port` | the port of the tunnel, the expected one |
+| `relay` | `relay_not_listening` | the port |
+| `vpn` | `vpn_inactive` | |
+| `dns` | `dns_no_answer` | the address of the server |
+
+They are also listed, with the number of their arguments, in
+[`problem-codes.txt`](testdata/status/problem-codes.txt). A test of the relay checks that this
+file is complete, and a test of the icon checks that it translates all of them.
+
+`status` gives up after 10 seconds if adb does not answer to a command (`adb_timeout`): it kills
+it, then continues with the other checks. The commands of the JSON report are executed at the
+same time, so that these delays are not added. The other commands of `gnirehtet` wait for adb as
+long as necessary.
 
 The parsers are tested with outputs of real devices, and the reports are compared with the files
 of [`testdata/status`](testdata).

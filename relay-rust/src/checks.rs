@@ -18,12 +18,55 @@
 //!
 //! They are the same in the text and in the JSON reports.
 
+use crate::adb::AdbNotFound;
 use crate::execution_error::CommandExecutionError;
+use std::fmt::Display;
 use std::net::IpAddr;
 use std::time::Duration;
 
 /// How long to wait for the answer of adb to each command.
 pub const ADB_TIMEOUT: Duration = Duration::from_secs(10);
+
+macro_rules! codes {
+    ($($code:ident: $id:literal;)*) => {
+        /// Identify what is wrong more precisely than the check, so that another program can translate
+        /// the message and the hint. The identifiers must not change.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Code { $($code,)* }
+
+        impl Code {
+            #[cfg(test)]
+            const ALL: &[Self] = &[$(Self::$code,)*];
+
+            /// Identifier used by `status --json`.
+            pub fn id(self) -> &'static str {
+                match self { $(Self::$code => $id,)* }
+            }
+        }
+    };
+}
+
+// The other programs only know the ones of testdata/status/problem-codes.txt
+codes! {
+    AdbNotFound: "adb_not_found";
+    AdbVariableInvalid: "adb_variable_invalid";
+    AdbFailed: "adb_failed";
+    AdbTimeout: "adb_timeout";
+    NoDevice: "no_device";
+    DeviceUnauthorized: "device_unauthorized";
+    DeviceOffline: "device_offline";
+    DeviceNoPermissions: "device_no_permissions";
+    DeviceNotFound: "device_not_found";
+    DeviceState: "device_state";
+    DeviceNoAnswer: "device_no_answer";
+    ClientNotInstalled: "client_not_installed";
+    ClientVersion: "client_version";
+    TunnelMissing: "tunnel_missing";
+    TunnelPort: "tunnel_port";
+    RelayNotListening: "relay_not_listening";
+    VpnInactive: "vpn_inactive";
+    DnsNoAnswer: "dns_no_answer";
+}
 
 /// The result of a check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,15 +77,28 @@ pub struct Check {
     pub message: String,
     /// How to fix it, if it is not `ok` (possibly empty).
     pub hint: &'static str,
+    /// What is wrong, if it is not `ok`.
+    pub code: Code,
+    /// The values contained in the message, if it is not `ok`.
+    pub args: Vec<String>,
 }
 
 impl Check {
-    fn new(id: &'static str, ok: bool, message: impl Into<String>, hint: &'static str) -> Self {
+    fn new(
+        id: &'static str,
+        ok: bool,
+        message: impl Into<String>,
+        hint: &'static str,
+        code: Code,
+        args: &[&dyn Display],
+    ) -> Self {
         Self {
             id,
             ok,
             message: message.into(),
             hint: if ok { "" } else { hint },
+            code,
+            args: args.iter().map(|arg| arg.to_string()).collect(),
         }
     }
 }
@@ -58,6 +114,8 @@ pub fn device(connected: bool) -> Check {
         },
         "check the USB cable and that adb debugging is enabled (see 'adb devices'); if several \
          devices are connected, pass the serial",
+        Code::NoDevice,
+        &[],
     )
 }
 
@@ -72,6 +130,8 @@ pub fn any_device(connected: bool) -> Check {
             "No device is available via adb"
         },
         "check the USB cable and that adb debugging is enabled (see 'adb devices')",
+        Code::NoDevice,
+        &[],
     )
 }
 
@@ -86,11 +146,20 @@ pub fn device_state_hint(state: &str) -> &'static str {
 
 /// Check the state reported by adb (for the JSON report, which contains all the devices).
 pub fn device_state(state: &str, ready: bool) -> Check {
+    let (code, args): (_, &[&dyn Display]) = match state {
+        "unauthorized" => (Code::DeviceUnauthorized, &[]),
+        "offline" => (Code::DeviceOffline, &[]),
+        "no permissions" => (Code::DeviceNoPermissions, &[]),
+        "not_found" => (Code::DeviceNotFound, &[]),
+        _ => (Code::DeviceState, &[&state]),
+    };
     Check::new(
         "device_state",
         ready,
         format!("The state of the device is '{}'", state),
         device_state_hint(state),
+        code,
+        args,
     )
 }
 
@@ -105,6 +174,8 @@ pub fn device_answer(answers: bool) -> Check {
             "The device does not answer to adb"
         },
         "unplug it and plug it back",
+        Code::DeviceNoAnswer,
+        &[],
     )
 }
 
@@ -127,7 +198,13 @@ pub fn client(version_code: Option<&str>, required: &str) -> Check {
             "The client is not installed on the device".to_string(),
         ),
     };
-    Check::new("client", ok, message, HINT)
+    match version_code {
+        Some(version_code) => {
+            let args: [&dyn Display; 2] = [&version_code, &required];
+            Check::new("client", ok, message, HINT, Code::ClientVersion, &args)
+        }
+        None => Check::new("client", ok, message, HINT, Code::ClientNotInstalled, &[]),
+    }
 }
 
 /// Check the port of the tunnel, or `None` if it is not set up.
@@ -145,12 +222,16 @@ pub fn tunnel(tunnel_port: Option<u16>, port: u16) -> Check {
                 )
             },
             "run 'gnirehtet tunnel' (with the same -p option as the relay server)",
+            Code::TunnelPort,
+            &[&tunnel_port, &port],
         ),
         None => Check::new(
             "tunnel",
             false,
             "The tunnel is not set up (it is lost when the device is unplugged)",
             "run 'gnirehtet tunnel'",
+            Code::TunnelMissing,
+            &[],
         ),
     }
 }
@@ -165,6 +246,8 @@ pub fn relay(listening: bool, port: u16) -> Check {
             format!("The relay server does not listen on port {}", port)
         },
         "run 'gnirehtet relay' (or 'gnirehtet run') and keep it open",
+        Code::RelayNotListening,
+        &[&port],
     )
 }
 
@@ -180,6 +263,8 @@ pub fn vpn(active: bool, ipv6: bool) -> Check {
             "The VPN is active on the device"
         },
         "run 'gnirehtet start' and accept the connection request on the device",
+        Code::VpnInactive,
+        &[],
     )
 }
 
@@ -196,16 +281,23 @@ pub fn dns(server: IpAddr, answers: bool) -> Check {
             )
         },
         "it may be blocked on this network: pass reachable DNS servers with -d",
+        Code::DnsNoAnswer,
+        &[&server],
     )
 }
 
 /// Report that adb is not usable (for the JSON report: the text one only prints the error).
 pub fn adb_error(error: &CommandExecutionError) -> Check {
-    if error.is_timeout() {
-        adb_timeout()
-    } else {
-        Check::new("adb", false, error.to_string(), "")
-    }
+    let message = error.to_string();
+    let (code, args): (_, &[&dyn Display]) = match error {
+        _ if error.is_timeout() => return adb_timeout(),
+        CommandExecutionError::AdbNotFound(AdbNotFound::InvalidVariable(value)) => {
+            (Code::AdbVariableInvalid, &[value])
+        }
+        CommandExecutionError::AdbNotFound(AdbNotFound::NotFound(_)) => (Code::AdbNotFound, &[]),
+        _ => (Code::AdbFailed, &[&message]),
+    };
+    Check::new("adb", false, message.as_str(), "", code, args)
 }
 
 /// Report that adb had to be killed.
@@ -227,5 +319,79 @@ fn timeout(id: &'static str) -> Check {
             ADB_TIMEOUT.as_secs()
         ),
         "unplug the device and plug it back, or restart adb with 'adb kill-server'",
+        Code::AdbTimeout,
+        &[&ADB_TIMEOUT.as_secs()],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution_error::{Cmd, ProcessIoError};
+    use crate::status::testdata;
+    use std::collections::BTreeSet;
+    use std::io;
+
+    /// All the possible problems of the JSON report.
+    fn problems() -> Vec<Check> {
+        let timeout = ProcessIoError::new(
+            Cmd::new("adb", vec!["devices"]),
+            io::ErrorKind::TimedOut.into(),
+        );
+        vec![
+            adb_error(&AdbNotFound::NotFound(Vec::new()).into()),
+            adb_error(&AdbNotFound::InvalidVariable("value".to_string()).into()),
+            adb_error(&CommandExecutionError::Other("error".to_string())),
+            adb_error(&timeout.into()),
+            device_timeout(),
+            any_device(false),
+            device_state("unauthorized", false),
+            device_state("offline", false),
+            device_state("no permissions", false),
+            device_state("not_found", false),
+            device_state("recovery", false),
+            device_answer(false),
+            client(None, "15"),
+            client(Some("14"), "15"),
+            tunnel(None, 31416),
+            tunnel(Some(1234), 31416),
+            relay(false, 31416),
+            vpn(false, false),
+            dns(IpAddr::from([8, 8, 8, 8]), false),
+        ]
+    }
+
+    /// The tests of the tray program check that it translates all the ones of this file.
+    #[test]
+    fn documented_codes() {
+        let problems = problems();
+        for code in Code::ALL {
+            let is_code = |check: &Check| check.code == *code;
+            assert!(problems.iter().any(is_code), "{} is not tested", code.id());
+        }
+        let actual: BTreeSet<_> = problems
+            .iter()
+            .map(|check| format!("{} {}", check.code.id(), check.args.len()))
+            .collect();
+        let expected: BTreeSet<_> = testdata!("status/problem-codes.txt")
+            .lines()
+            .map(String::from)
+            .collect();
+        assert_eq!(expected, actual);
+    }
+
+    /// The arguments are the values of the message, in the same order.
+    #[test]
+    fn arguments() {
+        for check in problems() {
+            assert!(!check.ok);
+            let mut rest = check.message.as_str();
+            for arg in &check.args {
+                let (_, after) = rest.split_once(arg.as_str()).expect(&check.message);
+                rest = after;
+            }
+        }
+        assert_eq!(["14", "15"], client(Some("14"), "15").args[..]);
+        assert_eq!(["10"], adb_timeout().args[..]);
+    }
 }
