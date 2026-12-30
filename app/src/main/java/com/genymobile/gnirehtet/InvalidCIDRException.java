@@ -29,11 +29,6 @@ public class InvalidCIDRException extends Exception {
         this.cidr = cidr;
     }
 
-    public InvalidCIDRException(String cidr) {
-        super(createMessage(cidr));
-        this.cidr = cidr;
-    }
-
     public String getCIDR() {
         return cidr;
     }
