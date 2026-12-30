@@ -29,6 +29,7 @@ mod execution_error;
 mod ignored_devices;
 mod install_adb;
 mod ipv6;
+mod journal_command;
 mod journal_report;
 mod json;
 mod logger;
@@ -47,11 +48,12 @@ use crate::adb_commands::{adb_output, exec_adb};
 use crate::adb_monitor::AdbMonitor;
 use crate::cli_args::CommandLineArguments;
 use crate::execution_error::CommandExecutionError;
-use crate::journal_report::Summary;
+use crate::journal_command::{
+    cmd_journal, is_journal_requested, record_error, start_journal, stop_journal_on_ctrlc,
+};
 use crate::starting_devices::StartingDevices;
 use crate::status::Device;
 use crate::status_command::{cmd_status, cmd_status_json};
-use chrono::Utc;
 use relaylib::journal::{self, ErrorCategory, Event, StopReason};
 use relaylib::live_stats;
 use std::env;
@@ -896,43 +898,12 @@ fn cmd_relay(port: u16) -> Result<(), CommandExecutionError> {
     Ok(())
 }
 
-/// Indicate whether the usage journal must be written, according to the option `--journal` and to the
-/// environment.
-fn is_journal_requested(option: bool) -> bool {
-    option || journal_report::environment_directory().is_some()
-}
-
-fn start_journal(command: journal::Command, ipv6: Option<bool>) {
-    match journal_report::directory() {
-        Some(directory) => {
-            info!(
-                target: TAG,
-                "Recording the usage journal in {}", directory.display()
-            );
-            journal::start(directory, command, ipv6);
-        }
-        None => warn!(
-            target: TAG,
-            "Cannot record the usage journal: its directory is unknown, set GNIREHTET_JOURNAL"
-        ),
-    }
-}
-
 /// Print the counters for another program, if it is requested.
 fn start_live_stats(requested: bool) -> io::Result<()> {
     if requested {
         live_stats::start()?;
     }
     Ok(())
-}
-
-/// Write the end of the journal on Ctrl+C, for the commands which do not handle it otherwise.
-fn stop_journal_on_ctrlc() {
-    ctrlc::set_handler(|| {
-        journal::stop(StopReason::Interrupted);
-        exit(0);
-    })
-    .expect("Error setting Ctrl-C handler");
 }
 
 /// Indicate whether the user requested to redirect IPv6 (this computer may not support it).
@@ -943,44 +914,6 @@ fn is_ipv6_requested(options: &StartOptions) -> bool {
             .routes
             .as_ref()
             .is_some_and(|routes| routes.contains(':'))
-}
-
-/// Write an error to the journal, without its details.
-fn record_error(err: &CommandExecutionError, category: ErrorCategory) {
-    journal::record(Event::Error(match err {
-        CommandExecutionError::AdbNotFound(_) => ErrorCategory::AdbNotFound,
-        _ => category,
-    }));
-}
-
-fn cmd_journal(last_days: Option<u32>, json: bool) -> Result<(), CommandExecutionError> {
-    let directory = journal_report::directory().ok_or_else(|| {
-        CommandExecutionError::Other(
-            "the directory of the journal is unknown, set GNIREHTET_JOURNAL".to_string(),
-        )
-    })?;
-    let summary = Summary::read(&directory, last_days, Utc::now().date_naive()).map_err(|err| {
-        let message = format!("cannot read {}: {}", directory.display(), err);
-        io::Error::new(err.kind(), message)
-    })?;
-    if json {
-        println!("{}", summary.to_json());
-    } else if !summary.is_empty() {
-        print!("{}", summary.to_text());
-    } else {
-        println!(
-            "Nothing is recorded{} in {}",
-            last_days
-                .map(|days| format!(" for the last {} day(s)", days))
-                .unwrap_or_default(),
-            directory.display()
-        );
-        println!(
-            "The usage journal is disabled by default: add --journal to 'gnirehtet run', 'autorun' or \
-             'relay' to enable it"
-        );
-    }
-    Ok(())
 }
 
 fn async_start(serial: Option<&str>, options: &StartOptions) {
