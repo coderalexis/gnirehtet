@@ -448,11 +448,38 @@ not support IPv6. v2.6.2 is the last release which includes it. The reports in
 
 ### Command line
 
-The relay server and the commands which control the devices are in the same program. The
-commands execute `adb` ([`main.rs`][rust/main]), which is searched by
+The relay server and the commands which control the devices are in the same program.
+[`main.rs`][rust/main] parses the arguments and executes a command of the table in
+[`commands.rs`][rust/commands]. The commands are implemented by:
+
+- [`client_commands.rs`][rust/client-commands]: `install`, `uninstall`, `reinstall`, `start`,
+  `stop`, `restart` and `tunnel`;
+- [`run_commands.rs`][rust/run-commands]: the ones which wait for the devices, `run`, `autorun`
+  and `autostart`;
+- [`relay_command.rs`][rust/relay-command]: `relay` (also started by `run` and `autorun`);
+- [`status_command.rs`](relay-rust/src/status_command.rs),
+  [`journal_command.rs`](relay-rust/src/journal_command.rs) and
+  [`install_adb.rs`](relay-rust/src/install_adb.rs): `status`, `journal` and `install-adb`.
+
+They execute `adb` by [`adb_commands.rs`][rust/adb-commands]. It is searched by
 [`adb.rs`][rust/adb] (the locations are listed in the [README](README.md#adb)).
 
+The macros `print!`, `println!`, `eprint!` and `eprintln!` are the ones of
+[`output.rs`][rust/output]: those of the standard library panic if the program which reads the
+output is terminated (`gnirehtet status | head -1`). On Unix, the program is then killed by
+`SIGPIPE`, like the others. This signal is only restored at this moment, because it must remain
+ignored for the sockets of the relay server. On Windows, there is no convention: the exit code is
+3, the one of the execution errors, because the output is not complete. There are two exceptions:
+after _Ctrl+C_ during `run`, the VPN is stopped anyway, and `install-adb` finishes the
+installation once it is confirmed.
+
 [rust/main]: relay-rust/src/main.rs
+[rust/commands]: relay-rust/src/commands.rs
+[rust/client-commands]: relay-rust/src/client_commands.rs
+[rust/run-commands]: relay-rust/src/run_commands.rs
+[rust/relay-command]: relay-rust/src/relay_command.rs
+[rust/adb-commands]: relay-rust/src/adb_commands.rs
+[rust/output]: relay-rust/src/output.rs
 [rust/adb]: relay-rust/src/adb.rs
 
 
