@@ -43,7 +43,7 @@ impl Relay {
     }
 
     pub fn run(&self) -> io::Result<()> {
-        let mut selector = Selector::create().unwrap();
+        let mut selector = Selector::create()?;
         let tunnel_server = TunnelServer::create(self.port, &mut selector)?;
         info!(target: TAG, "Relay server started");
         self.poll_loop(&mut selector, &tunnel_server)
