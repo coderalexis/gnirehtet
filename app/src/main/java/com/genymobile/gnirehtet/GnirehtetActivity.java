@@ -116,15 +116,21 @@ public class GnirehtetActivity extends Activity {
             // the notification drawer), so the VPN must start anyway.
             Log.w(TAG, "Notifications are not authorized, the VPN notification will not be visible");
         }
-        VpnConfiguration config = requestedConfig;
-        requestedConfig = null;
-        if (config == null) {
-            // the activity has been recreated in the meantime
-            config = createConfig(getIntent());
-        }
+        VpnConfiguration config = takeRequestedConfig();
         if (config == null || startGnirehtet(config)) {
             finish();
         }
+    }
+
+    private VpnConfiguration takeRequestedConfig() {
+        VpnConfiguration config = requestedConfig;
+        requestedConfig = null;
+        if (config == null) {
+            // The activity has been recreated in the meantime. In that case, the authorization may also have been
+            // requested twice, so there are two results.
+            config = createConfig(getIntent());
+        }
+        return config;
     }
 
     private boolean startGnirehtet(VpnConfiguration config) {
@@ -153,10 +159,10 @@ public class GnirehtetActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == VPN_REQUEST_CODE && resultCode == RESULT_OK) {
-            GnirehtetService.start(this, requestedConfig);
+        VpnConfiguration config = takeRequestedConfig();
+        if (requestCode == VPN_REQUEST_CODE && resultCode == RESULT_OK && config != null) {
+            GnirehtetService.start(this, config);
         }
-        requestedConfig = null;
         finish();
     }
 }
